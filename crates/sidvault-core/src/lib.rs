@@ -10,10 +10,8 @@
 #![deny(clippy::all)]
 #![warn(missing_docs)]
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn le_workspace_compile() {
-        assert_eq!(2 + 2, 4);
-    }
-}
+pub mod error;
+pub mod secret;
+
+pub use error::{Error, Result};
+pub use secret::{Key, SecretBytes, SecretVec};
