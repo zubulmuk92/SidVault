@@ -79,7 +79,7 @@ Toutes les valeurs multi-octets sont en **little-endian**.
 | 48 | 24 | `index_nonce` |
 | 72 | 8 | `index_len` (u64) — longueur du blob d'index chiffré |
 | 80 | 4 | `entry_count` (u32) |
-| 84 | 4 | Réservé, doit valoir zéro |
+| 84 | 4 | `generation` (u32) — compteur de génération, incrémenté à chaque sauvegarde, sans borne. Voir `docs/format-svault.md` §6.3 et §12.1 : ce champ était réservé dans la toute première publication de la spec, avant d'être affecté ici quelques minutes plus tard, avant toute publication d'un coffre réel — `FORMAT_VERSION` n'a donc pas eu à changer |
 | 88 | 128 × N | Enregistrements de keyslot |
 
 `header_len = 88 + 128 * keyslot_count`.
@@ -132,8 +132,10 @@ Soit **`AAD_CORE` = octets 0..48 de l'en-tête** (magic, version, `header_len`, 
 | Opération AEAD | AAD |
 |---|---|
 | Enveloppe d'un keyslot | `AAD_CORE` ‖ octets 0..72 de l'enregistrement de keyslot |
-| Index | `AAD_CORE` |
+| Index | `AAD_CORE` ‖ `generation` (u32 LE, 4 octets) |
 | Corps d'une entrée | `AAD_CORE` ‖ `entry_id` (16 octets) |
+
+> **Ajout ultérieur (compteur de génération) :** `generation` a été affecté à l'offset 84, jusque-là réservé, quelques minutes après la première publication de `docs/format-svault.md` — avant toute distribution d'un coffre réel, donc sans bump de `FORMAT_VERSION` ni migration. Il est lié à l'AAD de l'index et **volontairement pas** à `AAD_CORE` ni à l'AAD d'un corps d'entrée : l'index est de toute façon entièrement rescellé à chaque sauvegarde, alors que lier `generation` à `AAD_CORE` forcerait un rechiffrement de chaque entrée à chaque sauvegarde, y compris celles inchangées. Voir `docs/format-svault.md` §6.3 et §12.1 pour le détail et pour ce que ce compteur ne fournit pas à lui seul (la détection elle-même reste un état à conserver hors du fichier, décision du jalon J2).
 
 Propriétés obtenues, à vérifier par les tests :
 

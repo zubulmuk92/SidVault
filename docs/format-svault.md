@@ -55,9 +55,11 @@ Un fichier `.svault` est une suite d'octets sans alignement particulier, structu
 | 48 | 24 | `index_nonce` | nonce XChaCha20-Poly1305 du blob d'index |
 | 72 | 8 | `index_len` | `u64` LE. Longueur en octets du blob d'index chiffré (balise d'authentification comprise) |
 | 80 | 4 | `entry_count` | `u32` LE. Nombre d'enregistrements d'entrée qui suivent le blob d'index |
-| 84 | 4 | *réservé* | doit être nul |
+| 84 | 4 | `generation` | `u32` LE. Compteur de génération, incrémenté à chaque sauvegarde. N'importe quelle valeur est valide — aucune borne n'est imposée à la lecture. Voir §6.3 et §12.1 |
 
 **Note historique.** Un brouillon antérieur de ce projet (`docs/j1-implementation-plan.md`) a un temps décrit un préfixe de 72 octets. C'est faux et corrigé depuis dans le code : un `vault_id` de 32 octets et un `index_nonce` de 24 octets ne tiennent pas dans 72 octets une fois `magic`, `format_version`, `header_len`, `keyslot_count` et les réservés comptés. Le préfixe réel, tel qu'implémenté et testé, fait **88 octets** (`HEADER_PREFIX_LEN = 88`). C'est cette valeur, et elle seule, qui fait foi.
+
+**Note historique (2).** Les 4 octets à l'offset 84 étaient réservés dans la toute première version de cette spécification, publiée quelques minutes avant la présente révision. Ils portent désormais `generation`. Ce changement de disposition binaire n'a jamais été publié sous une forme qu'un tiers aurait pu implémenter contre l'ancienne disposition — aucun coffre `.svault` n'a encore été distribué — donc `FORMAT_VERSION` **reste `1`** : il n'existe aucun format déployé avec lequel rester compatible. Une évolution de disposition binaire après une publication réelle exigerait, elle, un incrément de version et une migration des coffres existants.
 
 Immédiatement après l'octet 87 commencent les `keyslot_count` enregistrements de keyslot, 128 octets chacun, dans l'ordre où ils apparaissent dans le fichier (cet ordre n'a pas de signification autre que positionnelle : un lecteur doit tenter chaque keyslot du bon type, pas seulement le premier).
 
@@ -156,7 +158,9 @@ C'est le point le plus facile à faire échouer silencieusement pour un réimpl�
 AAD_CORE = magic(8) ‖ format_version(2, LE) ‖ vault_id(32)
 ```
 
-C'est-à-dire, en offsets de l'en-tête : **octets `0..10` concaténés aux octets `16..48`**. Notez ce qui est **exclu**, délibérément : `header_len` (offset 10-11), `keyslot_count` (offset 12), les réservés (13-15, 84-87), `index_nonce`, `index_len` et `entry_count`. Ces champs sont purement structurels : les falsifier produit une erreur d'analyse (longueur incohérente) ou un échec d'authentification en aval (mauvais nonce, mauvaise longueur d'index), **jamais** un affaiblissement cryptographique. Cette exclusion est ce qui permet d'ajouter ou de retirer un keyslot, ou de faire grandir l'index et l'ensemble des entrées, **sans avoir à rechiffrer quoi que ce soit d'autre** : `AAD_CORE` ne change jamais tant que `vault_id` ne change pas, c'est-à-dire jamais après la création du coffre.
+C'est-à-dire, en offsets de l'en-tête : **octets `0..10` concaténés aux octets `16..48`**. Notez ce qui est **exclu**, délibérément : `header_len` (offset 10-11), `keyslot_count` (offset 12), les octets réservés (13-15), `index_nonce`, `index_len`, `entry_count` **et `generation`** (offset 84-87). Ces champs sont purement structurels : les falsifier produit une erreur d'analyse (longueur incohérente) ou un échec d'authentification en aval (mauvais nonce, mauvaise longueur d'index), **jamais** un affaiblissement cryptographique. Cette exclusion est ce qui permet d'ajouter ou de retirer un keyslot, ou de faire grandir l'index et l'ensemble des entrées, **sans avoir à rechiffrer quoi que ce soit d'autre** : `AAD_CORE` ne change jamais tant que `vault_id` ne change pas, c'est-à-dire jamais après la création du coffre.
+
+`generation` fait exception aux autres champs structurels exclus d'`AAD_CORE` en ceci qu'il **est** lié à une opération AEAD — mais à celle de l'index seulement, via `AAD_index` (§6.3), jamais à `AAD_CORE` lui-même ni à l'AAD d'un corps d'entrée (§6.4). Voir §12.1 pour ce que cette liaison apporte et pourquoi elle est placée là plutôt qu'ailleurs.
 
 ### 6.2 AAD d'un keyslot
 
@@ -171,10 +175,12 @@ Lier `kind` et les paramètres Argon2 au texte chiffré est la propriété de s�
 ### 6.3 AAD de l'index
 
 ```
-AAD_index = AAD_CORE
+AAD_index = AAD_CORE ‖ generation(4, LE)
 ```
 
-Rien de plus — les 42 octets seuls.
+Les 42 octets d'`AAD_CORE`, suivis des 4 octets de `generation` (offset 84 de l'en-tête) en little-endian — 46 octets au total.
+
+**Pourquoi ici et nulle part ailleurs.** L'index est de toute façon entièrement rescellé à chaque sauvegarde du coffre (§4, §11) : y lier `generation` ne coûte rien de plus, puisqu'un nouveau nonce d'index est de toute façon tiré à chaque sauvegarde. Lier `generation` à `AAD_CORE` à la place — pour que la liaison s'applique aussi aux corps d'entrées via §6.4 — forcerait un **rechiffrement de chaque entrée à chaque sauvegarde**, y compris celles dont le contenu n'a pas changé : cela détruirait la stabilité binaire des enregistrements d'entrée inchangés que le corpus de compatibilité de format (Annexe B) vérifie, et transformerait le coût d'une sauvegarde d'un ordre proportionnel à ce qui a changé en un ordre proportionnel à la taille totale du coffre. C'est une asymétrie délibérée, pas un oubli : voir §12.1 pour la propriété de sécurité qu'elle rend possible malgré tout.
 
 ### 6.4 AAD d'un corps d'entrée
 
@@ -183,6 +189,8 @@ AAD_entry = AAD_CORE ‖ id (16 octets de l'EntryId de cette entrée)
 ```
 
 Lier l'identifiant de l'entrée à son propre corps chiffré empêche d'échanger deux corps d'entrées dans le fichier pour substituer un secret à un autre : sans cette liaison, deux entrées chiffrées sous la même clé de coffre auraient des textes chiffrés interchangeables sans que l'authentification s'en aperçoive.
+
+**`generation` en est absent, délibérément** — voir la justification à la fin de §6.3. Une entrée dont le contenu n'a pas changé produit donc l'**exact même enregistrement binaire** (mêmes `id`, `nonce`, `ciphertext`) d'une sauvegarde à l'autre, même quand la génération du coffre a progressé entre les deux.
 
 ---
 
@@ -323,7 +331,7 @@ Récapitulatif de toutes les vérifications, dans un ordre raisonnable de mise e
 1. Le fichier doit faire au moins 88 octets.
 2. `magic` doit valoir exactement `SIDVAULT`.
 3. `format_version` doit valoir exactement `1`.
-4. Les 3 octets réservés à l'offset 13, et les 4 octets réservés à l'offset 84, doivent être nuls.
+4. Les 3 octets réservés à l'offset 13 doivent être nuls. Les 4 octets à l'offset 84 (`generation`) ne sont **pas** réservés : n'importe quelle valeur `u32` y est acceptée, sans borne.
 5. `keyslot_count` doit être dans `[1, 32]` — zéro keyslot rend le coffre définitivement inouvrable, c'est une erreur, pas un cas nominal.
 6. `header_len` doit valoir exactement `88 + 128 × keyslot_count`.
 7. Le fichier doit faire au moins `header_len` octets.
@@ -342,7 +350,7 @@ Récapitulatif de toutes les vérifications, dans un ordre raisonnable de mise e
 ## 11. Pourquoi le format est ainsi (rationale succinct)
 
 - **Keyslots façon LUKS.** Une seule clé de coffre aléatoire, enveloppée plusieurs fois. Changer de mot de passe, ajouter une machine ou générer une clé de récupération ne réécrit qu'un enregistrement de 128 octets — jamais l'index ni les entrées.
-- **`AAD_CORE` exclut délibérément les champs structurels** (`header_len`, `keyslot_count`, `index_len`, `entry_count`). Les falsifier ne peut produire qu'une erreur d'analyse ou un échec d'authentification en aval, jamais un affaiblissement cryptographique — et c'est précisément ce qui permet d'ajouter un keyslot, ou de faire grandir l'index et l'ensemble des entrées, sans rechiffrer le reste du fichier.
+- **`AAD_CORE` exclut délibérément les champs structurels** (`header_len`, `keyslot_count`, `index_len`, `entry_count`, `generation`). Les falsifier ne peut produire qu'une erreur d'analyse ou un échec d'authentification en aval, jamais un affaiblissement cryptographique — et c'est précisément ce qui permet d'ajouter un keyslot, ou de faire grandir l'index et l'ensemble des entrées, sans rechiffrer le reste du fichier. `generation` fait toutefois exception en ceci qu'il est lié à l'AAD de l'index spécifiquement (§6.3), jamais à celle des corps d'entrées : c'est ce qui rend un retour en arrière détectable côté application (§12.1) sans imposer de rechiffrer chaque entrée à chaque sauvegarde.
 - **L'AAD d'un keyslot couvre ses propres paramètres Argon2.** On ne peut pas affaiblir la dérivation d'un coffre volé en modifiant ses paramètres dans le fichier : cela casse l'authentification de ce keyslot précis, plutôt que de rendre l'attaque hors ligne moins coûteuse.
 - **L'AAD d'un corps d'entrée inclut son propre identifiant.** Cela empêche d'échanger deux corps chiffrés dans le fichier pour substituer un secret à un autre, alors que les deux sont chiffrés sous la même clé de coffre.
 - **Index en un seul bloc, corps d'entrées chiffrés individuellement.** La recherche instantanée dans les métadonnées exige de déchiffrer l'index en bloc à l'ouverture. Les secrets eux-mêmes (mots de passe, notes, TOTP) restent chiffrés jusqu'à la demande explicite, et sont effacés de la mémoire aussitôt après.
@@ -355,13 +363,17 @@ Récapitulatif de toutes les vérifications, dans un ordre raisonnable de mise e
 
 Une spécification qui tairait ses propres limites induirait en erreur. Deux d'entre elles doivent être connues de quiconque réimplémente ou audite ce format :
 
-### 12.1 Aucune protection contre le retour en arrière (« rollback »)
+### 12.1 Le compteur de génération rend le retour en arrière (« rollback ») détectable, il ne le détecte pas lui-même
 
-`AAD_CORE` ne fixe que `magic`, `format_version` et `vault_id` — trois valeurs qui ne changent jamais après la création du coffre. Rien dans le format ne lie un keyslot, l'index ou un corps d'entrée à « l'état courant » du coffre dans son ensemble : pas de compteur de génération monotone, pas de chaînage entre écritures successives.
+`AAD_CORE` ne fixe que `magic`, `format_version` et `vault_id` — trois valeurs qui ne changent jamais après la création du coffre. Il ne lie ni un keyslot, ni l'index, ni un corps d'entrée à « l'état courant » du coffre dans son ensemble.
 
-**Conséquence concrète : toute version historique valide d'un fichier `.svault` s'authentifie parfaitement, pour toujours.** Un attaquant (ou un outil de synchronisation défaillant, ou une sauvegarde restaurée par erreur) capable d'écrire le fichier du coffre peut remplacer silencieusement la version courante par une version antérieure, byte à byte identique à un ancien état légitimement produit par ce même coffre — et elle s'ouvrira exactement comme si de rien n'était. Cela permet, par exemple, de faire réapparaître un mot de passe maître déjà changé, de ressusciter une entrée supprimée, ou de faire revivre un keyslot déjà révoqué, sans qu'aucune vérification cryptographique du fichier lui-même ne le détecte.
+Le champ `generation` (offset 84, §2) existe précisément pour combler une partie de ce manque : un `u32` incrémenté (`saturating_add(1)`, jamais un compteur enveloppant à `0`) à chaque sauvegarde, et lié à l'AAD de l'index (§6.3). Une version antérieure du fichier — restaurée par erreur, ou substituée par un attaquant capable d'écrire le fichier du coffre — porte donc un `generation` strictement inférieur à la dernière valeur légitimement produite par ce même coffre.
 
-Se défendre contre cette classe d'attaque est **explicitement hors du périmètre du format de fichier**. Cela ne peut être traité qu'au niveau applicatif (horodatage de confiance externe, comparaison à une chaîne de sauvegardes de confiance) — et ni ce format ni son lecteur de référence ne le tentent.
+**Ce que cela ne fait toujours pas : détecter le retour en arrière tout seul.** Le compteur vit *dans* le fichier. Un attaquant qui réécrit le fichier réécrit aussi son `generation` : rien dans le format lui-même ne l'empêche de resservir un ancien fichier — index, entrées et `generation` compris — parfaitement intact et parfaitement authentifié. Détecter qu'un fichier par ailleurs valide a régressé exige de comparer sa `generation` à un état monotone conservé **en dehors du fichier lui-même** (horodatage de confiance externe, agent résident qui retient la dernière génération vue, chaîne de sauvegardes de confiance…) — c'est un mécanisme applicatif, hors du périmètre de ce format et de son lecteur de référence, qui se contentent de rendre la comparaison possible en exposant la valeur.
+
+**Ce que cela corrige : le cas non malveillant.** Sans surveillance externe active, un outil de synchronisation défaillant ou une restauration de sauvegarde par erreur reste indétectable au moment de l'ouverture — comme avant. Mais la donnée nécessaire pour qu'un composant qui *garde* une trace externe (l'agent résident d'un jalon ultérieur, par exemple) détecte la régression est désormais présente dans le fichier, alors qu'elle en était structurellement absente. Ajouter ce champ après coup, une fois des coffres réels en circulation, aurait exigé de migrer chacun d'eux ; il est ajouté maintenant, avant toute publication, précisément pour ne jamais avoir à le faire.
+
+Cela permet, par exemple, de faire réapparaître un mot de passe maître déjà changé, de ressusciter une entrée supprimée, ou de faire revivre un keyslot déjà révoqué — le format seul ne l'empêche toujours pas, mais la génération de la version resservie ne correspondra plus à ce qu'une surveillance externe aurait retenu comme la dernière vue.
 
 ### 12.2 `label_id` d'un keyslot n'est pas authentifié
 
@@ -379,6 +391,7 @@ Cela reste sans conséquence directe sur le déverrouillage : ouvrir un keyslot 
 | `FORMAT_VERSION` | `1` |
 | `HEADER_PREFIX_LEN` | 88 octets |
 | `AAD_CORE_LEN` | 42 octets |
+| `generation` | offset 84, `u32` LE, sans borne — voir §6.3 et §12.1 |
 | `KEYSLOT_RECORD_LEN` | 128 octets |
 | `WRAPPED_LEN` | 48 octets (32 + balise 16) |
 | `MAX_KEYSLOTS` | 32 |

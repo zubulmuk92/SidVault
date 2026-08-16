@@ -206,6 +206,10 @@ Cette granularité ne protège pas un agent déverrouillé dont la mémoire est 
 
 **Sauvegardes automatiques :** à chaque écriture, rotation de 10 copies horodatées du fichier chiffré. Les copies sont aussi inexploitables que l'original sans le secret. Protection contre corruption, ransomware et suppression accidentelle.
 
+**Compteur de génération et ses limites, à énoncer honnêtement.** L'en-tête porte un compteur `generation` (`u32`), incrémenté à chaque sauvegarde et lié cryptographiquement à l'index (`docs/format-svault.md` §6.3). Sans lui, un malware local, un outil de synchronisation défaillant, ou l'utilisateur restaurant par erreur la mauvaise des dix sauvegardes rotatives du §4.6 précédent peut faire réapparaître silencieusement un mot de passe déjà changé, ressusciter une entrée supprimée ou faire revivre un keyslot révoqué — toute version historique valide du fichier s'authentifiant, sans lui, aussi bien que la version courante.
+
+Ce compteur **rend cette détection possible, il ne la fournit pas**. Il vit dans le fichier : un attaquant capable de le réécrire réécrit aussi son `generation`, qui reste alors parfaitement cohérent avec un contenu pourtant régressé. Fournir la détection elle-même exige un état monotone conservé **en dehors du fichier** — c'est une décision de conception du jalon J2 (`sidvault-agent`), qui devra retenir la dernière génération vue et alerter si un coffre rouvert en porte une inférieure. Le compteur est ajouté au format maintenant, avant toute publication, précisément parce qu'il ne pourrait plus l'être après coup sans migrer chaque coffre existant — l'ajouter en amont coûte un champ jusqu'ici réservé ; l'ajouter après coup coûterait une migration.
+
 ### 4.7 Traitement des secrets en mémoire
 
 Tous les secrets sont portés par des types `Zeroizing` / `Secret`, dont l'implémentation `Debug` affiche `[REDACTED]`. `VirtualLock` est appliqué aux pages contenant la clé maîtresse et la clé de coffre pour les tenir hors du fichier d'échange.

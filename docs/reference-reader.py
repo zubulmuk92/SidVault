@@ -309,13 +309,29 @@ class Header:
     index_nonce: bytes
     index_len: int
     entry_count: int
+    generation: int
     keyslots: list[Keyslot]
     header_len: int
 
     @property
     def aad_core(self) -> bytes:
-        """AAD_CORE = magic ‖ format_version(LE) ‖ vault_id — spec §6.1."""
+        """AAD_CORE = magic ‖ format_version(LE) ‖ vault_id — spec §6.1.
+
+        Ne dépend délibérément pas de `generation` : voir `aad_index`.
+        """
         return MAGIC + struct.pack("<H", FORMAT_VERSION) + self.vault_id
+
+    @property
+    def aad_index(self) -> bytes:
+        """AAD_index = AAD_CORE ‖ generation(LE, 4 octets) — spec §6.3.
+
+        L'index est déjà entièrement rescellé à chaque sauvegarde du coffre :
+        y lier le compteur de génération ne coûte rien. Le corps d'une
+        entrée, lui, reste lié à `AAD_CORE ‖ id` seul (voir `open_entry`
+        ci-dessous) — le lier aussi à la génération forcerait un
+        rechiffrement de chaque entrée à chaque sauvegarde.
+        """
+        return self.aad_core + struct.pack("<I", self.generation)
 
 
 @dataclass
@@ -373,8 +389,8 @@ def parse_header(data: bytes) -> Header:
     keyslot_count = data[12]
     if data[13:16] != b"\x00\x00\x00":
         raise FormatError("champ réservé non nul (offset 13) dans l'en-tête")
-    if data[84:88] != b"\x00\x00\x00\x00":
-        raise FormatError("champ réservé non nul (offset 84) dans l'en-tête")
+    # Les octets 84..88 ne sont plus réservés : ils portent `generation`
+    # (u32 LE), lu plus bas. N'importe quelle valeur y est valide.
 
     if not (1 <= keyslot_count <= MAX_KEYSLOTS):
         raise FormatError(f"nombre de keyslots hors bornes : {keyslot_count}")
@@ -392,6 +408,8 @@ def parse_header(data: bytes) -> Header:
     if entry_count > MAX_ENTRY_COUNT:
         raise FormatError(f"entry_count démesuré : {entry_count}")
 
+    (generation,) = struct.unpack_from("<I", data, 84)
+
     keyslots = []
     for i in range(keyslot_count):
         start = HEADER_PREFIX_LEN + i * KEYSLOT_RECORD_LEN
@@ -399,7 +417,8 @@ def parse_header(data: bytes) -> Header:
 
     return Header(
         vault_id=vault_id, index_nonce=index_nonce, index_len=index_len,
-        entry_count=entry_count, keyslots=keyslots, header_len=header_len,
+        entry_count=entry_count, generation=generation, keyslots=keyslots,
+        header_len=header_len,
     )
 
 
@@ -498,7 +517,7 @@ def unlock_vault_key(
 def open_index(header: Header, vault_key: bytes, index_ciphertext: bytes) -> list[dict]:
     if header.index_len == 0:
         return []
-    plain = xchacha20poly1305_open(vault_key, header.index_nonce, header.aad_core, index_ciphertext)
+    plain = xchacha20poly1305_open(vault_key, header.index_nonce, header.aad_index, index_ciphertext)
     metas = cbor2.loads(plain)
     if not isinstance(metas, list):
         raise FormatError("l'index déchiffré n'est pas un tableau CBOR")
