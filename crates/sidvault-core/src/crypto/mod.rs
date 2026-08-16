@@ -4,4 +4,5 @@
 //! `crate::model` ni `crate::vault`.
 
 pub mod aead;
+pub mod kdf;
 pub mod kx;
