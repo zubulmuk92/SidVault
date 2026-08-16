@@ -5,12 +5,15 @@ exclude = ["fuzz"]
 
 [workspace.package]
 edition = "2021"
-rust-version = "1.82"
+# Doit correspondre à la chaîne d'outils réellement testée en CI (voir
+# `.github/workflows/ci.yml`) : une MSRV déclarée mais non vérifiée est pire
+# qu'une MSRV honnête mais plus haute.
+rust-version = "1.97"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/zubulmuk92/SidVault"
 
 [workspace.dependencies]
-argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash"] }
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
 ciborium = "0.2"
 data-encoding = "2"

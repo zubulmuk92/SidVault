@@ -19,7 +19,7 @@ Ces règles s'appliquent à **toutes** les tâches du plan. Elles viennent de la
 - **Nombre de dépendances tenu au minimum**, revue explicite de tout ajout. `Cargo.lock` versionné. (Spec §9)
 - **Messages d'erreur en français, destinés à un humain**, jamais un code système. (Spec §8)
 - **Zéro appel réseau**, y compris dans les tests et l'outillage. (Spec §11)
-- `rust-version = "1.82"`, `edition = "2021"`.
+- `rust-version = "1.97"`, `edition = "2021"`. **Mise à jour lors de la revue finale de J1** : la valeur déclarée était "1.82" alors que la chaîne d'outils et la CI sont pinnées sur 1.97 et que rien ne vérifiait 1.82 — une MSRV non vérifiée est pire qu'une MSRV honnête mais plus haute.
 - Licence provisoire `GPL-3.0-or-later` — décision définitive en spec §13.
 
 ---
