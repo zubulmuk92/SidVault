@@ -1,0 +1,542 @@
+# SidVault — Spécification du jalon J2a
+
+**Date :** 2026-08-17
+**Statut :** validé, prêt pour le plan d'implémentation
+**Portée :** `sidvault-agent` hors session de bureau, `sidvault-proto`, client `sidvault` (CLI)
+**Document liant :** `docs/design.md`. En cas de divergence, `docs/design.md` prévaut, sauf sur les points que la présente spécification amende explicitement et qui ont été reportés dans le document liant.
+
+---
+
+## 1. Contexte et frontière
+
+Le jalon J2 construit `sidvault-agent`, le processus résident qui détient le coffre déverrouillé, possède seul toute l'entrée-sortie fichier, et sert un named pipe à des clients sans secret (`docs/design.md` §3, §11). Il est découpé en deux sous-jalons selon un critère unique et vérifiable : **la nécessité d'une session Windows interactive réelle**.
+
+**J2a — ce qui se vérifie sans bureau interactif.** Cycle de vie du fichier coffre, machine à états de verrouillage, serveur de pipe sécurisé, protocole `sidvault-proto`, et un client en ligne de commande `sidvault` qui rend l'agent vérifiable de bout en bout avant qu'aucune interface graphique n'existe.
+
+**J2b — ce qui exige un bureau interactif.** Windows Hello et le scellement TPM, l'icône de barre système, la fenêtre de déverrouillage native, l'impression du kit de récupération, les notifications réelles de session et d'alimentation, et l'hygiène du presse-papiers. Spécifié en `docs/j2b-spec.md`.
+
+### 1.1 La frontière n'est pas là où on la croit
+
+Pour trois déclencheurs de verrouillage sur cinq — verrouillage de la station, fermeture de session, mise en veille — la frontière ne passe pas entre « la transition » et « le reste », mais entre **qui produit l'événement** et **qui y réagit**. La portion Win32 qui s'abonne à l'API système et traduit un message Windows en valeur d'énumération est J2b ; la réaction à cette valeur — verrouiller, effacer, notifier les clients — est du code J2a ordinaire, exercé par injection directe de l'événement. Cette frontière n'est pas un artifice de découpage : c'est celle que la conception impose de toute façon, puisque la machine à états est écrite comme une fonction pure (§3).
+
+### 1.2 Principe de méthode : injecter plutôt que lire
+
+`sidvault-core` (J1) tient sa testabilité déterministe d'un principe simple : rien n'est lu depuis l'environnement d'exécution — le temps et l'aléa sont des paramètres, jamais des appels globaux. J2a étend cette discipline à un composant qui, lui, a une vraie horloge, un vrai système de fichiers et de vrais événements système. Quatre portes d'entrée non déterministes sont abstraites derrière des traits :
+
+| Abstraction | Ce qu'elle fournit | En production | En test |
+|---|---|---|---|
+| `Clock` | `now_ms()` | `GetTickCount64` | compteur manipulable |
+| `IdleSource` | durée depuis la dernière entrée utilisateur | `GetLastInputInfo` | valeur imposée |
+| canal `LockTrigger` | événements de verrouillage reçus | couche Win32 (J2b pour la production réelle) | injection directe |
+| `AtomicWrite` | écrire le temporaire, le rendre durable, le faire apparaître | trois appels Win32 déjà nécessaires | panne injectée à un point nommé |
+
+Le transport du serveur de pipe est en outre exprimé en `AsyncRead + AsyncWrite` plutôt qu'en type de pipe concret, ce qui permet d'exercer toute la logique de dispatch et le fuzzing de séquences sur un flux en mémoire.
+
+**Ce qui n'est délibérément pas injecté.** La résolution PID → chemin → empreinte du §4.2 est testée avec les vraies API Win32, sans abstraction : elle ne coûte rien à exécuter en intégration continue, et l'abstraire retirerait exactement ce que le test doit vérifier. Injecter par principe ce qui n'a pas besoin de l'être dégrade la fidélité du test aussi sûrement que lire l'environnement par accident.
+
+---
+
+## 2. Cycle de vie du fichier
+
+`sidvault-core` n'a aucune entrée-sortie : `LockedVault::parse` prend une tranche d'octets, `UnlockedVault::serialize` en rend une. Tout ce qui se trouve entre les deux est spécifié ici.
+
+Deux garanties du noyau fondent tout le reste : `serialize()` produit **un seul `Vec<u8>` déjà entièrement chiffré** — aucun appelant ne peut obtenir un état intermédiaire en clair — et `parse()` distingue déjà par son type d'erreur un fichier structurellement malformé, un échec de correspondance de facteurs et un échec d'authentification AEAD (§2.5).
+
+### 2.1 Disposition sur disque
+
+Racine : `%LOCALAPPDATA%\SidVault\`. Un coffre par profil Windows, à un chemin fixe : aucun message du protocole ne porte de chemin de fichier (§5.2).
+
+| Chemin | Contenu | Absent | Corrompu |
+|---|---|---|---|
+| `vault.svault` | Le coffre, format `docs/format-svault.md` | État `Aucun coffre` (§3.1) | Détection à trois voies (§2.5) → proposition de restauration |
+| `backups\` | Répertoire de rotation | Recréé au prochain enregistrement | Fichiers hors motif de nommage individuellement ignorés |
+| `backups\vault-<AAAAMMJJThhmmssZ>-g<génération>.svault` | Copie horodatée, octets identiques à un `vault.svault` historique | — | Jamais proposé à la restauration |
+| `config.toml` | Réglages non secrets (§2.6) | Valeurs par défaut codées en dur | Avertissement, valeurs par défaut, jamais de blocage |
+| `state.toml` | Dernière génération vue, compteur d'échecs (§2.6) | Traité comme « aucun historique connu » | Réinitialisé à l'état neutre, ne bloque jamais le déverrouillage |
+| `machine.sealed` | Secret de machine scellé — artefact **J2b** | Machine non enrôlée (`docs/design.md` §4.3) | Traité comme absent |
+| `vault.svault.tmp.<aléa>` | Temporaire d'écriture atomique | N/A | Orphelin nettoyé au démarrage suivant, jamais lu comme source de vérité |
+
+**Pourquoi `%LOCALAPPDATA%` et non `%APPDATA%`.** `%APPDATA%` (Roaming) est répliqué par les profils itinérants Active Directory et par la redirection de dossiers en entreprise. Y placer le coffre ferait vivre, pour une catégorie entière d'utilisateurs professionnels, chaque coffre dans un dossier synchronisé — non comme un cas limite choisi par l'utilisateur, mais comme la conséquence mécanique du placement. Or c'est exactement la situation qui produit le scénario le plus dangereux de ce document (§2.4 : deux agents, chacun légitimement persuadé d'être seul). `machine.sealed` ne doit de toute façon jamais être répliqué (`docs/design.md` §7.2), et le projet exclut explicitement toute synchronisation native (§10 du document liant). `%LOCALAPPDATA%` est donc le seul placement cohérent avec ce que le projet promet par ailleurs.
+
+Deux principes transversaux :
+
+1. **`machine.sealed` ne passe jamais par le pipeline d'écriture du coffre** et n'est jamais copié dans `backups\`. Il a son propre chemin d'écriture, plus simple, précisément pour qu'il ne soit jamais tentant de fusionner les deux.
+2. **Aucun fichier de cette arborescence ne contient de secret en clair.** `vault.svault`, ses sauvegardes et `machine.sealed` sont des sorties de primitives AEAD ou du sous-système NCrypt. `config.toml` et `state.toml` en sont structurellement incapables (§2.6).
+
+### 2.2 Écritures atomiques
+
+Une écriture atomique correcte a trois étapes de durabilité distinctes, et en confondre deux est l'erreur la plus commune :
+
+1. **Durabilité du contenu.** `FlushFileBuffers` sur le handle du temporaire, **avant** de le fermer et **avant** tout renommage. Ni `ReplaceFileW` ni `MoveFileExW` ne le font à la place de l'appelant : les deux garantissent l'atomicité du renommage, jamais la durabilité de ce qui a été écrit avant par un handle distinct.
+2. **Durabilité du renommage.** `REPLACEFILE_WRITE_THROUGH` / `MOVEFILE_WRITE_THROUGH`.
+3. **Durabilité de l'entrée de répertoire.** `FlushFileBuffers` sur un handle du répertoire parent après le renommage. Fait systématiquement par prudence, sans qu'aucun raisonnement de cette spécification n'en dépende — son omission ne déplacerait le point de coupure possible que de quelques instants, cas déjà couvert par la rotation.
+
+Séquence retenue pour une mise à jour :
+
+```
+1. CreateFileW(vault.svault.tmp.<aléa>, GENERIC_WRITE, FILE_SHARE_READ, CREATE_NEW)
+2. WriteFile(octets de serialize())          — un seul appel, le noyau ne produit pas de flux
+3. FlushFileBuffers(handle_tmp)
+4. CloseHandle(handle_tmp)
+5. copie de l'ancien vault.svault vers backups\  (meilleur effort, §2.3)
+6. relecture de la génération sur disque et comparaison (§2.4)
+7. ReplaceFileW(vault.svault, tmp, NULL, REPLACEFILE_WRITE_THROUGH)
+8. FlushFileBuffers sur le répertoire parent  (meilleur effort)
+```
+
+**`ReplaceFileW` plutôt que `MoveFileExW`.** Les deux sont atomiques pour le renommage sur un même volume NTFS. Le choix se joue sur ce qui arrive si la destination est momentanément ouverte par un tiers — antivirus, indexeur, client de synchronisation. `MoveFileExW` exige que tout handle ouvert sur la destination autorise `FILE_SHARE_DELETE`, ce que beaucoup d'outils ne demandent pas ; `ReplaceFileW` est conçu par Microsoft exactement pour ce cas.
+
+**`lpBackupFileName = NULL`.** `ReplaceFileW` ne gère qu'une seule copie de secours par appel alors que la rotation en exige dix : le code de rotation doit exister de toute façon. L'y coupler lierait en plus la réussite de l'écriture *critique* à la santé du répertoire `backups\` — trois codes d'erreur documentés y laissent un état disque de sémantique incertaine. Séparer les deux domaines de panne est plus sûr que d'en faire dépendre le succès l'un de l'autre.
+
+**Exception assumée : la première écriture.** `ReplaceFileW` exige que le fichier remplacé existe. À la création il n'existe pas : ce seul cas utilise `MoveFileExW(tmp, vault.svault, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`. C'est la seule branche à deux chemins de tout le pipeline, assumée explicitement plutôt que masquée par un chemin unique artificiel.
+
+**Ce qu'une coupure peut et ne peut pas produire.** Elle ne peut jamais produire un `vault.svault` mélangeant les octets de deux versions : le renommage est une opération sur les métadonnées du volume, pas sur le contenu. Avant l'étape 7, le fichier reste intact à sa génération précédente, et il ne subsiste qu'un temporaire orphelin, nettoyé au démarrage suivant. Après l'étape 7, il contient la nouvelle version complète. Il n'existe pas d'état intermédiaire stable.
+
+**Réserve honnête.** Ces garanties supposent que le contrôleur de stockage respecte réellement l'ordre de vidage demandé. Un disque qui mentirait sur l'achèvement de son propre cache d'écriture — défaut connu de l'industrie, pas propre à Windows — pourrait faire revenir l'état après coupure à *avant* le renommage plutôt qu'à un état corrompu. La propriété binaire tient, sa frontière temporelle recule.
+
+### 2.3 Rotation des sauvegardes
+
+Nommage : `backups\vault-<AAAAMMJJThhmmssZ>-g<génération>.svault`, horodatage UTC ISO 8601 compact, qui trie lexicographiquement dans l'ordre chronologique. Le suffixe de génération est un confort de lecture et un index rapide, **jamais une source de vérité** : au moment de restaurer, la génération est relue dans l'en-tête du fichier. Un nom de fichier vaut ce que vaut un `label_id` de keyslot — un indice, jamais une garantie, puisque quiconque peut renommer un fichier dans ce répertoire.
+
+**Sauvegarder avant, jamais après.** Une coupure entre la copie et le remplacement laisse une entrée de rotation redondante — aucune perte. L'ordre inverse laisserait une fenêtre où le nouveau contenu est en place sans qu'aucune sauvegarde de l'état précédent n'existe. L'ordre retenu est strictement dominant : son pire cas est une copie superflue. La copie se fait par `CopyFileW` des octets déjà chiffrés, sans re-sérialisation.
+
+**Purge.** Après ajout, ne retenir que les noms correspondant exactement au motif attendu — un nom étranger dans ce répertoire n'est **jamais** supprimé automatiquement, l'agent ne détruit que ce qu'il a produit — trier, garder les dix plus récentes. Meilleur effort : un échec est journalisé sans jamais faire échouer l'enregistrement du coffre.
+
+**Répertoire inaccessible ou plein.** Conséquence directe de l'ordre retenu : l'étape 5 est la seule étape non bloquante du pipeline. Son échec est journalisé et signalé par un indicateur discret et persistant, jamais par une boîte de dialogue bloquante — le design n'accepte de friction délibérée qu'à un seul endroit (§6.3 du document liant) et ce n'en est pas un. Coût assumé : un coffre peut fonctionner un temps sans sauvegarde fraîche sans que l'utilisateur en soit averti de façon insistante.
+
+**Tension consignée, non tranchée.** Le document liant impose une rotation à *chaque écriture*. Tant qu'une écriture correspond à une action utilisateur, dix copies couvrent dix décisions réelles. Un import en masse (v1.1) consommerait les dix en quelques secondes, ne couvrant plus qu'une poignée de minutes d'historique — protection nulle contre un ransomware à détection lente. La règle du document liant n'est pas affaiblie ici ; le coût est signalé pour que le jalon qui ajoutera l'import en tienne compte, éventuellement par une rétention étagée.
+
+### 2.4 Contrôle de concurrence optimiste
+
+Le mutex d'instance unique (§2.7) est un objet local. Si le répertoire du coffre se trouve, par choix explicite de l'utilisateur, dans un espace répliqué entre deux machines, **chaque machine acquiert son propre mutex sans jamais détecter l'autre** : deux agents déverrouillés en parallèle, chacun capable d'écrire une version parfaitement valide et authentifiée, le dernier écrasant silencieusement le travail du premier sans que rien ne casse au sens du §2.5.
+
+**Mitigation retenue, adoptée comme décision de projet : le compteur de génération est réutilisé comme contrôle de concurrence optimiste.** Immédiatement avant le remplacement atomique (étape 6 du §2.2), l'agent relit la `generation` réellement présente sur disque et la compare à celle du coffre chargé en mémoire. Si elles diffèrent, un autre écrivain est passé : l'agent **refuse d'écraser**, écrit ses changements en attente dans `vault.svault.conflict-<horodatage>` — chiffré comme le reste, jamais dans `backups\` pour ne pas polluer la rotation légitime — et signale un conflit explicite, non automatiquement résoluble.
+
+Ce n'est pas ce pour quoi le compteur a été conçu (`docs/design.md` §4.6 : détecter un retour en arrière), mais le champ s'y prête sans changement de format, parce qu'une écriture concurrente non détectée produit exactement le même symptôme observable qu'un retour en arrière. Il n'existe aucune fusion possible pour un index et des corps chiffrés opaques, et il ne peut structurellement pas en exister sans compromettre le chiffrement — c'est une limite qui découle directement de la contrainte « zéro serveur », pas un défaut.
+
+**Fenêtre résiduelle.** Entre la relecture de la génération et l'aboutissement de `ReplaceFileW` subsiste une fenêtre microscopique où une écriture strictement simultanée passerait inaperçue. Elle n'est pas fermée et ne peut pas l'être sans un arbitre externe que la contrainte « zéro serveur » exclut.
+
+### 2.5 Récupération
+
+Le document liant (§8) dit correctement qu'un échec d'authentification AEAD est distingué d'un mauvais mot de passe. La distinction utile est en réalité **à trois voies**, et l'agent se branche sur chacune séparément :
+
+| Erreur du noyau | Quand | Ce que l'agent fait |
+|---|---|---|
+| `BadMagic`, `UnsupportedVersion`, `Malformed`, `ReservedFieldSet`, `InvalidKdfParams` | Avant toute tentative de mot de passe | Fichier corrompu ou étranger. Proposer la restauration sans même demander un mot de passe. |
+| `NoMatchingKeyslot` | Après tentative des facteurs — ambigu par construction | Échec de saisie ordinaire : nouvelle tentative, temporisation exponentielle (§3.7). Ne jamais annoncer une corruption sur cette seule foi. Restauration offerte en option secondaire visible, jamais en diagnostic automatique. |
+| `IntegrityFailure` | Un keyslot s'est ouvert, mais l'index ou un corps a échoué à l'authentification | Signal non ambigu : les facteurs étaient bons, le contenu est endommagé. Message du document liant §8 : « Le fichier coffre a été modifié ou endommagé depuis la dernière ouverture ». Proposer la restauration avec confiance. |
+
+**Présentation des sauvegardes.** Lire seulement l'en-tête de chaque copie (aucun déchiffrement nécessaire) pour afficher horodatage et génération, en présentant explicitement cette génération comme un indice non vérifié tant que le fichier n'a pas été ouvert. Une sauvegarde antérieure à un changement de mot de passe ne s'ouvrira pas avec le mot de passe courant : c'est correct et attendu, chaque sauvegarde étant un fichier autonome avec son propre jeu de keyslots.
+
+**Avertissement de retour en arrière.** `state.toml` porte `last_seen_generation`, mis à jour chaque fois que l'agent lit avec succès l'en-tête d'un coffre valide. Si la génération d'une sauvegarde choisie lui est inférieure, un avertissement explicite est affiché. Ce fichier est écrit par le même processus, avec les mêmes droits, que le coffre qu'il est censé contredire : il est donc **aussi attaquable que lui** — c'est l'aveu déjà fait par le document liant §4.6 pour le compteur lui-même, appliqué ici à l'endroit précis où l'état externe est stocké. Il protège contre la restauration accidentelle et contre un malware qui l'ignore, pas contre un attaquant qui le vise.
+
+**Pourquoi cet état doit être persisté et non gardé en RAM.** Le scénario que le document liant cite comme motivation — l'utilisateur restaurant par erreur la mauvaise des dix sauvegardes — implique presque toujours un redémarrage de l'agent entre le remplacement du fichier et sa relecture. Une mémorisation vivant seulement le temps d'une session **ne détecterait jamais** le seul cas non adversarial que le mécanisme existe pour couvrir.
+
+### 2.6 Configuration et état
+
+`config.toml` porte le délai d'inactivité (défaut 600 s), le délai d'effacement du presse-papiers (défaut 20 s), le nombre de sauvegardes conservées (défaut 10) et l'option de verrouillage complet systématique (§3.2). Format TOML, cohérent avec l'engagement de sécurité par conception publique : un utilisateur technique doit pouvoir lire et modifier ses réglages sans outil dédié, ce qu'une clé de registre décourage sans apporter aucun bénéfice de sécurité réel.
+
+**Ce qui empêche structurellement un secret d'y entrer.** Le schéma ne contient **que des entiers bornés et des booléens** — `idle_timeout_secs: u32` dans `[30, 3600]`, `clipboard_clear_secs: u32` dans `[5, 120]`, `backup_count: u8` dans `[3, 50]`, `always_full_lock: bool`. Aucun champ `String` ni `Vec<u8>` n'existe : là où les types du noyau *portent* un secret et le protègent par construction, ce type l'empêche en n'ayant nulle part où le loger. Toute extension future y introduisant une chaîne doit être un signal d'alerte en revue de code, au même titre qu'une nouvelle dépendance cryptographique.
+
+Fichier absent ou illisible → valeurs par défaut, démarrage normal : la configuration est un confort, jamais une condition de démarrage. Fichier malformé → avertissement journalisé, valeurs par défaut pour la session, **et le fichier n'est pas réécrit automatiquement** : un utilisateur qui l'a modifié à la main doit pouvoir le corriger plutôt que le voir disparaître. Pas d'ACL au-delà de l'héritage NTFS du profil : un attaquant capable de l'allonger a déjà, par définition, les mêmes droits que l'utilisateur sur tout le reste.
+
+`state.toml` porte `last_seen_generation` et le compteur d'échecs consécutifs avec l'horodatage du dernier échec. Un seul fichier d'état plutôt que deux : ces deux valeurs ont la même durée de vie, la même sensibilité (aucune) et le même besoin d'écriture atomique, et multiplier les petits fichiers annexes à côté du coffre multiplierait les chemins d'écriture à faire juste.
+
+### 2.7 Instance unique
+
+`CreateMutexW(NULL, TRUE, L"Local\\SidVault-Agent-<SID>")` au démarrage, nom cohérent avec celui du pipe. Si `GetLastError() == ERROR_ALREADY_EXISTS`, le second processus **quitte immédiatement**, sans ouvrir le pipe, sans toucher au coffre, sans rien écrire.
+
+Un mutex noyau plutôt qu'un fichier verrou porteur d'un PID : un fichier verrou laissé par un plantage — y compris par le `panic=abort` du document liant — survit et bloquerait à tort un redémarrage légitime, exigeant une suppression manuelle, ce que l'esprit du document liant refuse. Un PID stocké est en outre exposé à la même classe de recyclage que celle documentée pour la vérification du client du pipe. Un mutex nommé est libéré par le noyau quelle que soit la façon dont son propriétaire se termine : aucun code de nettoyage, aucun état résiduel possible.
+
+---
+
+## 3. Machine à états de verrouillage
+
+La machine à états est **une fonction pure** `fn transition(state, event) -> (state, Vec<Effect>)`, jamais une paire de méthodes indépendantes « lire l'état » / « poser l'état » qui pourrait diverger. Toute la temporisation vit chez l'appelant, qui réconcilie un minuteur planifié avec une horloge injectée.
+
+### 3.1 Les états
+
+| État | Mémoire de l'agent | Sortie |
+|---|---|---|
+| **Aucun coffre** | rien | Création d'un coffre (§6.6) |
+| **Verrouillé** | rien | Machine enrôlée : mot de passe maître + Windows Hello (J2b). Sinon : mot de passe maître + fichier-clé |
+| **Déverrouillé** | clé de coffre en mémoire verrouillée (`VirtualLock`), métadonnées en clair, corps encore chiffrés | tout déclencheur de verrouillage |
+| **Verrouillé-session** | en J2a : rien. En J2b : copie de la clé scellée par le TPM | J2b : Windows Hello seul. En J2a : identique à Verrouillé |
+
+**L'état `Aucun coffre` comble un angle mort du document liant**, dont la table §7.2 ne connaît que trois états supposant tous un coffre déjà existant. Le premier lancement précède logiquement l'état Verrouillé et `CreateVault` n'a sans lui aucun état de départ cohérent à décrire.
+
+**Verrouillé-session en J2a : une distinction de provenance, pas de contenu.** La clé de coffre est bel et bien détruite — il n'existe nulle part où la sceller tant que J2b n'existe pas. La distinction porte sur le *déclencheur* ayant mené à l'état, conservé pour que J2b sache dans quels cas proposer Hello seul. **Ne jamais faire semblant** que cet état offre une sortie allégée avant J2b : un drapeau qui ne changerait rien à la vérification serait pire que ne pas distinguer les deux états. La distinction est maintenue dès J2a parce que fusionner puis re-scinder obligerait à retoucher tous les appelants au moment de J2b, alors que distinguer maintenant ne coûte qu'une variante d'énumération.
+
+Le point d'extension pour J2b est unique et localisé : le calcul de la sortie autorisée pour Verrouillé-session — aujourd'hui « identique à Verrouillé » — devient une consultation du blob scellé, avec repli automatique sur le comportement J2a si le blob est absent ou illisible, exactement la règle de repli déjà énoncée par le document liant pour la perte du secret de machine.
+
+### 3.2 Routage des déclencheurs
+
+Le document liant nomme l'état Verrouillé-session sans dire quels déclencheurs y mènent. La règle est : **les déclencheurs automatiques mènent au verrouillage de session, les déclencheurs délibérés au verrouillage complet.**
+
+| Déclencheur | État cible | Nature |
+|---|---|---|
+| Inactivité (défaut 10 min) | **Verrouillé-session** | automatique |
+| Verrouillage de la station de travail | **Verrouillé-session** | automatique |
+| Mise en veille et veille prolongée | **Verrouillé-session** | automatique |
+| Verrouillage manuel | **Verrouillé** | délibéré |
+| Fermeture de session (logoff) | **Verrouillé** | délibéré |
+| Redémarrage du processus agent | **Verrouillé** | par construction |
+
+**Raisonnement.** Sur un portable, exiger le mot de passe maître après chaque fermeture de capot pousse l'utilisateur vers un mot de passe maître court : c'est une régression de sécurité réelle, atteinte par l'ergonomie. Le blob scellé étant sûr au repos, l'exigence du document liant §7.3 — la clé de coffre ne doit pas être en RAM au moment de la veille prolongée — est satisfaite sans verrouillage complet, puisque ce qui subsiste en mémoire au moment où la RAM est écrite sur disque est un texte chiffré que seule la présence physique de l'utilisateur peut desceller. La fermeture de session mène au verrouillage complet non pour une raison de sécurité différente, mais parce que le processus se termine : il n'y a plus de mémoire où faire survivre un blob.
+
+**Option de configuration.** `always_full_lock` (§2.6) force le verrouillage complet sur tous les déclencheurs, pour les utilisateurs qui préfèrent une friction maximale. Aucun effet sur la sécurité — Verrouillé-session, si le scellement fonctionne comme conçu, n'est pas un affaiblissement — seulement sur le confort d'un profil particulièrement prudent.
+
+### 3.3 Transitions
+
+| # | De | Vers | Déclencheur | Testable en J2a |
+|---|---|---|---|---|
+| T1 | Verrouillé | Déverrouillé | Mot de passe maître + fichier-clé | **Oui**, complet |
+| T2 | Verrouillé | Déverrouillé | Mot de passe maître + Windows Hello | **Non** — Hello est J2b ; la partie `unlock` seule est exerçable en substituant le secret de machine |
+| T3 | Déverrouillé | Verrouillé-session | Inactivité ≥ seuil | **Oui**, complet (`IdleSource` injectable) |
+| T4 | Déverrouillé | Verrouillé-session | Verrouillage de la station | Réaction **oui**, production de l'événement **non** (J2b) |
+| T5 | Déverrouillé | Verrouillé | Fermeture de session | Idem T4 |
+| T6 | Déverrouillé | Verrouillé | Verrouillage manuel | **Oui** — le message interne suffit, l'icône est J2b |
+| T7 | Déverrouillé | Verrouillé-session | Mise en veille / veille prolongée | Réaction et respect du budget **oui** ; enregistrement réel du callback **non** |
+| T8 | Verrouillé | Verrouillé | Échec d'authentification | **Oui**, complet |
+| T9 | Verrouillé-session | Déverrouillé | Windows Hello seul | **Non**, entièrement J2b |
+| T9' | Verrouillé-session | Déverrouillé | Repli J2a, identique à T1/T2 | **Oui** |
+| T10 | Déverrouillé | Déverrouillé | Révélation d'un secret | **Oui**, complet |
+| T11 | tout état | Verrouillé | Redémarrage du processus | **Oui** — trivial, mais il doit figurer : il n'existe aucun chemin de démarrage restaurant un état déverrouillé |
+
+### 3.4 Le budget de deux secondes à la suspension
+
+Depuis Vista, l'application dispose de **deux secondes fixes, non configurables**, entre la notification de suspension et la suspension effective — réduction délibérée par rapport aux vingt secondes antérieures, pour empêcher une application de retarder une mise en veille voulue. Doivent y tenir, dans l'ordre et rien de plus : recevoir l'événement ; transiter ; sceller la clé si J2b est présent (§4.3 de `docs/j2b-spec.md`) ; détruire le `UnlockedVault` ; effacer le presse-papiers si l'agent y a déposé un secret ; annuler proprement les requêtes en vol.
+
+**Aucune écriture disque dans cette liste** — le fichier était déjà à jour, il n'y a rien à sauvegarder à la fermeture d'une session déverrouillée.
+
+Le risque réel n'est pas que ces étapes soient lentes — ce sont des opérations mémoire de complexité bornée — mais qu'elles **ne démarrent pas du tout** : callback jamais invoqué, ou thread bloqué ailleurs par un verrou tenu par une écriture disque en cours. **Conséquence de conception directe : le gestionnaire de suspension n'attend jamais un verrou détenu par une opération d'entrée-sortie.** La transition doit pouvoir s'exécuter même si une écriture de coffre est en cours, au pire en signalant son annulation, jamais en attendant sa fin.
+
+**Comment on saurait que ça a échoué : on ne le saurait pas en temps réel.** Il n'y a rien à observer entre le retour du callback et la reprise de la machine. Deux détections *a posteriori*, à concevoir dès J2a : un drapeau écrit en tout début de traitement et effacé à la toute fin, dont la présence au redémarrage suivant signale que le traitement n'a pas fini — preuve indirecte, jamais définitive ; et un test mesurant le temps entre l'injection de l'événement et la fin de la transition, qui ne teste pas le budget réel mais donne une marge chiffrée et un signal de régression. Aucun des deux ne prouve l'exécution complète avant coupure réelle.
+
+### 3.5 Le minuteur d'inactivité
+
+`GetLastInputInfo` mesure la dernière entrée clavier ou souris **à l'échelle de la session Windows entière**, pas du processus appelant. Le coffre reste donc déverrouillé tant que l'utilisateur interagit avec n'importe quelle application. C'est le comportement voulu et le seul possible : un gestionnaire qui ne resterait déverrouillé que pendant qu'on interagit avec lui serait inutilisable pour l'autofill silencieux, cas d'usage central. Corollaire assumé : dix minutes passées à regarder une vidéo sans toucher au clavier sont indistinguables de dix minutes d'absence — le seuil est un compromis, pas une mesure d'attention.
+
+L'API est un instantané, pas un flux : un **contrôle périodique** (15 à 30 s) l'interroge, **replanifié à chaque exécution à partir de l'horloge injectée**, jamais laissé courir sur un minuteur unique posé au démarrage — pour qu'une divergence entre l'horloge de minuterie et l'horloge murale soit rattrapée au contrôle suivant plutôt que de s'accumuler. Coût assumé : une latence de détection égale à la période, acceptable pour un seuil réglé en minutes, inacceptable si un futur besoin exigeait la seconde près.
+
+Le saut d'horloge au réveil n'affecte **aucune transition de sécurité réelle** : la suspension (T7) a déjà verrouillé avant la mise en veille, donc au réveil l'agent est déjà verrouillé et la question « depuis combien de temps l'utilisateur est-il inactif » ne se pose plus.
+
+### 3.6 Effacement au verrouillage
+
+Ce que le noyau efface déjà en étant détruit — index déchiffré, corps en clair, clé — est acquis. Ce que J2a ajoute :
+
+| Élément | Effacement | Garanti ? |
+|---|---|---|
+| `UnlockedVault` | `drop` explicite au moment de la transition, pas une sortie de portée différée : un `Option` remplacé par `None` au bon instant | Garanti pour ce que `Zeroize` couvre ; **meilleur effort** pour les copies résiduelles laissées par les déplacements et réallocations |
+| Réponses `RevealSecret` décodées mais pas encore écrites sur le pipe | Le message en construction est lui-même d'un type effaçable, jamais un `Vec<u8>` brut promu pour la sérialisation | Meilleur effort — dépend de la discipline de typage jusqu'au bout de l'encodage CBOR, qui travaille sur des tampons intermédiaires que l'agent ne maîtrise pas entièrement |
+| Requêtes sensibles en attente dans la file | Rejetées avec `VaultLocked` dès la transition, jamais traitées après coup contre l'état verrouillé | Garanti — vérification d'état avant traitement, pas une question d'effacement |
+| Presse-papiers | Effacement immédiat plutôt qu'à l'expiration normale, après vérification du numéro de séquence (J2b, §9 de `docs/j2b-spec.md`) | Meilleur effort par nature |
+| Compteur d'échecs | **N'est pas effacé** — il doit survivre au verrouillage et au redémarrage | s.o. |
+| Déclencheur ayant mené à Verrouillé-session | Conservé en mémoire, non secret | s.o. |
+
+**Rien de cette liste ne constitue une garantie d'absence totale de copie résiduelle.** La vraie défense, comme le dit déjà le document liant §4.7, est le confinement dans un processus unique et le déchiffrement à la demande. La machine à états ne doit jamais être présentée, y compris en interne, comme garantissant l'absence de secret en mémoire après verrouillage ; elle garantit que le chemin normal ne conserve rien plus longtemps que nécessaire.
+
+**Ce qui l'empêche structurellement de mal se comporter.** `reveal()` n'existe pas sur `LockedVault` : le serveur détient une valeur d'un type somme dont la branche verrouillée ne peut pas appeler une méthode absente de ce type — une erreur de compilation, pas un bug d'exécution. Le passage à l'état verrouillé **remplace** la valeur portant le `UnlockedVault` plutôt que d'en garder une référence à côté. Point à vérifier explicitement au plan : que rien côté agent ne clone jamais la clé hors de la structure d'état.
+
+### 3.7 Tentatives échouées
+
+Trois contraintes non négociables du document liant §8 : temporisation exponentielle, état persisté, **aucun blocage permanent**.
+
+Délai `d(n) = min(base × 2^(n-1), plafond)`, `n` étant le nombre d'échecs consécutifs depuis le dernier succès. Le plafond existe précisément parce qu'un blocage permanent est exclu : sans lui, une progression non bornée *devient* un blocage de fait après quelques dizaines de tentatives. Le compteur revient à zéro sur un déverrouillage réussi. Base et plafond ne sont pas fixés par cette spécification (§10).
+
+Le délai est appliqué **avant** toute dérivation Argon2id, jamais après un calcul inutile : sans cela, le coût même de la temporisation serait partiellement annulé par le travail CPU déjà consenti à chaque essai.
+
+**Ce que gagne un attaquant capable de supprimer `state.toml` : exactement le retour à zéro du compteur, rien de plus.** C'est une conséquence acceptée. Un attaquant disposant d'un accès en écriture au répertoire du coffre a déjà, dans le modèle de menace P2, un accès équivalent ou supérieur à ce que ce compteur limitait. Cette temporisation défend contre l'automatisation d'essais *via le canal légitime* ; elle ne prétend pas défendre contre un accès disque direct, où c'est Argon2id — et non ce compteur — qui est la vraie défense.
+
+---
+
+## 4. Le serveur de pipe
+
+### 4.1 Création
+
+Named pipe `\\.\pipe\sidvault-<SID utilisateur>`, ACL restreinte au SID de l'utilisateur courant, résolu à l'exécution et jamais codé en dur. Il n'existe pas d'API sûre de haut niveau pour poser une ACL personnalisée sur un pipe : le passage par un descripteur de sécurité brut est un bloc `unsafe` assumé et documenté, isolé en un seul point du code. Le niveau d'usurpation (`security_qos_flags`) est fixé explicitement à une valeur restrictive plutôt que laissé au défaut.
+
+Une tâche asynchrone par connexion, une nouvelle instance de pipe créée dès qu'une connexion est acceptée. L'agent sert ses clients de façon concurrente : le proxy ne doit jamais attendre la fin d'une interaction dans l'interface (§5.3 du document liant).
+
+### 4.2 Vérification du binaire client
+
+À la connexion : PID du client, puis `OpenProcess` **immédiatement**, et toutes les vérifications ultérieures passent par ce même `HANDLE` conservé ouvert pendant toute la durée de la connexion, jamais par une nouvelle résolution par PID. Un PID est recyclable ; un `HANDLE` pointant vers un processus terminé devient un objet inerte, jamais un processus différent. Il subsiste une fenêtre résiduelle, de l'ordre de quelques appels système, entre l'acceptation de la connexion et l'ouverture du handle : elle est signalée, non fermée.
+
+**Le chemin est canonisé avant comparaison, jamais comparé par préfixe de chaîne.** Le chemin renvoyé par `QueryFullProcessImageNameW` peut traverser une jonction NTFS ou un lien symbolique pointant hors de `%ProgramFiles%` vers un emplacement inscriptible par l'utilisateur. `GetFinalPathNameByHandleW` résout ces indirections vers leur cible réelle avant la comparaison de préfixe. Sans cette canonisation, la garantie du mécanisme reposerait sur une hypothèse implicite — qu'aucun chemin inscriptible ne peut jamais apparaître sous une apparence `%ProgramFiles%\SidVault\...` — que l'agent ne contrôle pas et ne peut pas supposer. Coût : un appel Win32 de plus par connexion.
+
+Puis empreinte SHA-256 du binaire, comparée au manifeste écrit à l'installation. Coût total : quelques appels système et un hachage de quelques mégaoctets, payé une fois **par connexion**, pas par message — le proxy et l'interface établissent une connexion par lancement de processus.
+
+**Un échec d'empreinte sur un chemin correct n'est pas nécessairement une attaque** : c'est le symptôme normal d'une mise à jour manuelle du client pendant que l'agent tourne. Le message distingue « empreinte inattendue, le client a peut-être été mis à jour, relancez-le » d'un rejet sec.
+
+### 4.3 Deux paliers de confiance
+
+La classe de chaque connexion — **CLI**, **UI**, **Proxy** — est connue de l'agent de façon non falsifiable dès l'acceptation, par la vérification d'empreinte ci-dessus. Elle n'est pas auto-déclarée par le client : `%ProgramFiles%\SidVault\` n'est inscriptible que par un administrateur, hors du modèle de menace.
+
+- **Palier local (CLI, UI)** : peut envoyer `Unlock`, `CreateVault`, `AddKeyslot`, `RemoveKeyslot`, `ChangeMasterPassword`, `DeleteEntry`, et demander la graine TOTP brute.
+- **Palier navigateur (Proxy)** : reçoit `ClientNotAllowed` pour ces messages, **avant même le décodage des champs propres au message** — au même niveau que le contrôle d'empreinte, pas une politique que le proxy pourrait espérer contourner en mentant sur lui-même.
+
+Ce palier remplace la lecture littérale de l'ancien §5.2 point 3 du document liant, écrit quand l'architecture comptait quatre composants et que le déverrouillage n'existait que dans une fenêtre native. Le document liant a été amendé pour dire la même chose (§5.2, §7.1) : la contrainte réelle est que le mot de passe maître ne transite jamais par un moteur de rendu web, pas qu'il ne transite jamais par le pipe. Un terminal masqué dans un processus qui ne linke aucun moteur web et transmet directement à l'agent est conforme.
+
+### 4.4 Concurrence
+
+Un seul acteur possède l'état mutable (état de verrouillage + coffre éventuel). Toute mutation transite par cet acteur, en FIFO, ce qui exclut par construction toute écriture déchirée : il ne peut jamais y avoir deux sérialisations concurrentes du même fichier. La seconde mutation à atteindre l'acteur s'applique à l'état réellement courant, jamais à une copie périmée.
+
+**Argon2id ne tourne jamais dans la section critique de l'acteur.** Le travail réellement long n'est ni la lecture ni l'écriture du fichier, mais la dérivation calibrée à ~1,5 s, invoquée par `Unlock`, `CreateVault`, `AddKeyslot` et `ChangeMasterPassword`. L'exécuter dans la section critique bloquerait toute lecture pendant 1,5 s à chaque déverrouillage — exactement ce que le document liant interdit. La dérivation s'exécute sur un pool de threads dédié ; seule l'application du résultat, de l'ordre de la milliseconde, passe par l'acteur.
+
+**Pas de contrôle de concurrence optimiste au niveau d'une entrée** (pas d'etag sur `UpdateEntry`) : `upsert` remplace déjà inconditionnellement par identifiant, et deux modifications concurrentes de la même entrée depuis deux surfaces dans la même seconde sont un scénario réel mais rare pour un outil personnel mono-utilisateur, dont la pire conséquence est qu'une modification en écrase une autre, sans corruption. L'ajouter plus tard — un champ `expected_updated_at` optionnel vérifié avant application — est additif. À distinguer soigneusement du contrôle optimiste **au niveau du fichier** du §2.4, qui lui est retenu et couvre une défaillance d'une autre nature.
+
+---
+
+## 5. Le protocole `sidvault-proto`
+
+`sidvault-proto` ne dépend jamais de `sidvault-core` : il définit ses propres enveloppes de secrets, plus sommaires, puisqu'un client ne fait aucune cryptographie dessus — il les reçoit, les affiche ou les retransmet, jamais ne les manipule bit à bit. Ces enveloppes n'affichent jamais leur contenu dans un `Debug` et s'effacent à la destruction.
+
+### 5.1 Trame
+
+```
+[ u32 LE : N, longueur en octets de tout ce qui suit ]
+[ u64 LE : identifiant de corrélation ]
+[ (N - 8) octets : corps CBOR ]
+```
+
+L'identifiant de corrélation est **en dehors** du blob CBOR, dans les deux sens : si le corps est invalide, l'identifiant reste lisible et l'agent peut répondre une dernière fois à la bonne requête avant de couper, plutôt que de couper à l'aveugle. Le placer à l'intérieur économiserait quelques octets et rendrait ce diagnostic impossible exactement quand on en a le plus besoin.
+
+CBOR plutôt que JSON pour la raison déjà donnée par le document liant §5.3 : les secrets binaires n'ont pas à transiter en Base64 et un parseur binaire strict offre une surface d'attaque moindre qu'un parseur tolérant.
+
+**Taille maximale de trame : 64 Mio**, égale au plafond déjà retenu pour l'index chiffré complet d'un coffre. **Réserve honnête :** l'encodage CBOR d'une structure répète le nom de chaque champ par enregistrement ; une réponse `ListEntries` sur un coffre poussé à sa limite pathologique de 100 000 entrées pourrait dépasser cette marge alors que le fichier chiffré resterait en dessous. Aucun coffre personnel réel n'approche ce volume ; le remède serait une pagination par curseur, un ajout additif, non nécessaire pour J2a.
+
+**Trame malformée : la connexion ne survit jamais à une violation de transport, mais survit à toute erreur métier.**
+
+1. Longueur hors bornes : fermeture immédiate, sans réponse — on ne se fie pas à une longueur contrôlée par l'attaquant pour décider combien lire.
+2. Corps qui ne se décode pas en requête valide : une réponse `MalformedFrame` corrélée, puis fermeture.
+3. Identifiant de corrélation déjà en vol réutilisé, ou plafond de requêtes en vol dépassé (proposé : 64) : même traitement — l'ambiguïté qui en résulterait pour le client est elle-même une violation de transport.
+4. **Ce qui n'est jamais une trame malformée :** une requête bien formée dont le contenu échoue en métier — identifiant inconnu, mauvais mot de passe, révocation qui rendrait le coffre inouvrable. Ces cas répondent une erreur normale et **la connexion reste ouverte**.
+
+### 5.2 Catalogue
+
+Vingt-trois requêtes, neuf réponses, dix-huit erreurs, un événement. La forme exacte des types appartient au plan d'implémentation ; ce qui est normatif ici est le tableau d'autorisation.
+
+| Message | Clients autorisés | État requis | Erreurs principales |
+|---|---|---|---|
+| `Hello` | tous, en premier message | tout | `ProtocolVersionMismatch` |
+| `Status` | tous | tout | — |
+| `Lock` | tous | tout (idempotent) | — |
+| `Unlock` | **CLI, UI** | Verrouillé / Verrouillé-session | `InvalidCredentials`, `RateLimited`, `NoVault` |
+| `CreateVault` | **CLI, UI** | Aucun coffre | `VaultAlreadyExists` |
+| `ConfirmVaultCreation` | **CLI, UI** | création en attente | `NoPendingVault` |
+| `ListEntries` | tous | Déverrouillé | `VaultLocked` |
+| `RevealSecret` | tous (graine TOTP : **CLI, UI**) | Déverrouillé | `EntryNotFound`, `ClientNotAllowed`, `OriginNotAuthorized`, `VaultLocked` |
+| `TotpCode` | tous | Déverrouillé | `EntryNotFound`, `OriginNotAuthorized`, `VaultLocked` |
+| `CopyToClipboard` | **CLI, UI** | Déverrouillé | `NotYetSupported` en J2a (§9 de `docs/j2b-spec.md`) |
+| `GeneratePassword` / `GeneratePassphrase` | tous | tout | `InvalidGeneratorParams` |
+| `CreateEntry` / `UpdateEntry` | tous | Déverrouillé | `EntryNotFound`, `VaultLocked` |
+| `DeleteEntry` | **CLI, UI** | Déverrouillé | `EntryNotFound`, `ClientNotAllowed` |
+| `AddKeyslot` / `RemoveKeyslot` / `ChangeMasterPassword` | **CLI, UI** | Déverrouillé | `ClientNotAllowed`, `DuplicateKeyslotKind`, `WouldStrandVault`, `NoSuchKeyslot`, `NotYetSupported` |
+
+Trois décisions structurantes derrière ce tableau :
+
+**`RevealSecret` est nominatif *et* champ par champ.** Le client nomme lequel du mot de passe, de la note ou de la graine TOTP il réclame. Un client `Proxy` qui demande la graine reçoit `ClientNotAllowed` avant même toute lecture du coffre : ce refus est vérifié avant de consulter la moindre règle d'origine, parce que le document liant §6.6 ne fait aucune exception fondée sur l'origine.
+
+**L'origine navigateur ne porte que des faits bruts** — schéma, hôte sous sa forme punycode, port, et si le formulaire vit dans une iframe tierce. **Aucun champ « domaine enregistrable déjà calculé » n'existe**, précisément pour que le calcul par la Public Suffix List reste celui de l'agent, comme le document liant §6.1 et §6.2 l'exigent. Il n'y a tout simplement pas de champ où écrire un verdict pré-calculé : l'inversion de la décision de sécurité vers le composant le plus exposé devient impossible à committre par erreur plus tard. L'origine est **obligatoire** pour un client `Proxy` — son absence n'est jamais interprétée comme « aucune restriction » — et **interdite** pour un client local, qui n'a pas de notion de page.
+
+**La création d'un coffre est en deux temps.** `CreateVault` construit le coffre en mémoire et renvoie une fois, et une seule, le fichier-clé et la clé de récupération ; **rien n'est écrit sur disque à ce stade**. `ConfirmVaultCreation` déclenche la première écriture. C'est l'application structurelle de l'exigence du document liant §4.8 — refuser de considérer l'initialisation terminée avant confirmation explicite — plutôt qu'une case à cocher côté interface qu'un client pourrait omettre. Une déconnexion ou un `Lock` avant confirmation détruit le coffre en attente : une coupure à cet instant reproduit exactement le cas « aucun coffre », sans perte possible puisqu'il n'y a encore rien à perdre.
+
+**Ce qui n'est délibérément pas exprimable, sans exception :**
+
+1. **Un message « donne-moi le coffre ».** Il n'existera aucune variante renvoyant plusieurs corps secrets en une fois. Obtenir un secret coûte toujours un aller-retour par entrée.
+2. **Le secret de machine brut, dans les deux sens.** Ni le client ne l'envoie, ni l'agent ne le renvoie : il est scellé et descellé entièrement à l'intérieur de l'agent (J2b).
+3. **La graine TOTP vers un client `Proxy`**, quel que soit le prétexte. L'autofill du code passe exclusivement par `TotpCode`, qui ne renvoie qu'un code et son délai d'expiration.
+4. **Un export brut du fichier, ou une restauration par chemin.** Le script de déchiffrement de référence destiné aux auditeurs est un artefact autonome, sans rapport avec ce protocole.
+5. **La modification de configuration.** Absente du catalogue de J2a — `config.toml` s'édite à la main (§2.6). Non tranché plutôt qu'arbitrairement inclus (§10).
+
+### 5.3 Modèle d'erreurs
+
+`sidvault-core` compte quinze variantes d'erreur ; les exposer telles quelles violerait une propriété que le noyau construit avec soin. Le tri retenu regroupe en particulier :
+
+- **`InvalidCredentials`** — mot de passe, fichier-clé ou clé de récupération incorrects, **ou** aucun keyslot de ce type : indistingués à dessein, comme le noyau le fait déjà. Aucun oracle.
+- **`CorruptVault`** — toute défaillance d'intégrité survenant **après** qu'un keyslot a validé les facteurs. Reprend le texte déjà validé du document liant §8, pensé pour un lecteur non technique.
+- **`UnsupportedVaultFormat { version }`** — distingué du précédent parce que le remède n'est pas « restaurer une sauvegarde » mais « mettre à jour SidVault ». Le numéro de version n'est pas un secret.
+- **`Internal`** — jamais de détail. Le contenu réel reste dans le journal de l'agent, indexé par l'identifiant de corrélation de la requête fautive.
+
+**Ce qui traverse le fil et ce qui reste local.** L'agent journalise en local l'erreur complète du noyau avec l'identifiant de corrélation ; le client ne reçoit que la catégorie. Arbitrage assumé entre diagnosticabilité et fuite d'information : un attaquant qui parle au pipe est déjà un adversaire local significatif, et il n'apprend jamais, par le protocole, laquelle de ses hypothèses de mot de passe était la plus proche. La seule personne qui voit le détail est celle qui peut déjà lire le journal de l'agent.
+
+### 5.4 Versionnage
+
+**Correspondance exacte, refus net sinon.** `Hello` est le premier message obligatoire ; l'agent répond `ProtocolVersionMismatch` puis ferme la connexion si les versions diffèrent, avant qu'aucun autre message ne soit traité. Le nombre de clients officiels est fermé et connu ; une politique fine de compatibilité par variante serait de l'ingénierie prématurée. Le scénario visé n'est pas hypothétique : le document liant §7.5 exclut toute mise à jour automatique, donc un utilisateur peut parfaitement mettre à jour un client par winget sans redémarrer l'agent résident. Un refus explicite — « redémarrez l'agent SidVault » — vaut mieux qu'une compatibilité partielle silencieuse dont personne n'a vérifié les cas limites.
+
+Conséquence utile : puisque l'égalité stricte précède tout autre échange, aucun enum du protocole n'a besoin de tolérer une variante inconnue à l'exécution. C'est ce qui permet d'ajouter librement des messages dans une version ultérieure sans concevoir dès maintenant un mécanisme de dégradation gracieuse.
+
+### 5.5 Totalité du codec
+
+Le document liant impose `panic=abort` pour l'agent : un fichier de vidage mémoire contiendrait la clé de coffre en clair, et ce risque est irréversible là où un redémarrage de l'agent coûte quelques secondes. `panic=abort` désactive le déroulement de pile pour tout le binaire — il n'existe donc **aucune interception par connexion**, et une panique dans la tâche servant un client termine le processus entier.
+
+**La discipline qui remplace l'isolation promise : le codec du protocole doit être total sur toute entrée, prouvé par fuzzing**, exactement comme J1 le prouve pour le parseur de coffre. Une panique qui survient malgré tout est un bug, et l'abandon du processus est le comportement correct. Le document liant a été amendé en conséquence.
+
+---
+
+## 6. Le client `sidvault`
+
+> Le CLI est un client du pipe comme un autre. Il n'a accès à rien que l'interface graphique n'aura pas. Il ne linke jamais `sidvault-core`.
+
+Sa raison d'être dans J2a est de rendre l'agent vérifiable de bout en bout avant qu'aucune interface graphique n'existe.
+
+### 6.1 Saisie du mot de passe maître
+
+Le CLI lit le mot de passe maître par une **invite masquée dans le terminal**, et le transmet immédiatement à l'agent par le pipe.
+
+**La contrainte réelle est que le mot de passe maître ne transite jamais par un moteur de rendu web.** Le CLI ne linke aucun moteur web, n'affiche rien, ne conserve rien et transmet directement. Il conforme donc au principe, là où la formulation antérieure du document liant — une énumération de deux surfaces, écrite quand l'architecture comptait quatre composants — l'excluait par un accident d'énumération. Le document liant a été amendé (§7.1, §5.2).
+
+**Le coût, énoncé explicitement :** un processus de plus détient transitoirement le mot de passe maître. Il est atténué par les mêmes défenses que celles qui protègent le pipe — vérification d'empreinte du binaire client, ACL restreinte au SID — par l'effacement immédiat du tampon après transmission, et par le fait que l'invocation est un geste délibéré de l'utilisateur, jamais un lancement automatique.
+
+Ce qui reste interdit, sans exception :
+
+- **Aucun mot de passe en argument de ligne de commande.** Il finirait dans l'historique du shell et dans la liste des processus.
+- **Aucune variable d'environnement, aucun fichier, aucune lecture sur l'entrée standard** pour le mot de passe maître. Aucun script ne peut déverrouiller le coffre sans qu'un humain tape au clavier. C'est une limite réelle et assumée : SidVault est un outil de bureau personnel, pas un dépôt de secrets serveur, et un mode « batch » avec mot de passe en variable d'environnement est exactement la convenance dangereuse que le modèle de menace P2 interdit.
+- **Aucune persistance.** Le tampon de saisie est d'un type effaçable, effacé dès la trame émise.
+
+La saisie masquée est écrite directement en Win32 — désactiver l'écho sur la console, lire, restaurer — une vingtaine de lignes, plutôt qu'une dépendance tierce pour une fonction aussi ciblée. L'analyse d'arguments, elle, utilise `clap` : les arguments de ligne de commande sont par nature publics, une bibliothèque compromise à cet endroit n'ouvrirait aucune surface qu'un attaquant n'a pas déjà, et réécrire à la main un analyseur pour une dizaine de sous-commandes imbriquées serait la façon la plus sûre d'introduire un vrai bug.
+
+### 6.2 Commandes
+
+```
+sidvault
+├── status                     lecture seule, toujours disponible
+├── init                       création du coffre (§6.6)
+├── unlock                     invite masquée, --keyfile <chemin> si machine non enrôlée
+├── lock
+├── list                       [--folder] [--tag] [--search] [--json]
+├── show <sélecteur>           [--field password|note|totp] [--reveal | --copy] [--json]
+├── add                        [--kind] [--title] [--username] [--url]... [--folder]
+│                              [--tag]... [--generate <options>] [--json]
+├── edit <sélecteur>           mêmes options, toutes facultatives
+├── remove <sélecteur>         [--yes]
+├── generate password|passphrase   [--copy | --print] [--json]
+├── totp <sélecteur>           [--copy] [--json]
+└── keyslot list               [--json]
+```
+
+**Sélecteur d'entrée.** Identifiants affichés en hexadécimal minuscule, avec un préfixe court de huit caractères dans `list`, sur le modèle des empreintes Git courtes. `show`/`edit`/`remove`/`totp` acceptent un préfixe d'identifiant s'il est unique, à défaut une correspondance exacte de titre si elle est unique ; en cas d'ambiguïté le CLI refuse et liste les candidats avec leur identifiant complet — jamais de choix implicite du premier résultat sur un objet aussi sensible.
+
+**Génération.** Elle passe par l'agent bien qu'elle n'ait besoin d'aucune donnée du coffre : l'alphabet, la liste EFF embarquée et l'échantillonnage sans biais vivent dans `sidvault-core`, que le CLI ne linke pas. Faire passer la génération par l'agent garantit une unique implémentation dans tout le système plutôt que trois copies dont l'entropie réelle pourrait dériver sans que personne ne le remarque.
+
+**`keyslot list` est en lecture seule.** L'ajout, la révocation et le changement de mot de passe maître existent dans le protocole pour le palier local, mais aucune commande CLI ne les expose en J2a : l'enrôlement de machine dépend de J2b, et la révocation manque encore d'une ré-authentification (§10).
+
+### 6.3 Comment les secrets sortent de l'outil
+
+Trois niveaux, du moins au plus exposé :
+
+1. **Presse-papiers**, comportement par défaut pour tout secret persistant. **C'est l'agent qui écrit dans le presse-papiers, jamais le CLI** : le CLI est un processus court qui ne peut pas rester vivant vingt secondes pour garantir l'effacement, et l'agent est de toute façon déjà le dépositaire de la clé. Le secret ne traverse alors aucun processus supplémentaire. Ce chemin dépend de J2b (§9 de `docs/j2b-spec.md`) et répond `NotYetSupported` en J2a.
+2. **Impression dans le terminal**, seulement derrière `--reveal` ou `--print`, jamais par défaut, toujours accompagnée d'un avertissement sur la sortie d'erreur — émis à chaque exécution, jamais une fois pour toutes : qui script `--reveal` en boucle doit revoir l'avertissement en boucle. Le comportement ne change **pas** silencieusement selon que la sortie est un terminal ou non : le flag explicite est le garde-fou, pas la détection de terminal.
+3. **Rien du tout** — la clé de coffre, les octets d'un keyslot : aucune commande ne les fait sortir de l'agent.
+
+**Exception assumée : le code TOTP s'imprime par défaut.** Le document liant fait déjà ce choix pour l'extension navigateur, et un code auto-expirant en trente à soixante secondes a une fenêtre d'exploitation bornée, sans commune mesure avec un mot de passe permanent. Coût si ce choix est mauvais : un enregistrement d'écran capture un code encore valide quelques secondes.
+
+`--json` ne change **jamais** la politique de visibilité : un champ secret non demandé est simplement **absent** de l'objet, pas présent à `null` ni masqué par une chaîne — son absence est structurelle, pas cosmétique, pour qu'un script mal écrit ne puisse pas la contourner par inadvertance.
+
+Quand l'entrée standard n'est pas un terminal, `add`/`edit` sans moyen de saisie et `remove` sans `--yes` **échouent immédiatement** avec un message clair plutôt que de bloquer sur une saisie qui ne viendra jamais. Aucun raccourci de saisie non interactive n'est ouvert en compensation.
+
+### 6.4 Codes de sortie
+
+`0` succès · `2` erreur d'utilisation · `3` agent injoignable · `4` coffre verrouillé · `5` sélecteur introuvable · `6` sélecteur ambigu · `7` coffre ou entrée corrompu · `8` pas de générateur TOTP · `9` paramètres de génération invalides · `10` identifiants refusés · `11` temporisation active.
+
+Les codes `4`, `5` et `7` sont délibérément distincts : aucun de ces trois cas n'est un secret à deviner, ce sont des états opérationnels normaux à distinguer clairement pour l'utilisateur. La discipline à tenir est plus modeste : ne jamais imprimer la variante interne de l'erreur du noyau, seulement les phrases canoniques du document liant §8 — pour ne pas transformer un message de diagnostic en canal d'information sur l'implémentation du format.
+
+### 6.5 Premier lancement
+
+1. `sidvault status` signale l'absence de coffre.
+2. `sidvault init` : invite masquée du mot de passe maître, saisie deux fois. Envoie `CreateVault`.
+3. L'agent construit le coffre en mémoire et renvoie **une seule fois** le fichier-clé et la clé de récupération. **Rien n'est écrit sur disque.**
+4. Le CLI écrit le fichier-clé au chemin exigé par `--keyfile-out`, affiche la clé de récupération en Base32 groupée, et exige une confirmation explicite tapée par l'utilisateur.
+5. `ConfirmVaultCreation` : première écriture atomique, coffre à l'état Déverrouillé.
+
+**Le fichier-clé n'est jamais conservé par l'agent.** Il est remis à l'utilisateur, qui le range où il l'entend, et doit être présenté à chaque déverrouillage tant que la machine n'est pas enrôlée. Le placer par défaut à côté du coffre annulerait sa fonction de poivre : un vol de machine livrerait les deux facteurs d'un coup, ce qui violerait P1.
+
+**Avertissement porté par cette séquence, à afficher tel quel.** L'affichage de la clé de récupération dans un terminal **n'est pas le kit de récupération**. Le kit — mise en page imprimable, clé transcriptible et fichier-clé en QR code — est rendu et imprimé par la surface native de l'agent, en J2b (`docs/j2b-spec.md` §8). Or **la clé de récupération n'est jamais relisible** : `sidvault-core` ne la conserve que sous forme dérivée dans le keyslot, et son renouvellement est différé. Un coffre créé en J2a ne pourra donc jamais recevoir son kit imprimé rétroactivement : le CLI doit exiger de l'utilisateur qu'il transcrive la clé sur un support physique hors ligne **à cet instant**, et le dire sans détour. C'est le prix assumé de rendre J2a testable de bout en bout avant J2b ; il est signalé plutôt que masqué (§10).
+
+---
+
+## 7. Ce que J2a exclut explicitement
+
+- **Windows Hello, NCrypt, le scellement TPM** et donc l'enrôlement de machine, l'état Verrouillé-session effectif et le keyslot 2..n : J2b. `AddKeyslot` avec des identifiants de machine répond `NotYetSupported`.
+- **L'icône de barre système et la fenêtre de déverrouillage native** : J2b.
+- **Le rendu et l'impression du kit de récupération** : J2b.
+- **La production réelle** des événements de verrouillage de station, de fermeture de session et de suspension : J2b. Leur consommation est J2a.
+- **Le presse-papiers** : le message existe dans le protocole, l'implémentation Win32 est J2b.
+- **La création de la tâche planifiée de démarrage** : l'installeur, J5.
+- **Les règles d'origine anti-phishing** : le protocole porte tout ce dont la décision aura besoin, mais la décision elle-même est J4. En J2a, aucun client `Proxy` n'existe.
+- **Le renouvellement de la clé de récupération** : `sidvault-core` le refuse encore ; le message existe et répond `NotYetSupported` pour ne pas re-verser le protocole quand il arrivera.
+- **La modification de configuration par le pipe** (§5.2).
+- **Un corpus de compatibilité de protocole au sens plein.** Un message CBOR n'est jamais stocké : il ne vit que le temps d'un aller-retour entre deux processus de la même machine. Ce qui est retenu à la place est un jeu de messages de référence, un par variante et par version de protocole, versionné dans le dépôt — non pour promettre une compatibilité illimitée, mais pour empêcher qu'un changement casse silencieusement le décodage d'une variante existante.
+
+---
+
+## 8. Stratégie de test
+
+### 8.1 À quel niveau chaque couche est testée
+
+| Couche | Niveau | Pourquoi celui-là |
+|---|---|---|
+| Machine à états et minuteurs | Unitaire, **exhaustif** quand le domaine est fini | Fonction pure. Un test d'intégration n'ajouterait que du bruit. Un produit état × déclencheur se dénombre : l'échantillonner aléatoirement serait accepter une couverture partielle sans raison |
+| Cycle de vie du fichier | Intégration sur vrai système de fichiers + panne injectée à des points nommés | La garantie repose sur l'ordre réel des appels Win32 ; un double qui ne modélise pas cet ordre ne prouve rien |
+| Sécurité de connexion au pipe | Intégration avec de **vraies** primitives Win32 | Aucune n'exige de bureau interactif. Les simuler reviendrait à tester une réimplémentation du contrôle plutôt que le contrôle |
+| Codec | Unitaire + propriétés + fuzzing sur octets bruts | Fonction pure, miroir direct du décodage d'en-tête de J1 |
+| Dispatch du serveur | Intégration sur flux en mémoire | Isole la logique du transport, permet de fuzzer des séquences sans le coût d'un vrai pipe |
+| CLI | Unitaire + intégration sur flux en mémoire + **quelques** tests de bout en bout | Les tests de bout en bout sont volontairement rares : lents et redondants partout sauf sur le câblage réel entre deux binaires compilés séparément |
+
+**Où un test serait du théâtre, et ce qu'il faut faire à la place.** Simuler la vérification d'empreinte revient à asserter contre soi-même : il faut lancer un vrai binaire imposteur depuis un chemin hors `%ProgramFiles%` et vérifier qu'un vrai serveur le rejette. Vérifier qu'une révélation est refusée en état verrouillé « parce que ça compile » est une garantie réelle mais ne dit rien du contrat observable sur le fil : il faut en plus envoyer les octets et vérifier la réponse reçue. Vérifier qu'une fonction de rotation « a été appelée » sans jamais relire les fichiers produits est du théâtre de sauvegarde : une sauvegarde qui existe mais ne se déchiffre pas n'est pas une sauvegarde.
+
+### 8.2 Propriétés
+
+**Confidentialité.** *(P1)* Pour toute séquence de messages sans révélation, aucune réponse encodée ne contient, en sous-suite d'octets, un secret en clair du coffre de test. *(P2)* Une révélation nominative renvoie exactement le secret associé à l'identifiant demandé, et sa réponse ne contient les octets d'aucun autre secret du coffre. *(P3)* Dans tout état de la famille verrouillée, tout message sensible reçoit sur le fil une erreur `VaultLocked` — jamais un succès, jamais un message qui distinguerait « coffre absent » de « coffre présent verrouillé ».
+
+**Machine à états.** *(P4)* Pour **toute** paire (état déverrouillé, déclencheur), la transition atteint un état de la **famille** verrouillée — la propriété porte sur la famille et non sur un état précis, faute de quoi elle serait fausse dès que le routage du §3.2 envoie un déclencheur vers Verrouillé-session. *(P5)* Un déclencheur reçu alors que l'état est déjà verrouillé l'y laisse, sans panique et sans retour furtif à déverrouillé — le cas « double déclencheur » est le cas normal, pas un cas limite. *(P6)* Sous une horloge injectée avançant irrégulièrement, y compris par sauts brusques simulant une veille, aucun cycle de contrôle d'inactivité n'est silencieusement manqué.
+
+**Fichier.** *(P7)* Pour une panne injectée à chacun des points nommés du pipeline d'écriture, le fichier présent après l'opération est **soit** intégralement l'ancien, **soit** intégralement le nouveau — « intact » signifiant ici que l'analyse et le déverrouillage réussissent et redonnent le contenu attendu, pas que les octets n'ont pas bougé. *(P8)* À tout instant de la rotation, la nouvelle sauvegarde existe et se déverrouille **avant** qu'une ancienne ne soit supprimée. *(P9)* Après N sauvegardes et une interruption arbitraire, le nombre de copies qui se déchiffrent effectivement est toujours ≥ min(N, quota). *(P13)* Le compteur d'échecs relu après une panne à n'importe quelle étape de son écriture n'est jamais inférieur à sa dernière valeur confirmée ni supérieur à sa valeur voulue. *(P16)* Une écriture tentée alors que la génération sur disque a changé produit un fichier de conflit et **ne modifie jamais** `vault.svault`.
+
+**Protocole.** *(P10)* Pour toute suite d'octets arbitraire, le décodeur de trame retourne une erreur ou une trame incomplète, jamais une panique ni un débordement. *(P11)* Pour toute valeur de message syntaxiquement valide mais sémantiquement dégénérée, injectée dans le traitement de requête à partir d'un état arbitraire, aucune panique ne se produit — P10 éprouve la *forme*, P11 la *substance* : une valeur parfaitement décodable peut provoquer un accès hors bornes plus loin. *(P14)* Pour les quatre combinaisons (chemin conforme : oui/non) × (empreinte conforme : oui/non), seule (oui, oui) est acceptée — quatre cas, testés exhaustivement avec de vrais processus. *(P15)* Une connexion qui se ferme à n'importe quel octet d'une trame en cours ne laisse ni tâche bloquée, ni panique, ni secret partiellement sérialisé conservé au-delà de la requête annulée.
+
+**Temporisation.** *(P12)* Pour un nombre arbitraire d'échecs, le délai ne dépasse jamais le plafond, ne redescend jamais sans succès, et revient exactement à zéro après un succès.
+
+**Aucune de ces propriétés ne prétend vérifier une invariance de latence.** Les réponses « coffre absent », « coffre verrouillé » et « identifiants refusés » ne doivent jamais différer par leur contenu — P3 le couvre — mais cette spécification n'affirme pas qu'elles ne diffèrent jamais par leur *temps de réponse*. Une mesure de latence en intégration continue partagée est bruitée au point d'être inexploitable comme preuve, et prétendre le contraire serait reproduire une faute déjà commise une fois dans ce projet. Limite assumée, pas travail restant caché.
+
+### 8.3 Coupure et panne
+
+**Niveau 1 — panne injectée au point nommé.** Le seam `AtomicWrite` permet de faire échouer, tronquer ou bloquer un appel précis. On ne tue pas le processus : on empêche l'appel Win32 suivant de réussir, ce qui produit le même état disque qu'une coupure à cet instant, sans sa variabilité. Rapide, déterministe, exécuté à chaque passage de la suite de tests.
+
+**Niveau 2 — terminaison brutale réelle, en boucle.** Un harnais lance un sous-processus exécutant en boucle écrire → sauvegarder → attendre, et le termine sans arrêt propre à des instants tirés aléatoirement. Après chaque coupure, le fichier survivant doit être soit l'ancien, soit le nouveau, et doit se déverrouiller. Ce niveau capture ce que le niveau 1 ne modélise pas : le comportement réel du tampon du runtime et de l'allocateur au moment exact où le processus meurt. Aucun bureau requis.
+
+**Ce qu'aucun des deux n'atteint : une vraie coupure d'alimentation.** Dans les deux cas le système d'exploitation reste vivant et termine les entrées-sorties déjà soumises. Vérifier ce cas exigerait une machine virtuelle avec cache d'écriture différé et arrêt brutal programmé, ou un banc physique. **Ce n'est ni un objectif de J2a ni de J2b** : c'est une limite de plateforme, à documenter avec la même honnêteté que le document liant documente l'absence de compteur monotone.
+
+### 8.4 Fuzzing
+
+Deux cibles, sur des fonctions pures, jamais sur un flux complet : le **décodeur de trame** sur octets bruts (P10), et des **séquences de messages métier** dérivées puis rejouées contre un agent de test sur flux en mémoire (P11). Compte tenu du §5.5, un crash trouvé par l'une ou l'autre n'est pas « le client fautif est déconnecté » mais « l'agent entier s'arrête » : c'est un déni de service local dans un gestionnaire résident, et c'est précisément la raison pour laquelle ces deux cibles doivent être au vert avant toute mise en production.
+
+---
+
+## 9. Critère de fin
+
+J2a est terminé quand, **sur un exécuteur Windows sans session de bureau interactive** :
+
+- `cargo test --workspace` passe sans échec, y compris le scénario de bout en bout — agent réel démarré verrouillé, CLI réel se connectant à un vrai named pipe, création de coffre avec confirmation, déverrouillage par mot de passe et fichier-clé, `list`, `show --reveal`, verrouillage manuel, puis coupure injectée pendant une écriture ;
+- les deux cibles de fuzzing tournent sans crash pendant une durée fixée en intégration continue ;
+- le harnais de terminaison brutale ne produit, sur un grand nombre d'itérations, aucun fichier de coffre qui échoue à l'analyse ;
+- un binaire imposteur lancé hors `%ProgramFiles%` est effectivement rejeté par un vrai serveur de pipe.
+
+---
+
+## 10. Décisions restant à prendre
+
+1. **Ré-authentification avant `ChangeMasterPassword` et `RemoveKeyslot`.** `sidvault-core` n'expose aucune méthode publique permettant de revérifier les identifiants courants sans repasser par tout le chemin de déverrouillage. Le protocole s'appuie donc uniquement sur « le coffre est déjà déverrouillé + le client est du palier local » pour ces deux opérations, sans confirmation fraîche du mot de passe actuel. **C'est un manque de l'API de J1, pas seulement une question de conception J2** : une session déverrouillée laissée sans surveillance permet de changer le mot de passe maître ou de révoquer un keyslot. Combler ce manque exige une méthode publique non mutante dans `sidvault-core`, et conditionne la façon dont J2b pourra placer Windows Hello devant ces opérations.
+2. **Base et plafond de la temporisation exponentielle** (§3.7). Proposition : base de l'ordre de la seconde, plafond de trente à soixante secondes. Aucun effet structurel, mais à fixer avant l'implémentation du compteur.
+3. **Emplacement de rangement du fichier-clé recommandé à l'utilisateur** (§6.5). L'agent ne le conserve jamais ; reste à décider ce que l'outil recommande, et ce qu'il refuse — par exemple, doit-il avertir si le chemin fourni est dans le même répertoire que le coffre ?
+4. **Conséquence irréversible d'une création de coffre en J2a** (§6.5) : la clé de récupération n'étant jamais relisible, un coffre créé avant J2b ne recevra jamais son kit imprimé. Faut-il, jusqu'à J2b, marquer ces coffres comme coffres de développement et refuser de les considérer comme des coffres de production ?
+5. **Messages de configuration dans le protocole** (§5.2). Absents de J2a par choix explicite plutôt que par oubli. À concevoir au moment où un jalon les réclame, plutôt que d'en décider la forme ici par défaut.
+6. **Renouvellement de la clé de récupération.** Le message existe et est rejeté, faute de support dans `sidvault-core`. Le jour où le noyau l'implémentera, sa réponse devra probablement porter le même matériel que `CreateVault` — non conçu ici.
+7. **Journalisation.** Cette spécification précise ce que chaque message *porte* pour permettre un journal d'audit correct (`docs/design.md` §5.1), mais ne conçoit pas le journal lui-même : format, rotation, accès, interaction avec les sauvegardes.
+8. **Noms de commandes et de flags en anglais, textes en français.** Choix retenu par cohérence avec l'usage des outils en ligne de commande et parce qu'un flag accentué pose un vrai problème de saisie sur console Windows. À valider explicitement avant d'être gravé dans l'aide, qui devient une interface publique dès la première version publiée.
+9. **Le presse-papiers Windows est-il manipulable sur un exécuteur d'intégration continue sans session de bureau pleinement interactive ?** Réglé en une exécution de test sur l'exécuteur réellement utilisé. Si non, la part « intégration réelle » du presse-papiers bascule entièrement en J2b.
+10. **Nécessité stricte du vidage du répertoire parent sous NTFS** (§2.2, étape 8) : confiance moyenne dans la recherche préalable, non revérifiée. Impact mineur si omis.
+11. **Comportement de `ReplaceFileW` face à un tiers détenant la destination sans partage en suppression**, et face à un fichier « espace réservé » de synchronisation à la demande, si l'utilisateur déplace délibérément son coffre dans un dossier synchronisé. Tranché par un test direct avant d'écrire la gestion d'erreur définitive.
+12. **Nombre exact de points d'injection de panne** (§8.3), à réaligner sur les étapes réellement retenues une fois l'implémentation Win32 écrite. Point de suivi, pas blocage.
+13. **Fenêtre entre l'acceptation d'une connexion et l'ouverture du handle de processus** (§4.2) : signalée, non fermée. Reste à décider si une atténuation supplémentaire vaut son coût.
+14. **Sort d'une révélation en vol au moment d'une suspension** (§3.4) : laisser terminer la réponse déjà engagée, ou l'annuler avant sérialisation. Le type doit être effaçable dans les deux cas ; le choix affecte marginalement le budget de deux secondes et se tranche sur mesure réelle.
