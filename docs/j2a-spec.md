@@ -273,14 +273,27 @@ Puis empreinte SHA-256 du binaire, comparée au manifeste écrit à l'installati
 
 **Un échec d'empreinte sur un chemin correct n'est pas nécessairement une attaque** : c'est le symptôme normal d'une mise à jour manuelle du client pendant que l'agent tourne. Le message distingue « empreinte inattendue, le client a peut-être été mis à jour, relancez-le » d'un rejet sec.
 
-### 4.3 Deux paliers de confiance
+### 4.3 Trois classes de confiance, définies par capacité
 
-La classe de chaque connexion — **CLI**, **UI**, **Proxy** — est connue de l'agent de façon non falsifiable dès l'acceptation, par la vérification d'empreinte ci-dessus. Elle n'est pas auto-déclarée par le client : `%ProgramFiles%\SidVault\` n'est inscriptible que par un administrateur, hors du modèle de menace.
+La classe de chaque connexion est connue de l'agent de façon non falsifiable dès l'acceptation, par le manifeste et la vérification d'empreinte ci-dessus (§4.2). Elle n'est **jamais** auto-déclarée par le client : aucun champ du protocole ne la porte, et aucun message ne peut la modifier.
 
-- **Palier local (CLI, UI)** : peut envoyer `Unlock`, `CreateVault`, `AddKeyslot`, `RemoveKeyslot`, `ChangeMasterPassword`, `DeleteEntry`, et demander la graine TOTP brute.
-- **Palier navigateur (Proxy)** : reçoit `ClientNotAllowed` pour ces messages, **avant même le décodage des champs propres au message** — au même niveau que le contrôle d'empreinte, pas une politique que le proxy pourrait espérer contourner en mentant sur lui-même.
+Le critère de séparation est celui du document liant §5.2 point 3, repris ici mot pour mot parce qu'il est la seule chose à retenir de cette section :
 
-Ce palier remplace la lecture littérale de l'ancien §5.2 point 3 du document liant, écrit quand l'architecture comptait quatre composants et que le déverrouillage n'existait que dans une fenêtre native. Le document liant a été amendé pour dire la même chose (§5.2, §7.1) : la contrainte réelle est que le mot de passe maître ne transite jamais par un moteur de rendu web, pas qu'il ne transite jamais par le pipe. Un terminal masqué dans un processus qui ne linke aucun moteur web et transmet directement à l'agent est conforme.
+> **La classe de confiance d'un client est déterminée par le fait qu'il linke ou non un moteur de rendu web, et par l'endroit d'où proviennent ses requêtes — jamais par le fait qu'il s'exécute ou non sur la même machine.**
+
+| Classe | Définition | Membre actuel |
+|---|---|---|
+| **`Terminal`** | Ne linke aucun moteur de rendu web, et ne s'exécute que sur invocation délibérée de l'utilisateur | `sidvault` (CLI) ; le client de test du §9 |
+| **`Renderer`** | Linke un moteur de rendu web | `sidvault-ui` (Tauri / WebView2) |
+| **`Browser`** | Provient d'une page web, par le proxy | `sidvault-proxy` |
+
+- **`Terminal`** peut envoyer `Unlock`, `CreateVault`, `ConfirmVaultCreation`, `AddKeyslot`, `RemoveKeyslot`, `ChangeMasterPassword` — c'est-à-dire tous les messages qui portent le mot de passe maître, les octets du fichier-clé ou la clé de récupération, dans un sens ou dans l'autre.
+- **`Renderer`** ne peut **jamais** envoyer ni recevoir ces trois secrets, quel que soit le message. Elle reçoit `ClientNotAllowed` pour les six messages ci-dessus. Pour faire déverrouiller le coffre, elle envoie `RequestUnlockWindow` (§5.2), qui ne porte aucun secret dans aucun sens : l'agent fait apparaître sa propre fenêtre native, où la saisie a lieu hors de tout moteur de rendu web. Sur le reste — lister, révéler un mot de passe ou une note, créer et modifier des entrées, supprimer, demander la graine TOTP, copier dans le presse-papiers — elle est traitée comme `Terminal`.
+- **`Browser`** est la classe la plus restreinte, et ses règles sont inchangées : refus des six messages ci-dessus, refus structurel de la graine TOTP quel qu'en soit le prétexte (§5.2), refus de tout export, origine obligatoire et réduite à des faits bruts sans domaine enregistrable pré-calculé. Elle peut envoyer `RequestUnlockWindow` comme `Renderer`.
+
+Pour les six messages réservés à `Terminal`, le refus est prononcé **avant même le décodage des champs propres au message** — au même niveau que le contrôle d'empreinte, pas une politique qu'un client pourrait espérer contourner en mentant sur lui-même.
+
+**Pourquoi l'axe a changé, et ce que l'ancien axe laissait passer.** La rédaction précédente de cette section groupait `CLI` et `UI` en un « palier local » opposé à un « palier navigateur », c'est-à-dire qu'elle classait par **lieu d'exécution**. Elle autorisait donc `CreateVault` — qui renvoie une fois, et une seule, le fichier-clé et la clé de récupération (§5.2) — à un client Tauri, donc à WebView2. La clé de récupération ouvre le coffre **à elle seule**, sans mot de passe maître ni fichier-clé (`docs/design.md` §4.2) ; construit tel qu'écrit, un secret de 256 bits suffisant à ouvrir tout le coffre atterrissait dans un moteur de rendu web, ce que `docs/design.md` §7.1 interdit et que `docs/j2b-spec.md` §8.1 aggrave en rappelant que ce secret est *plus* sensible que le mot de passe maître. Le document liant a été amendé en conséquence (§5.2 point 3, §7.1, §11). L'axe correct est la capacité : un terminal masqué dans un processus qui ne linke aucun moteur web et transmet directement à l'agent est conforme ; une fenêtre WebView2 ne l'est pas, qu'elle tourne ou non sur la même machine.
 
 ### 4.4 Concurrence
 
@@ -319,38 +332,44 @@ CBOR plutôt que JSON pour la raison déjà donnée par le document liant §5.3 
 
 ### 5.2 Catalogue
 
-Vingt-trois requêtes, neuf réponses, dix-huit erreurs, un événement. La forme exacte des types appartient au plan d'implémentation ; ce qui est normatif ici est le tableau d'autorisation.
+Vingt-quatre requêtes, neuf réponses, dix-huit erreurs, un événement. La forme exacte des types appartient au plan d'implémentation ; ce qui est normatif ici est le tableau d'autorisation. Les classes sont celles du §4.3.
 
 | Message | Clients autorisés | État requis | Erreurs principales |
 |---|---|---|---|
 | `Hello` | tous, en premier message | tout | `ProtocolVersionMismatch` |
 | `Status` | tous | tout | — |
 | `Lock` | tous | tout (idempotent) | — |
-| `Unlock` | **CLI, UI** | Verrouillé / Verrouillé-session | `InvalidCredentials`, `RateLimited`, `NoVault` |
-| `CreateVault` | **CLI, UI** | Aucun coffre | `VaultAlreadyExists` |
-| `ConfirmVaultCreation` | **CLI, UI** | création en attente | `NoPendingVault` |
+| `RequestUnlockWindow` | tous | Verrouillé / Verrouillé-session | `NotYetSupported` en J2a (§5 de `docs/j2b-spec.md`) |
+| `Unlock` | **`Terminal`** | Verrouillé / Verrouillé-session | `ClientNotAllowed`, `InvalidCredentials`, `RateLimited`, `NoVault` |
+| `CreateVault` | **`Terminal`** | Aucun coffre | `ClientNotAllowed`, `VaultAlreadyExists` |
+| `ConfirmVaultCreation` | **`Terminal`** | création en attente | `ClientNotAllowed`, `NoPendingVault` |
 | `ListEntries` | tous | Déverrouillé | `VaultLocked` |
-| `RevealSecret` | tous (graine TOTP : **CLI, UI**) | Déverrouillé | `EntryNotFound`, `ClientNotAllowed`, `OriginNotAuthorized`, `VaultLocked` |
+| `RevealSecret` | `Terminal`, `Renderer` (graine TOTP : idem, jamais `Browser`) | Déverrouillé | `EntryNotFound`, `ClientNotAllowed`, `OriginNotAuthorized`, `VaultLocked` |
 | `TotpCode` | tous | Déverrouillé | `EntryNotFound`, `OriginNotAuthorized`, `VaultLocked` |
-| `CopyToClipboard` | **CLI, UI** | Déverrouillé | `NotYetSupported` en J2a (§9 de `docs/j2b-spec.md`) |
+| `CopyToClipboard` | `Terminal`, `Renderer` | Déverrouillé | `NotYetSupported` en J2a (§9 de `docs/j2b-spec.md`) |
 | `GeneratePassword` / `GeneratePassphrase` | tous | tout | `InvalidGeneratorParams` |
 | `CreateEntry` / `UpdateEntry` | tous | Déverrouillé | `EntryNotFound`, `VaultLocked` |
-| `DeleteEntry` | **CLI, UI** | Déverrouillé | `EntryNotFound`, `ClientNotAllowed` |
-| `AddKeyslot` / `RemoveKeyslot` / `ChangeMasterPassword` | **CLI, UI** | Déverrouillé | `ClientNotAllowed`, `DuplicateKeyslotKind`, `WouldStrandVault`, `NoSuchKeyslot`, `NotYetSupported` |
+| `DeleteEntry` | `Terminal`, `Renderer` | Déverrouillé | `EntryNotFound`, `ClientNotAllowed` |
+| `AddKeyslot` / `RemoveKeyslot` / `ChangeMasterPassword` | **`Terminal`** | Déverrouillé | `ClientNotAllowed`, `DuplicateKeyslotKind`, `WouldStrandVault`, `NoSuchKeyslot`, `NotYetSupported` |
 
-Trois décisions structurantes derrière ce tableau :
+**Lecture du tableau, pour qu'il ne soit pas relu de travers.** Les six lignes en gras sont exactement celles dont le message porte, dans un sens ou dans l'autre, le mot de passe maître, les octets du fichier-clé ou la clé de récupération. Elles sont réservées à `Terminal` **par cette propriété et par elle seule** — pas parce que le CLI serait « plus proche » de l'agent. Les lignes restreintes à `Terminal, Renderer` le sont pour une raison différente et plus faible : ce sont des opérations de gestion ou d'exposition dont le document liant §6.6 et §5.1 excluent une page web, sans que le secret de classe supérieure y soit en jeu.
 
-**`RevealSecret` est nominatif *et* champ par champ.** Le client nomme lequel du mot de passe, de la note ou de la graine TOTP il réclame. Un client `Proxy` qui demande la graine reçoit `ClientNotAllowed` avant même toute lecture du coffre : ce refus est vérifié avant de consulter la moindre règle d'origine, parce que le document liant §6.6 ne fait aucune exception fondée sur l'origine.
+Quatre décisions structurantes derrière ce tableau :
 
-**L'origine navigateur ne porte que des faits bruts** — schéma, hôte sous sa forme punycode, port, et si le formulaire vit dans une iframe tierce. **Aucun champ « domaine enregistrable déjà calculé » n'existe**, précisément pour que le calcul par la Public Suffix List reste celui de l'agent, comme le document liant §6.1 et §6.2 l'exigent. Il n'y a tout simplement pas de champ où écrire un verdict pré-calculé : l'inversion de la décision de sécurité vers le composant le plus exposé devient impossible à committre par erreur plus tard. L'origine est **obligatoire** pour un client `Proxy` — son absence n'est jamais interprétée comme « aucune restriction » — et **interdite** pour un client local, qui n'a pas de notion de page.
+**`RequestUnlockWindow` est la seule voie de déverrouillage d'un `Renderer` ou d'un `Browser`, et ne porte aucun secret.** Le message est vide de champ sensible : il ne transporte ni identifiant, ni mot de passe, ni fichier-clé, ni indication de ce qu'il faudra saisir — il demande simplement à l'agent de faire apparaître **sa propre fenêtre de déverrouillage native** (`docs/j2b-spec.md` §5.2), où la saisie a lieu entièrement hors du client demandeur. Sa réponse ne dit que « demande reçue » ; elle n'attend pas le résultat du déverrouillage, que le client apprendra par l'événement d'état comme n'importe quel autre observateur. Il est autorisé à **toutes** les classes parce qu'il n'expose rien à protéger : le restreindre ne défendrait aucun actif, alors que l'ouvrir à toutes évite un cas particulier de plus dans le contrôle d'autorisation. En J2a, où aucune fenêtre native n'existe encore, il répond `NotYetSupported`.
 
-**La création d'un coffre est en deux temps.** `CreateVault` construit le coffre en mémoire et renvoie une fois, et une seule, le fichier-clé et la clé de récupération ; **rien n'est écrit sur disque à ce stade**. `ConfirmVaultCreation` déclenche la première écriture. C'est l'application structurelle de l'exigence du document liant §4.8 — refuser de considérer l'initialisation terminée avant confirmation explicite — plutôt qu'une case à cocher côté interface qu'un client pourrait omettre. Une déconnexion ou un `Lock` avant confirmation détruit le coffre en attente : une coupure à cet instant reproduit exactement le cas « aucun coffre », sans perte possible puisqu'il n'y a encore rien à perdre.
+**`RevealSecret` est nominatif *et* champ par champ.** Le client nomme lequel du mot de passe, de la note ou de la graine TOTP il réclame. Un client `Browser` qui demande la graine reçoit `ClientNotAllowed` avant même toute lecture du coffre : ce refus est vérifié avant de consulter la moindre règle d'origine, parce que le document liant §6.6 ne fait aucune exception fondée sur l'origine.
+
+**L'origine navigateur ne porte que des faits bruts** — schéma, hôte sous sa forme punycode, port, et si le formulaire vit dans une iframe tierce. **Aucun champ « domaine enregistrable déjà calculé » n'existe**, précisément pour que le calcul par la Public Suffix List reste celui de l'agent, comme le document liant §6.1 et §6.2 l'exigent. Il n'y a tout simplement pas de champ où écrire un verdict pré-calculé : l'inversion de la décision de sécurité vers le composant le plus exposé devient impossible à committre par erreur plus tard. L'origine est **obligatoire** pour un client `Browser` — son absence n'est jamais interprétée comme « aucune restriction » — et **interdite** pour un client `Terminal` ou `Renderer`, dont aucun n'a de notion de page. Que `Renderer` linke un moteur de rendu web ne lui donne pas d'origine à déclarer : sa fenêtre est celle de SidVault, pas celle d'un site, et lui laisser porter une origine reviendrait à lui offrir un champ où mentir sur un contexte qu'il n'a pas.
+
+**La création d'un coffre est en deux temps, et n'est ouverte qu'à `Terminal`.** `CreateVault` construit le coffre en mémoire et renvoie une fois, et une seule, le fichier-clé et la clé de récupération — c'est précisément ce qui le réserve à `Terminal` : sa réponse porte les deux secrets qu'un moteur de rendu web ne doit jamais voir, et la clé de récupération ouvre le coffre à elle seule. **Rien n'est écrit sur disque à ce stade.** `ConfirmVaultCreation` déclenche la première écriture, et est réservé à la même classe pour que la séquence ne puisse pas être coupée en deux entre deux classes différentes. C'est l'application structurelle de l'exigence du document liant §4.8 — refuser de considérer l'initialisation terminée avant confirmation explicite — plutôt qu'une case à cocher côté interface qu'un client pourrait omettre. Une déconnexion ou un `Lock` avant confirmation détruit le coffre en attente : une coupure à cet instant reproduit exactement le cas « aucun coffre », sans perte possible puisqu'il n'y a encore rien à perdre.
 
 **Ce qui n'est délibérément pas exprimable, sans exception :**
 
 1. **Un message « donne-moi le coffre ».** Il n'existera aucune variante renvoyant plusieurs corps secrets en une fois. Obtenir un secret coûte toujours un aller-retour par entrée.
 2. **Le secret de machine brut, dans les deux sens.** Ni le client ne l'envoie, ni l'agent ne le renvoie : il est scellé et descellé entièrement à l'intérieur de l'agent (J2b).
-3. **La graine TOTP vers un client `Proxy`**, quel que soit le prétexte. L'autofill du code passe exclusivement par `TotpCode`, qui ne renvoie qu'un code et son délai d'expiration.
+3. **La graine TOTP vers un client `Browser`**, quel que soit le prétexte. L'autofill du code passe exclusivement par `TotpCode`, qui ne renvoie qu'un code et son délai d'expiration.
+   **Le mot de passe maître, les octets du fichier-clé et la clé de récupération vers un client `Renderer`**, dans les deux sens et quel que soit le message. Ce n'est pas une politique appliquée message par message mais une propriété du catalogue : les seuls messages qui portent ces trois valeurs sont ceux réservés à `Terminal`, et il n'en existe aucun autre où les loger.
 4. **Un export brut du fichier, ou une restauration par chemin.** Le script de déchiffrement de référence destiné aux auditeurs est un artefact autonome, sans rapport avec ce protocole.
 5. **La modification de configuration.** Absente du catalogue de J2a — `config.toml` s'édite à la main (§2.6). Non tranché plutôt qu'arbitrairement inclus (§10).
 
@@ -381,15 +400,17 @@ Le document liant impose `panic=abort` pour l'agent : un fichier de vidage mémo
 
 ## 6. Le client `sidvault`
 
-> Le CLI est un client du pipe comme un autre. Il n'a accès à rien que l'interface graphique n'aura pas. Il ne linke jamais `sidvault-core`.
+> Le CLI est un client du pipe comme un autre : il ne linke jamais `sidvault-core`, ne fait aucune cryptographie, et ne détient jamais la clé de coffre.
 
 Sa raison d'être dans J2a est de rendre l'agent vérifiable de bout en bout avant qu'aucune interface graphique n'existe.
+
+**Une phrase de cette section a été retirée : « il n'a accès à rien que l'interface graphique n'aura pas ».** Elle était vraie tant que les deux étaient rangés dans un même « palier local », et elle est fausse depuis que la classification se fait par capacité (§4.3). Le CLI est de classe `Terminal` et l'interface Tauri de classe `Renderer` : le CLI peut lire et transmettre le mot de passe maître et recevoir le fichier-clé et la clé de récupération, ce que l'interface graphique ne pourra **jamais** faire, ni en J3 ni après. Ce n'est pas un privilège transitoire à retirer quand l'interface existera, c'est une différence permanente entre deux classes de client. La seule chose que le CLI perdra en J2b est la **création de coffre**, retirée dès que le kit natif existe (`docs/j2b-spec.md` §8.4) — pour une raison de surface d'affichage, pas de classe.
 
 ### 6.1 Saisie du mot de passe maître
 
 Le CLI lit le mot de passe maître par une **invite masquée dans le terminal**, et le transmet immédiatement à l'agent par le pipe.
 
-**La contrainte réelle est que le mot de passe maître ne transite jamais par un moteur de rendu web.** Le CLI ne linke aucun moteur web, n'affiche rien, ne conserve rien et transmet directement. Il conforme donc au principe, là où la formulation antérieure du document liant — une énumération de deux surfaces, écrite quand l'architecture comptait quatre composants — l'excluait par un accident d'énumération. Le document liant a été amendé (§7.1, §5.2).
+**La contrainte réelle est que ni le mot de passe maître, ni les octets du fichier-clé, ni la clé de récupération ne transitent jamais par un moteur de rendu web.** Le CLI ne linke aucun moteur web, n'affiche rien, ne conserve rien et transmet directement : c'est exactement ce qui définit la classe `Terminal` (§4.3), et c'est à ce titre — jamais parce qu'il tourne sur la même machine — qu'il est autorisé à lire le mot de passe maître. La formulation antérieure du document liant, une énumération de deux surfaces écrite quand l'architecture comptait quatre composants, l'excluait par accident d'énumération ; le document liant a été amendé (§5.2 point 3, §7.1).
 
 **Le coût, énoncé explicitement :** un processus de plus détient transitoirement le mot de passe maître. Il est atténué par les mêmes défenses que celles qui protègent le pipe — vérification d'empreinte du binaire client, ACL restreinte au SID — par l'effacement immédiat du tampon après transmission, et par le fait que l'invocation est un geste délibéré de l'utilisateur, jamais un lancement automatique.
 
@@ -424,7 +445,7 @@ sidvault
 
 **Génération.** Elle passe par l'agent bien qu'elle n'ait besoin d'aucune donnée du coffre : l'alphabet, la liste EFF embarquée et l'échantillonnage sans biais vivent dans `sidvault-core`, que le CLI ne linke pas. Faire passer la génération par l'agent garantit une unique implémentation dans tout le système plutôt que trois copies dont l'entropie réelle pourrait dériver sans que personne ne le remarque.
 
-**`keyslot list` est en lecture seule.** L'ajout, la révocation et le changement de mot de passe maître existent dans le protocole pour le palier local, mais aucune commande CLI ne les expose en J2a : l'enrôlement de machine dépend de J2b, et la révocation manque encore d'une ré-authentification (§10).
+**`keyslot list` est en lecture seule.** L'ajout, la révocation et le changement de mot de passe maître existent dans le protocole pour la classe `Terminal` — dont le CLI est le seul membre en production — mais aucune commande CLI ne les expose en J2a : l'enrôlement de machine dépend de J2b, et la révocation manque encore d'une ré-authentification (§10).
 
 ### 6.3 Comment les secrets sortent de l'outil
 
@@ -472,7 +493,7 @@ Les codes `4`, `5` et `7` sont délibérément distincts : aucun de ces trois ca
 - **La production réelle** des événements de verrouillage de station, de fermeture de session et de suspension : J2b. Leur consommation est J2a.
 - **Le presse-papiers** : le message existe dans le protocole, l'implémentation Win32 est J2b.
 - **La création de la tâche planifiée de démarrage** : l'installeur, J5.
-- **Les règles d'origine anti-phishing** : le protocole porte tout ce dont la décision aura besoin, mais la décision elle-même est J4. En J2a, aucun client `Proxy` n'existe.
+- **Les règles d'origine anti-phishing** : le protocole porte tout ce dont la décision aura besoin, mais la décision elle-même est J4. En J2a, aucun client de classe `Browser` n'existe.
 - **Le renouvellement de la clé de récupération** : `sidvault-core` le refuse encore ; le message existe et répond `NotYetSupported` pour ne pas re-verser le protocole quand il arrivera.
 - **La modification de configuration par le pipe** (§5.2).
 - **Un corpus de compatibilité de protocole au sens plein.** Un message CBOR n'est jamais stocké : il ne vit que le temps d'un aller-retour entre deux processus de la même machine. Ce qui est retenu à la place est un jeu de messages de référence, un par variante et par version de protocole, versionné dans le dépôt — non pour promettre une compatibilité illimitée, mais pour empêcher qu'un changement casse silencieusement le décodage d'une variante existante.
@@ -495,6 +516,8 @@ Les codes `4`, `5` et `7` sont délibérément distincts : aucun de ces trois ca
 **Où un test serait du théâtre, et ce qu'il faut faire à la place.** Simuler la vérification d'empreinte revient à asserter contre soi-même : il faut lancer un vrai binaire imposteur depuis un chemin hors `%ProgramFiles%` et vérifier qu'un vrai serveur le rejette. Vérifier qu'une révélation est refusée en état verrouillé « parce que ça compile » est une garantie réelle mais ne dit rien du contrat observable sur le fil : il faut en plus envoyer les octets et vérifier la réponse reçue. Vérifier qu'une fonction de rotation « a été appelée » sans jamais relire les fichiers produits est du théâtre de sauvegarde : une sauvegarde qui existe mais ne se déchiffre pas n'est pas une sauvegarde.
 
 ### 8.2 Propriétés
+
+**Classes de confiance.** *(P17)* Pour **chaque** message du catalogue §5.2 croisé avec **chaque** classe du §4.3 — un produit fini, donc énuméré exhaustivement et non échantillonné — la réponse observée sur le fil est celle du tableau d'autorisation, et le refus des six messages réservés à `Terminal` survient sans qu'aucun champ propre au message n'ait été décodé. *(P18)* Pour toute séquence de messages émise par un client de classe `Renderer` ou `Browser`, aucune réponse encodée ne contient, en sous-suite d'octets, les octets du fichier-clé ni ceux de la clé de récupération du coffre de test — la propriété qui rend vérifiable, plutôt que promise, la règle du document liant §7.1.
 
 **Confidentialité.** *(P1)* Pour toute séquence de messages sans révélation, aucune réponse encodée ne contient, en sous-suite d'octets, un secret en clair du coffre de test. *(P2)* Une révélation nominative renvoie exactement le secret associé à l'identifiant demandé, et sa réponse ne contient les octets d'aucun autre secret du coffre. *(P3)* Dans tout état de la famille verrouillée, tout message sensible reçoit sur le fil une erreur `VaultLocked` — jamais un succès, jamais un message qui distinguerait « coffre absent » de « coffre présent verrouillé ».
 
@@ -535,7 +558,7 @@ J2a est terminé quand, **sur un exécuteur Windows sans session de bureau inter
 
 ## 10. Décisions restant à prendre
 
-1. **Ré-authentification avant `ChangeMasterPassword` et `RemoveKeyslot`.** `sidvault-core` n'expose aucune méthode publique permettant de revérifier les identifiants courants sans repasser par tout le chemin de déverrouillage. Le protocole s'appuie donc uniquement sur « le coffre est déjà déverrouillé + le client est du palier local » pour ces deux opérations, sans confirmation fraîche du mot de passe actuel. **C'est un manque de l'API de J1, pas seulement une question de conception J2** : une session déverrouillée laissée sans surveillance permet de changer le mot de passe maître ou de révoquer un keyslot. Combler ce manque exige une méthode publique non mutante dans `sidvault-core`, et conditionne la façon dont J2b pourra placer Windows Hello devant ces opérations.
+1. **Ré-authentification avant `ChangeMasterPassword` et `RemoveKeyslot`.** `sidvault-core` n'expose aucune méthode publique permettant de revérifier les identifiants courants sans repasser par tout le chemin de déverrouillage. Le protocole s'appuie donc uniquement sur « le coffre est déjà déverrouillé + le client est de classe `Terminal` » pour ces deux opérations, sans confirmation fraîche du mot de passe actuel. **C'est un manque de l'API de J1, pas seulement une question de conception J2** : une session déverrouillée laissée sans surveillance permet de changer le mot de passe maître ou de révoquer un keyslot. Combler ce manque exige une méthode publique non mutante dans `sidvault-core`, et conditionne la façon dont J2b pourra placer Windows Hello devant ces opérations.
 2. **Base et plafond de la temporisation exponentielle** (§3.7). Proposition : base de l'ordre de la seconde, plafond de trente à soixante secondes. Aucun effet structurel, mais à fixer avant l'implémentation du compteur.
 3. **Emplacement de rangement du fichier-clé recommandé à l'utilisateur** (§6.5). L'agent ne le conserve jamais ; reste à décider ce que l'outil recommande, et ce qu'il refuse — par exemple, doit-il avertir si le chemin fourni est dans le même répertoire que le coffre ?
 4. **Marquage des coffres créés par le CLI avant J2b.** La clé de récupération n'étant jamais relisible, un coffre créé avant J2b ne recevra jamais son kit imprimé — conséquence irréversible acceptée (§6.5). Le retrait du chemin de création CLI dès que le kit natif de J2b existe est en revanche déjà tranché : c'est une exigence du critère de fin de J2b (`docs/j2b-spec.md` §8.4), pas une question ouverte. Reste ouvert : faut-il, en attendant ce retrait, marquer ces coffres comme coffres de développement et refuser de les considérer comme des coffres de production ?
