@@ -6,6 +6,7 @@ on:
   pull_request:
   schedule:
     - cron: "0 4 * * 1"
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -31,19 +32,27 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
 
   # Ne tourne pas à chaque commit — le fuzzing est trop lent — mais une
-  # passe courte hebdomadaire attrape les régressions du parseur.
+  # passe courte hebdomadaire attrape les régressions du parseur. Le
+  # déclenchement manuel (`workflow_dispatch`) permet de valider ce job sans
+  # attendre le lundi suivant, par exemple après avoir modifié cette tâche.
   #
   # Sans ce `if`, ce job s'exécuterait à chaque push et pull request : `on:`
   # s'applique à tout le workflow, pas à ce seul job. C'est cette condition,
-  # et non le déclencheur `schedule` seul, qui empêche le fuzzing de tourner
-  # à chaque commit.
+  # et non les déclencheurs `schedule`/`workflow_dispatch` seuls, qui empêche
+  # le fuzzing de tourner à chaque commit.
   fuzz-smoke:
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
       - uses: Swatinem/rust-cache@v2
-      - run: cargo install cargo-fuzz
+      # Épinglé : avant ceci, c'était le seul endroit du projet où du code
+      # était téléchargé et exécuté sans version fixée. `--locked` fait
+      # respecter le `Cargo.lock` publié par `cargo-fuzz` lui-même, pour ses
+      # propres dépendances — indépendamment de `fuzz/Cargo.lock`, commis à
+      # côté des cibles de fuzzing et utilisé par `cargo fuzz run` pour
+      # celles-ci.
+      - run: cargo install cargo-fuzz --version 0.13.2 --locked
       - run: cargo +nightly fuzz run parse_header -- -max_total_time=60
       - run: cargo +nightly fuzz run parse_vault -- -max_total_time=60
