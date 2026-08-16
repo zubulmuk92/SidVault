@@ -539,7 +539,9 @@ Les codes `4`, `5` et `7` sont délibérément distincts : aucun de ces trois ca
 | Sécurité de connexion au pipe | Intégration avec de **vraies** primitives Win32 | Aucune n'exige de bureau interactif. Les simuler reviendrait à tester une réimplémentation du contrôle plutôt que le contrôle |
 | Codec | Unitaire + propriétés + fuzzing sur octets bruts | Fonction pure, miroir direct du décodage d'en-tête de J1 |
 | Dispatch du serveur | Intégration sur flux en mémoire | Isole la logique du transport, permet de fuzzer des séquences sans le coût d'un vrai pipe |
-| CLI | Unitaire + intégration sur flux en mémoire + **quelques** tests de bout en bout | Les tests de bout en bout sont volontairement rares : lents et redondants partout sauf sur le câblage réel entre deux binaires compilés séparément |
+| CLI | Unitaire + intégration sur flux en mémoire + **quelques** tests de bout en bout, sur ses commandes sans saisie | Les tests de bout en bout sont volontairement rares : lents et redondants partout sauf sur le câblage réel entre deux binaires compilés séparément |
+| Invite masquée du CLI | **Validation manuelle écrite** (§9.1) | Elle exige un terminal réel par construction (§6.1, §6.3), et aucun mécanisme d'injection de console n'est ni spécifié ni souhaité |
+| Scénario de bout en bout complet | Intégration, piloté par un **client de test** de classe `Terminal` (§9.1) | Le mot de passe maître vient du cas de test au lieu d'un TTY ; tout le reste — pipe réel, manifeste, autorisation, coffre réel — est exercé sans concession |
 
 **Où un test serait du théâtre, et ce qu'il faut faire à la place.** Simuler la vérification d'empreinte revient à asserter contre soi-même : il faut lancer un vrai binaire imposteur depuis un chemin hors de la racine de confiance retenue au démarrage (§4.2.1) et vérifier qu'un vrai serveur le rejette — et, puisque le mode développement fait de la racine un répertoire inscriptible, également un imposteur **dans** la racine mais portant un nom non reconnu, seule des deux variantes qui n'existera plus en mode installé. Vérifier qu'une révélation est refusée en état verrouillé « parce que ça compile » est une garantie réelle mais ne dit rien du contrat observable sur le fil : il faut en plus envoyer les octets et vérifier la réponse reçue. Vérifier qu'une fonction de rotation « a été appelée » sans jamais relire les fichiers produits est du théâtre de sauvegarde : une sauvegarde qui existe mais ne se déchiffre pas n'est pas une sauvegarde.
 
@@ -575,9 +577,23 @@ Deux cibles, sur des fonctions pures, jamais sur un flux complet : le **décodeu
 
 ## 9. Critère de fin
 
+### 9.1 Ce que le scénario de bout en bout traverse, et par quel client
+
+**Le scénario automatisé est piloté par un client de test, jamais par l'invite terminal du CLI.** La règle du §6.1 est inchangée et le reste : le CLI ne lit le mot de passe maître que dans un terminal, et échoue quand l'entrée standard n'est pas un terminal (§6.3). Aucun mécanisme d'injection de console n'est spécifié, et aucun ne le sera : ouvrir un chemin par lequel un script pourrait alimenter l'invite du CLI reviendrait à créer exactement la convenance que le modèle de menace P2 interdit, pour la commodité d'un test.
+
+**Le client de test est un client `Terminal` comme le CLI, et rien de plus.** C'est un binaire du dépôt, présent dans le répertoire de l'agent et donc inscrit au manifeste de développement en classe `terminal` (§4.2.1) ; il ne linke aucun moteur de rendu web, n'affiche rien, ne conserve rien, et transmet directement à l'agent par le pipe. La seule chose qui le distingue du CLI est **d'où lui vient le mot de passe maître** : du cas de test qui l'invoque, plutôt que d'une invite masquée. Le protocole accepte déjà `Unlock` avec des identifiants venant de cette classe ; **ce n'est donc ni une porte dérobée, ni un message de plus, ni un privilège qu'un client ordinaire n'aurait pas.** L'agent ne peut pas le distinguer d'un CLI et n'a pas à le faire : ce que le §4.3 garantit est qu'un moteur de rendu web ou une page ne peut pas se retrouver dans cette classe, pas qu'un seul binaire y figure.
+
+Ce que ce client ne doit surtout pas devenir : un binaire livré. Il n'appartient pas au produit, n'est jamais installé, et n'a donc jamais d'entrée dans le manifeste écrit par l'installeur de J5 — il n'existe que dans l'arbre de compilation, comme tout autre harnais de test.
+
+**Le chemin interactif du CLI est exercé séparément et à la main.** Invite masquée, échec propre quand l'entrée standard n'est pas un terminal, refus de toute autre provenance du mot de passe, effacement du tampon après émission : ces points font l'objet d'une procédure de validation manuelle écrite, exécutée une fois avant la clôture du jalon, dans le même esprit que la procédure manuelle de J2b (`docs/j2b-spec.md` §13). Le dire ainsi vaut mieux que de laisser croire qu'une suite automatisée couvre une invite qu'aucun exécuteur sans clavier ne peut atteindre.
+
+### 9.2 Le critère
+
 J2a est terminé quand, **sur un exécuteur Windows sans session de bureau interactive** :
 
-- `cargo test --workspace` passe sans échec, y compris le scénario de bout en bout — agent réel démarré verrouillé, CLI réel se connectant à un vrai named pipe, création de coffre avec confirmation, déverrouillage par mot de passe et fichier-clé, `list`, `show --reveal`, verrouillage manuel, puis coupure injectée pendant une écriture ;
+- `cargo test --workspace` passe sans échec, y compris le scénario de bout en bout — agent réel démarré verrouillé, **client de test réel** se connectant à un vrai named pipe, création de coffre avec confirmation, déverrouillage par mot de passe et fichier-clé, listage, révélation nominative d'un secret, verrouillage manuel, puis coupure injectée pendant une écriture ;
+- le CLI réel, lancé comme un vrai processus, se connecte au même pipe, est accepté en classe `Terminal`, et exécute de bout en bout les commandes qui n'exigent aucune saisie de mot de passe maître — `status`, `list`, `generate`, `keyslot list` — contre un coffre déverrouillé par le client de test : c'est ce qui vérifie le câblage réel entre deux binaires compilés séparément, que le client de test seul ne prouverait pas ;
+- la procédure manuelle du §9.1 sur l'invite du CLI a été exécutée et consignée ;
 - les deux cibles de fuzzing tournent sans crash pendant une durée fixée en intégration continue ;
 - le harnais de terminaison brutale ne produit, sur un grand nombre d'itérations, aucun fichier de coffre qui échoue à l'analyse ;
 - un binaire imposteur — lancé hors de la racine de confiance retenue au démarrage, ou situé dans cette racine mais absent du manifeste (§4.2.1) — est effectivement rejeté par un vrai serveur de pipe.
