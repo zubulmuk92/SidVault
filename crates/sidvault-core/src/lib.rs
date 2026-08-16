@@ -15,6 +15,7 @@ pub mod keyslot;
 pub mod model;
 pub mod crypto;
 pub mod secret;
+pub mod vault;
 pub mod rng;
 pub mod recovery;
 

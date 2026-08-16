@@ -77,12 +77,21 @@ Toutes les valeurs multi-octets sont en **little-endian**.
 | 13 | 3 | Réservé, doit valoir zéro |
 | 16 | 32 | `vault_id` — aléatoire, immuable pour la durée de vie du coffre |
 | 48 | 24 | `index_nonce` |
-| 56 | 8 | `index_len` (u64) — longueur du blob d'index chiffré |
-| 64 | 4 | `entry_count` (u32) |
-| 68 | 4 | Réservé, doit valoir zéro |
-| 72 | 128 × N | Enregistrements de keyslot |
+| 72 | 8 | `index_len` (u64) — longueur du blob d'index chiffré |
+| 80 | 4 | `entry_count` (u32) |
+| 84 | 4 | Réservé, doit valoir zéro |
+| 88 | 128 × N | Enregistrements de keyslot |
 
-`header_len = 72 + 128 * keyslot_count`.
+`header_len = 88 + 128 * keyslot_count`.
+
+> **Correction (revue du contrôleur, tâche 10) :** une version antérieure de ce
+> tableau plaçait `index_len` à l'offset 56, ce qui recouvrait les 16 derniers
+> octets d'`index_nonce` (48..72, puisque `NONCE_LEN = 24`). Le préfixe fait
+> donc **88 octets**, pas 72 : un nonce de 24 octets et un `vault_id` de 32
+> octets ne tiennent pas dans 72 octets une fois `magic`, `format_version`,
+> `header_len`, `keyslot_count` et le réservé comptés. Réduire le nonce
+> n'était pas une option : c'est justement sa taille de 192 bits (XChaCha20)
+> qui rend un nonce aléatoire sûr sans compteur ni coordination.
 
 ### Enregistrement de keyslot (128 octets fixes)
 
@@ -2765,7 +2774,7 @@ at all, which is the property the specification asks for."
 - Produces:
   - `pub const MAGIC: [u8; 8] = *b"SIDVAULT";`
   - `pub const FORMAT_VERSION: u16 = 1;`
-  - `pub const HEADER_PREFIX_LEN: usize = 72;`
+  - `pub const HEADER_PREFIX_LEN: usize = 88;`
   - `pub const AAD_CORE_LEN: usize = 42;`
   - `pub const MAX_INDEX_LEN: u64 = 64 * 1024 * 1024;`
   - `pub const MAX_ENTRY_COUNT: u32 = 100_000;`
@@ -2872,7 +2881,7 @@ mod tests {
 
     #[test]
     fn champs_reserves_non_nuls_rejetes() {
-        for position in [13usize, 14, 15, 68, 69, 70, 71] {
+        for position in [13usize, 14, 15, 84, 85, 86, 87] {
             let mut octets = en_tete_exemple().encode();
             octets[position] = 1;
             assert_eq!(
@@ -2904,14 +2913,14 @@ mod tests {
     #[test]
     fn index_len_demesure_rejete() {
         let mut octets = en_tete_exemple().encode();
-        octets[56..64].copy_from_slice(&u64::MAX.to_le_bytes());
+        octets[72..80].copy_from_slice(&u64::MAX.to_le_bytes());
         assert_eq!(Header::decode(&octets), Err(Error::Malformed));
     }
 
     #[test]
     fn entry_count_demesure_rejete() {
         let mut octets = en_tete_exemple().encode();
-        octets[64..68].copy_from_slice(&u32::MAX.to_le_bytes());
+        octets[80..84].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(Header::decode(&octets), Err(Error::Malformed));
     }
 
@@ -2934,6 +2943,35 @@ mod tests {
         octets[10..12].copy_from_slice(&(HEADER_PREFIX_LEN as u16).to_le_bytes());
         octets[12] = 0;
         assert_eq!(Header::decode(&octets), Err(Error::Malformed));
+    }
+
+    #[test]
+    fn la_disposition_de_l_en_tete_est_figee() {
+        let mut h = en_tete_exemple();
+        h.index_nonce = [0xA5; NONCE_LEN];
+        h.index_len = 0x0102_0304_0506_0708;
+        h.entry_count = 0x0A0B_0C0D;
+        let o = h.encode();
+
+        assert_eq!(&o[..8], &MAGIC, "magic hors position 0");
+        assert_eq!(u16::from_le_bytes(o[8..10].try_into().unwrap()), FORMAT_VERSION);
+        assert_eq!(u16::from_le_bytes(o[10..12].try_into().unwrap()) as usize, h.encoded_len());
+        assert_eq!(o[12] as usize, h.keyslots.len(), "keyslot_count hors position 12");
+        assert_eq!(&o[13..16], &[0u8; 3], "premiers octets réservés non nuls");
+        assert_eq!(&o[16..48], h.vault_id.as_bytes(), "vault_id hors position 16");
+        assert_eq!(&o[48..72], &h.index_nonce, "index_nonce hors position 48");
+        assert_eq!(
+            u64::from_le_bytes(o[72..80].try_into().unwrap()),
+            0x0102_0304_0506_0708,
+            "index_len hors position 72 ou mauvais boutisme"
+        );
+        assert_eq!(
+            u32::from_le_bytes(o[80..84].try_into().unwrap()),
+            0x0A0B_0C0D,
+            "entry_count hors position 80 ou mauvais boutisme"
+        );
+        assert_eq!(&o[84..88], &[0u8; 4], "seconds octets réservés non nuls");
+        assert_eq!(o.len(), HEADER_PREFIX_LEN + KEYSLOT_RECORD_LEN);
     }
 
     #[test]
@@ -2976,7 +3014,7 @@ pub const MAGIC: [u8; 8] = *b"SIDVAULT";
 pub const FORMAT_VERSION: u16 = 1;
 
 /// Taille du préfixe d'en-tête, hors keyslots.
-pub const HEADER_PREFIX_LEN: usize = 72;
+pub const HEADER_PREFIX_LEN: usize = 88;
 
 /// Taille des données associées communes : magic, version, identifiant de coffre.
 pub const AAD_CORE_LEN: usize = 42;
@@ -2986,6 +3024,11 @@ pub const MAX_INDEX_LEN: u64 = 64 * 1024 * 1024;
 
 /// Nombre maximal d'entrées dans un coffre.
 pub const MAX_ENTRY_COUNT: u32 = 100_000;
+
+// La somme des champs du préfixe doit valoir exactement HEADER_PREFIX_LEN.
+// Un champ ajouté ou redimensionné doit casser la compilation, pas produire
+// un recouvrement silencieux.
+const _: () = assert!(HEADER_PREFIX_LEN == 8 + 2 + 2 + 1 + 3 + 32 + NONCE_LEN + 8 + 4 + 4);
 
 /// Calcule les données associées communes à partir d'un identifiant de coffre.
 pub fn aad_core_pour(vault_id: &VaultId) -> [u8; AAD_CORE_LEN] {
@@ -3039,10 +3082,10 @@ impl Header {
         out[12] = self.keyslots.len() as u8;
         // out[13..16] : réservé, nul.
         out[16..48].copy_from_slice(self.vault_id.as_bytes());
-        out[48..56].copy_from_slice(&self.index_nonce);
-        out[56..64].copy_from_slice(&self.index_len.to_le_bytes());
-        out[64..68].copy_from_slice(&self.entry_count.to_le_bytes());
-        // out[68..72] : réservé, nul.
+        out[48..72].copy_from_slice(&self.index_nonce);
+        out[72..80].copy_from_slice(&self.index_len.to_le_bytes());
+        out[80..84].copy_from_slice(&self.entry_count.to_le_bytes());
+        // out[84..88] : réservé, nul.
 
         for (i, slot) in self.keyslots.iter().enumerate() {
             let debut = HEADER_PREFIX_LEN + i * KEYSLOT_RECORD_LEN;
@@ -3073,7 +3116,7 @@ impl Header {
         if bytes[13] != 0 || bytes[14] != 0 || bytes[15] != 0 {
             return Err(Error::ReservedFieldSet);
         }
-        if bytes[68] != 0 || bytes[69] != 0 || bytes[70] != 0 || bytes[71] != 0 {
+        if bytes[84] != 0 || bytes[85] != 0 || bytes[86] != 0 || bytes[87] != 0 {
             return Err(Error::ReservedFieldSet);
         }
 
@@ -3094,14 +3137,14 @@ impl Header {
         let mut vault_id_octets = [0u8; 32];
         vault_id_octets.copy_from_slice(&bytes[16..48]);
         let mut index_nonce = [0u8; NONCE_LEN];
-        index_nonce.copy_from_slice(&bytes[48..56]);
+        index_nonce.copy_from_slice(&bytes[48..72]);
 
-        let index_len = u64::from_le_bytes(bytes[56..64].try_into().expect("8 octets"));
+        let index_len = u64::from_le_bytes(bytes[72..80].try_into().expect("8 octets"));
         if index_len > MAX_INDEX_LEN {
             return Err(Error::Malformed);
         }
 
-        let entry_count = u32::from_le_bytes(bytes[64..68].try_into().expect("4 octets"));
+        let entry_count = u32::from_le_bytes(bytes[80..84].try_into().expect("4 octets"));
         if entry_count > MAX_ENTRY_COUNT {
             return Err(Error::Malformed);
         }
