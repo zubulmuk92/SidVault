@@ -1252,7 +1252,7 @@ only slow recovery down; HKDF is the correct choice here."
 
 **Sur la calibration :** mesurer une durée demanderait une horloge, interdite dans cette crate. `calibrate` reçoit donc une **fonction de mesure** en paramètre. `sidvault-agent` lui passera un vrai chronomètre ; les tests lui passent un modèle de coût synthétique, ce qui rend la calibration déterministe et vérifiable.
 
-**Sur les vecteurs de référence :** la conformité de la primitive Argon2id à la RFC 9106 est déjà couverte en amont par la suite de tests de la crate `argon2` ; la rejouer ne testerait rien de notre code. Ce qui peut réellement être faux ici, c'est **notre paramétrage** — mauvaise variante (Argon2i ou Argon2d), mauvaise version, poivre oublié, longueur de sortie erronée. Les tests ci-dessous caractérisent exactement ces quatre points, en construisant les variantes concurrentes dans le test lui-même et en vérifiant que notre sortie en diffère.
+**Sur les vecteurs de référence :** la conformité de la primitive Argon2id à la RFC 9106 est déjà couverte en amont par la suite de tests de la crate `argon2` ; la rejouer ne testerait rien de notre code. Ce qui peut réellement être faux ici, c'est **notre paramétrage** — mauvaise variante (Argon2i ou Argon2d), mauvaise version, poivre oublié, longueur de sortie erronée. Les tests ci-dessous caractérisent exactement ces quatre points, en construisant les variantes concurrentes dans le test lui-même et en vérifiant que notre sortie en diffère. Rejouer le vecteur RFC 9106 directement contre notre API n'est de toute façon pas possible : ce vecteur utilise un sel de 16 octets et `m = 32 Kio`, alors que `derive_master_key` exige `salt: &[u8; 32]` et que `validate` plafonne la mémoire à `M_KIB_MIN = 8 192`. Le vecteur ne serait donc testable qu'en appelant `argon2::Argon2` directement, ce qui reviendrait à tester la dépendance, pas notre code.
 
 - [ ] **Step 1: Écrire les tests qui échouent**
 
@@ -1446,7 +1446,10 @@ impl Argon2Params {
     /// Vérifie que les paramètres sont dans les bornes admises.
     ///
     /// Cette validation est appliquée à l'ouverture de tout fichier : elle
-    /// empêche un en-tête trafiqué de provoquer une allocation démesurée.
+    /// plafonne l'allocation qu'un en-tête trafiqué peut réclamer, sans
+    /// garantir qu'elle reste petite — la borne haute (4 Gio) est une marge
+    /// d'interopérabilité délibérée, bien au-delà du 1 Gio que nous émettons
+    /// nous-mêmes.
     pub fn validate(&self) -> Result<()> {
         let ok = (M_KIB_MIN..=M_KIB_MAX).contains(&self.m_kib)
             && (T_MIN..=T_MAX).contains(&self.t)

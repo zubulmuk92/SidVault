@@ -39,7 +39,10 @@ impl Argon2Params {
     /// Vérifie que les paramètres sont dans les bornes admises.
     ///
     /// Cette validation est appliquée à l'ouverture de tout fichier : elle
-    /// empêche un en-tête trafiqué de provoquer une allocation démesurée.
+    /// plafonne l'allocation qu'un en-tête trafiqué peut réclamer, sans
+    /// garantir qu'elle reste petite — la borne haute (4 Gio) est une marge
+    /// d'interopérabilité délibérée, bien au-delà du 1 Gio que nous émettons
+    /// nous-mêmes.
     pub fn validate(&self) -> Result<()> {
         let ok = (M_KIB_MIN..=M_KIB_MAX).contains(&self.m_kib)
             && (T_MIN..=T_MAX).contains(&self.t)
@@ -68,6 +71,13 @@ pub fn derive_master_key(
     params: &Argon2Params,
 ) -> Result<Key> {
     params.validate()?;
+
+    // Un poivre vide est indistinguable de l'absence de poivre : accepter
+    // un fichier-clé de zéro octet laisserait croire à une protection à
+    // deux facteurs qui n'existe pas.
+    if matches!(pepper, Some(secret) if secret.is_empty()) {
+        return Err(Error::InvalidKdfParams);
+    }
 
     let cost = Params::new(params.m_kib, params.t, params.p, Some(32))
         .map_err(|_| Error::InvalidKdfParams)?;
@@ -157,6 +167,31 @@ mod tests {
 
         let autre = derive_master_key(b"motdepasse", &[1u8; 32], Some(&[8u8; 32]), &p).unwrap();
         assert_ne!(avec, autre, "deux poivres différents donnent la même clé");
+
+        // Vérifie non seulement que le poivre change la sortie, mais qu'il
+        // est bien passé en paramètre `secret` d'Argon2 — et non concaténé
+        // au mot de passe ou mélangé au sel, ce que les assertions
+        // négatives ci-dessus ne distingueraient pas.
+        let cost = Params::new(p.m_kib, p.t, p.p, Some(32)).unwrap();
+        let mut attendu = [0u8; 32];
+        Argon2::new_with_secret(&[9u8; 32], Algorithm::Argon2id, Version::V0x13, cost)
+            .unwrap()
+            .hash_password_into(b"motdepasse", &[1u8; 32], &mut attendu)
+            .unwrap();
+        assert_eq!(
+            avec.expose(),
+            &attendu,
+            "le poivre n'est pas passé en paramètre `secret` d'Argon2"
+        );
+    }
+
+    #[test]
+    fn un_poivre_vide_est_refuse() {
+        assert_eq!(
+            derive_master_key(b"mdp", &[1u8; 32], Some(&[]), &rapides()),
+            Err(Error::InvalidKdfParams),
+            "un fichier-clé vide passe pour une absence de fichier-clé"
+        );
     }
 
     #[test]
