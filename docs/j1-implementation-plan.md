@@ -4694,7 +4694,7 @@ a plain modulo would favour the start of each alphabet."
   - `pub const WORDS: usize = 7776;`
   - `fn wordlist() -> &'static [&'static str]`
   - `struct PassphrasePolicy { word_count: usize, separator: char, capitalize: bool, append_digit: bool }`
-  - `PassphrasePolicy::default()` — 6 mots, tiret, sans capitalisation ni chiffre
+  - `PassphrasePolicy::default()` — 6 mots, point, sans capitalisation ni chiffre
   - `fn generate_passphrase(policy: &PassphrasePolicy, rng: &mut impl Rng) -> Result<String>`
   - `fn passphrase_entropy_bits(policy: &PassphrasePolicy) -> f64`
 
@@ -4704,7 +4704,23 @@ a plain modulo would favour the start of each alphabet."
 
 Récupérer la liste large de l'EFF (`eff_large_wordlist.txt`, publiée par l'Electronic Frontier Foundation), dont chaque ligne est `<5 chiffres><tabulation><mot>`. En extraire la seconde colonne, une par ligne, dans `crates/sidvault-core/src/generator/wordlist.txt`.
 
-Vérifier avant de committer — ces quatre propriétés sont exactement ce que testera l'étape 3 :
+**Correction post-implémentation.** La liste réellement publiée par l'EFF contient quatre mots
+composés à trait d'union : `drop-down`, `felt-tip`, `t-shirt`, `yo-yo`. Ce n'est pas une erreur
+d'extraction ni de téléchargement — elle a été vérifiée octet par octet contre le fichier source
+(`https://www.eff.org/files/2016/07/18/eff_large_wordlist.txt`) et les quatre entrées y figurent
+déjà, tabulation comprise. La vérification « minuscules ASCII uniquement » ci-dessous, telle
+qu'écrite initialement, échoue donc sur la liste authentique. Elle est corrigée pour accepter `-`
+en plus des minuscules ASCII. Les longueurs mesurées sur le fichier réel sont exactement 3 (mots
+les plus courts, ex. `aim`, `art`) et 9 (mots les plus longs, ex. `zoologist`), ce qui correspond
+à la borne `3..=9` déjà prévue — elle n'a donc pas besoin d'être élargie.
+
+Cette découverte a une conséquence sur le choix du séparateur par défaut : `-` ne peut plus être
+le séparateur par défaut de `PassphrasePolicy`, car un mot tiré comme `drop-down` rendrait la
+phrase produite ambiguë à découper. Le séparateur par défaut devient `.`, un caractère qu'aucun
+mot de la liste ne contient. Le champ reste un `char` libre : un appelant peut toujours choisir
+`-` explicitement.
+
+Vérifier avant de committer — ces quatre propriétés sont exactement ce que testera l'étape 2 :
 
 ```bash
 # Exactement 7776 lignes
@@ -4713,10 +4729,10 @@ test "$(wc -l < crates/sidvault-core/src/generator/wordlist.txt)" -eq 7776
 # Aucun doublon
 test "$(sort -u crates/sidvault-core/src/generator/wordlist.txt | wc -l)" -eq 7776
 
-# Uniquement des minuscules ASCII
-! grep -qv '^[a-z]\+$' crates/sidvault-core/src/generator/wordlist.txt
+# Uniquement des minuscules ASCII ou le trait d'union (mots composés de la liste EFF)
+! grep -qv '^[a-z-]\+$' crates/sidvault-core/src/generator/wordlist.txt
 
-# Longueurs entre 3 et 9 caractères
+# Longueurs entre 3 et 9 caractères (bornes mesurées sur le fichier réel)
 ! awk 'length($0) < 3 || length($0) > 9' crates/sidvault-core/src/generator/wordlist.txt | grep -q .
 ```
 
@@ -4747,7 +4763,10 @@ mod tests {
         for m in mots {
             assert!(!m.is_empty(), "mot vide");
             assert!((3..=9).contains(&m.len()), "longueur inattendue : {m}");
-            assert!(m.chars().all(|c| c.is_ascii_lowercase()), "caractère inattendu : {m}");
+            assert!(
+                m.chars().all(|c| c.is_ascii_lowercase() || c == '-'),
+                "caractère inattendu : {m}"
+            );
         }
     }
 
@@ -4757,7 +4776,7 @@ mod tests {
         for nombre in [4usize, 6, 8, 12] {
             let p = PassphrasePolicy { word_count: nombre, ..Default::default() };
             let phrase = generate_passphrase(&p, &mut rng).unwrap();
-            assert_eq!(phrase.split('-').count(), nombre, "obtenu : {phrase}");
+            assert_eq!(phrase.split('.').count(), nombre, "obtenu : {phrase}");
         }
     }
 
@@ -4767,18 +4786,17 @@ mod tests {
         let p = PassphrasePolicy { separator: '.', word_count: 5, ..Default::default() };
         let phrase = generate_passphrase(&p, &mut rng).unwrap();
         assert_eq!(phrase.split('.').count(), 5, "obtenu : {phrase}");
-        assert!(!phrase.contains('-'), "obtenu : {phrase}");
     }
 
     #[test]
     fn capitalisation_et_chiffre() {
         let mut rng = OsRng;
         let p = PassphrasePolicy {
-            word_count: 5, separator: '-', capitalize: true, append_digit: true,
+            word_count: 5, separator: '.', capitalize: true, append_digit: true,
         };
         for _ in 0..100 {
             let phrase = generate_passphrase(&p, &mut rng).unwrap();
-            for mot in phrase.split('-') {
+            for mot in phrase.split('.') {
                 let nu = mot.trim_end_matches(|c: char| c.is_ascii_digit());
                 let premier = nu.chars().next().unwrap();
                 assert!(premier.is_ascii_uppercase(), "non capitalisé : {phrase}");
@@ -4804,7 +4822,7 @@ mod tests {
         let p = PassphrasePolicy { word_count: 12, ..Default::default() };
         let mut vus = std::collections::HashSet::new();
         for _ in 0..5_000 {
-            for mot in generate_passphrase(&p, &mut rng).unwrap().split('-') {
+            for mot in generate_passphrase(&p, &mut rng).unwrap().split('.') {
                 vus.insert(mot.to_owned());
             }
         }
@@ -4833,6 +4851,21 @@ mod tests {
         let bits = passphrase_entropy_bits(&p);
         assert!(bits > 129.0 && bits < 129.5, "entropie obtenue : {bits}");
     }
+
+    #[test]
+    fn le_separateur_par_defaut_n_apparait_dans_aucun_mot() {
+        // La liste EFF contient des mots à trait d'union (drop-down, felt-tip,
+        // t-shirt, yo-yo). Le séparateur par défaut doit donc être un caractère
+        // qu'aucun mot ne peut contenir, sans quoi la phrase produite serait
+        // ambiguë à découper.
+        let separateur = PassphrasePolicy::default().separator;
+        for mot in wordlist() {
+            assert!(
+                !mot.contains(separateur),
+                "le mot {mot} contient le séparateur par défaut {separateur}"
+            );
+        }
+    }
 }
 ```
 
@@ -4843,6 +4876,11 @@ mod tests {
 //!
 //! 7776 mots correspondent à cinq lancers de dé, soit environ 12,9 bits
 //! par mot. Six mots donnent ~77 bits, dix mots ~129.
+//!
+//! La liste comporte quatre mots composés à trait d'union (`drop-down`,
+//! `felt-tip`, `t-shirt`, `yo-yo`) : ce n'est pas une erreur d'extraction,
+//! c'est ainsi que l'EFF la publie. C'est pourquoi le séparateur par défaut
+//! n'est pas `-` (voir [`PassphrasePolicy::separator`]).
 
 use crate::error::{Error, Result};
 use crate::rng::{random_below, Rng};
@@ -4869,6 +4907,12 @@ pub struct PassphrasePolicy {
     /// Nombre de mots.
     pub word_count: usize,
     /// Caractère de séparation.
+    ///
+    /// La liste EFF contient quatre mots à trait d'union
+    /// (`drop-down`, `felt-tip`, `t-shirt`, `yo-yo`) : `-` est donc un
+    /// mauvais séparateur, car il rendrait le résultat ambigu à découper.
+    /// Le champ reste un `char` libre — un appelant peut toujours choisir
+    /// `-` — mais ce n'est pas la valeur par défaut.
     pub separator: char,
     /// Mettre chaque mot en capitale initiale.
     pub capitalize: bool,
@@ -4878,7 +4922,7 @@ pub struct PassphrasePolicy {
 
 impl Default for PassphrasePolicy {
     fn default() -> Self {
-        Self { word_count: 6, separator: '-', capitalize: false, append_digit: false }
+        Self { word_count: 6, separator: '.', capitalize: false, append_digit: false }
     }
 }
 
@@ -4942,7 +4986,7 @@ pub use password::{entropy_bits, generate_password, PasswordPolicy};
 - [ ] **Step 5: Vérifier que les tests passent**
 
 Run: `cargo test -p sidvault-core`
-Expected: PASS, 118 tests.
+Expected: PASS, 129 tests (workspace total; 9 dans `generator::passphrase`).
 
 - [ ] **Step 6: Commit**
 
@@ -4950,13 +4994,27 @@ Expected: PASS, 118 tests.
 git add crates/sidvault-core/src/
 git commit -m "feat(core): add the passphrase generator
 
-Uses the EFF large wordlist, committed to the repository rather than
-pulled in through a dependency so that the file itself is auditable.
-Its 7776 entries give roughly 12.9 bits per word; six words reach about
-77 bits and ten about 129.
+Source: https://www.eff.org/files/2016/07/18/eff_large_wordlist.txt
+Raw file (7776 lines, <dice roll> TAB <word>) SHA-256:
+addd35536511597a02fa0a9ff1e5284677b8883b83e986e43f15a3db996b903e
+Extracted wordlist.txt (second column, 7776 lines) SHA-256:
+6d557f0693958fb5e650b68b5bee585eb82cf4da32965505c789e924743bc522
+
+Committed to the repository rather than pulled in through a dependency
+so that the file itself is auditable. Its 7776 entries give roughly
+12.9 bits per word; six words reach about 77 bits and ten about 129.
+
+The published list itself contains four hyphenated compound words
+(drop-down, felt-tip, t-shirt, yo-yo), verified byte-for-byte against
+the source above rather than assumed. Two consequences follow: the
+list-shape test accepts lowercase ASCII plus '-' instead of lowercase
+only, and the default separator is '.' rather than '-', since '-'
+would make a passphrase containing one of those words ambiguous to
+split back into its words.
 
 A test re-checks the list on every run: exactly 7776 entries, no
-duplicates, lowercase ASCII only, three to nine characters.
+duplicates, lowercase ASCII (or hyphen) only, three to nine characters.
+Another confirms the default separator never collides with a word.
 
 Reported entropy counts words only. Capitalisation and the trailing
 digit are near-deterministic, and folding them in would give the user
