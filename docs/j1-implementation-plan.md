@@ -19,7 +19,7 @@ Ces règles s'appliquent à **toutes** les tâches du plan. Elles viennent de la
 - **Nombre de dépendances tenu au minimum**, revue explicite de tout ajout. `Cargo.lock` versionné. (Spec §9)
 - **Messages d'erreur en français, destinés à un humain**, jamais un code système. (Spec §8)
 - **Zéro appel réseau**, y compris dans les tests et l'outillage. (Spec §11)
-- `rust-version = "1.82"`, `edition = "2021"`.
+- `rust-version = "1.97"`, `edition = "2021"`. **Mise à jour lors de la revue finale de J1** : la valeur déclarée était "1.82" alors que la chaîne d'outils et la CI sont pinnées sur 1.97 et que rien ne vérifiait 1.82 — une MSRV non vérifiée est pire qu'une MSRV honnête mais plus haute.
 - Licence provisoire `GPL-3.0-or-later` — décision définitive en spec §13.
 
 ---
@@ -77,12 +77,21 @@ Toutes les valeurs multi-octets sont en **little-endian**.
 | 13 | 3 | Réservé, doit valoir zéro |
 | 16 | 32 | `vault_id` — aléatoire, immuable pour la durée de vie du coffre |
 | 48 | 24 | `index_nonce` |
-| 56 | 8 | `index_len` (u64) — longueur du blob d'index chiffré |
-| 64 | 4 | `entry_count` (u32) |
-| 68 | 4 | Réservé, doit valoir zéro |
-| 72 | 128 × N | Enregistrements de keyslot |
+| 72 | 8 | `index_len` (u64) — longueur du blob d'index chiffré |
+| 80 | 4 | `entry_count` (u32) |
+| 84 | 4 | Réservé, doit valoir zéro |
+| 88 | 128 × N | Enregistrements de keyslot |
 
-`header_len = 72 + 128 * keyslot_count`.
+`header_len = 88 + 128 * keyslot_count`.
+
+> **Correction (revue du contrôleur, tâche 10) :** une version antérieure de ce
+> tableau plaçait `index_len` à l'offset 56, ce qui recouvrait les 16 derniers
+> octets d'`index_nonce` (48..72, puisque `NONCE_LEN = 24`). Le préfixe fait
+> donc **88 octets**, pas 72 : un nonce de 24 octets et un `vault_id` de 32
+> octets ne tiennent pas dans 72 octets une fois `magic`, `format_version`,
+> `header_len`, `keyslot_count` et le réservé comptés. Réduire le nonce
+> n'était pas une option : c'est justement sa taille de 192 bits (XChaCha20)
+> qui rend un nonce aléatoire sûr sans compteur ni coordination.
 
 ### Enregistrement de keyslot (128 octets fixes)
 
@@ -276,7 +285,7 @@ mod tests {
 yanked = "deny"
 
 [licenses]
-allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "ISC", "Unicode-3.0", "GPL-3.0"]
+allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "ISC", "Unicode-3.0", "GPL-3.0-or-later"]
 confidence-threshold = 0.9
 
 [bans]
@@ -687,6 +696,22 @@ mod tests {
         let k = random_key(&mut OsRng);
         assert_ne!(k.expose(), &[0u8; 32]);
     }
+
+    #[test]
+    fn le_seuil_de_rejet_laisse_un_multiple_exact_de_la_borne() {
+        // L'ensemble accepté est [seuil, u32::MAX], soit 2^32 - seuil valeurs.
+        // Pour que `% bound` soit uniforme, ce cardinal doit être un multiple
+        // exact de `bound`.
+        for bound in [1u32, 2, 3, 5, 6, 7, 10, 26, 62, 91, 7776, 0xFFFF, u32::MAX] {
+            let seuil = bound.wrapping_neg() % bound;
+            let cardinal = (1u64 << 32) - seuil as u64;
+            assert_eq!(
+                cardinal % bound as u64,
+                0,
+                "borne {bound} : {cardinal} valeurs acceptées, non multiple de {bound}"
+            );
+        }
+    }
 }
 ```
 
@@ -706,13 +731,18 @@ Expected: FAIL à la compilation — `rng` module not found.
 
 use crate::secret::Key;
 
-/// Source d'octets aléatoires de qualité cryptographique.
+/// Source d'octets aléatoires.
+///
+/// Le contrat se limite à remplir un tampon d'octets aléatoires ; il
+/// n'implique aucune garantie de qualité cryptographique. Cette garantie,
+/// quand elle existe, est documentée par l'implémentation concernée (voir
+/// [`OsRng`]).
 pub trait Rng {
     /// Remplit `dest` d'octets aléatoires.
     fn fill_bytes(&mut self, dest: &mut [u8]);
 }
 
-/// Générateur du système d'exploitation.
+/// Générateur du système d'exploitation, de qualité cryptographique.
 pub struct OsRng;
 
 impl Rng for OsRng {
@@ -725,9 +755,10 @@ impl Rng for OsRng {
 
 /// Générateur déterministe réservé aux tests et au fuzzing.
 ///
-/// Il s'agit d'un ChaCha8 réduit à un compteur : suffisant pour produire
-/// des suites reproductibles et bien réparties, sans prétention
-/// cryptographique. Ne jamais l'utiliser en production.
+/// Il s'agit d'un SplitMix64, un simple mélangeur de bits sans revue
+/// cryptographique : suffisant pour produire des suites reproductibles et
+/// bien réparties dans des tests, sans aucune prétention cryptographique.
+/// Ne jamais l'utiliser en production.
 pub struct TestRng {
     state: u64,
 }
@@ -778,11 +809,14 @@ pub fn random_key(rng: &mut impl Rng) -> Key {
 /// Panique si `bound` vaut zéro.
 pub fn random_below(rng: &mut impl Rng, bound: u32) -> u32 {
     assert!(bound > 0, "borne nulle");
-    // Rejet des valeurs qui rendraient le modulo non uniforme.
-    let zone = u32::MAX - (u32::MAX % bound) - (bound - 1);
+    // On écarte les valeurs basses qui rendraient le modulo non uniforme.
+    // `bound.wrapping_neg()` vaut 2^32 - bound, dont le reste modulo `bound`
+    // est 2^32 mod bound : exactement le nombre de valeurs à rejeter pour que
+    // l'ensemble accepté soit un multiple exact de `bound`.
+    let seuil = bound.wrapping_neg() % bound;
     loop {
         let v = u32::from_le_bytes(random_array::<4>(rng));
-        if v <= zone {
+        if v >= seuil {
             return v % bound;
         }
     }
@@ -800,7 +834,7 @@ pub mod rng;
 - [ ] **Step 5: Vérifier que les tests passent**
 
 Run: `cargo test -p sidvault-core`
-Expected: PASS, 11 tests.
+Expected: PASS, 12 tests.
 
 - [ ] **Step 6: Commit**
 
@@ -1227,7 +1261,7 @@ only slow recovery down; HKDF is the correct choice here."
 
 **Sur la calibration :** mesurer une durée demanderait une horloge, interdite dans cette crate. `calibrate` reçoit donc une **fonction de mesure** en paramètre. `sidvault-agent` lui passera un vrai chronomètre ; les tests lui passent un modèle de coût synthétique, ce qui rend la calibration déterministe et vérifiable.
 
-**Sur les vecteurs de référence :** la conformité de la primitive Argon2id à la RFC 9106 est déjà couverte en amont par la suite de tests de la crate `argon2` ; la rejouer ne testerait rien de notre code. Ce qui peut réellement être faux ici, c'est **notre paramétrage** — mauvaise variante (Argon2i ou Argon2d), mauvaise version, poivre oublié, longueur de sortie erronée. Les tests ci-dessous caractérisent exactement ces quatre points, en construisant les variantes concurrentes dans le test lui-même et en vérifiant que notre sortie en diffère.
+**Sur les vecteurs de référence :** la conformité de la primitive Argon2id à la RFC 9106 est déjà couverte en amont par la suite de tests de la crate `argon2` ; la rejouer ne testerait rien de notre code. Ce qui peut réellement être faux ici, c'est **notre paramétrage** — mauvaise variante (Argon2i ou Argon2d), mauvaise version, poivre oublié, longueur de sortie erronée. Les tests ci-dessous caractérisent exactement ces quatre points, en construisant les variantes concurrentes dans le test lui-même et en vérifiant que notre sortie en diffère. Rejouer le vecteur RFC 9106 directement contre notre API n'est de toute façon pas possible : ce vecteur utilise un sel de 16 octets et `m = 32 Kio`, alors que `derive_master_key` exige `salt: &[u8; 32]` et que `validate` plafonne la mémoire à `M_KIB_MIN = 8 192`. Le vecteur ne serait donc testable qu'en appelant `argon2::Argon2` directement, ce qui reviendrait à tester la dépendance, pas notre code.
 
 - [ ] **Step 1: Écrire les tests qui échouent**
 
@@ -1421,7 +1455,10 @@ impl Argon2Params {
     /// Vérifie que les paramètres sont dans les bornes admises.
     ///
     /// Cette validation est appliquée à l'ouverture de tout fichier : elle
-    /// empêche un en-tête trafiqué de provoquer une allocation démesurée.
+    /// plafonne l'allocation qu'un en-tête trafiqué peut réclamer, sans
+    /// garantir qu'elle reste petite — la borne haute (4 Gio) est une marge
+    /// d'interopérabilité délibérée, bien au-delà du 1 Gio que nous émettons
+    /// nous-mêmes.
     pub fn validate(&self) -> Result<()> {
         let ok = (M_KIB_MIN..=M_KIB_MAX).contains(&self.m_kib)
             && (T_MIN..=T_MAX).contains(&self.t)
@@ -2373,6 +2410,41 @@ mod tests {
         record[4..8].copy_from_slice(&8192u32.to_le_bytes());
         assert_eq!(Keyslot::from_record(&record), Err(Error::Malformed));
     }
+
+    #[test]
+    fn un_slot_non_machine_refuse_un_label_id() {
+        let mut record = [0u8; KEYSLOT_RECORD_LEN];
+        record[0] = KeyslotKind::PasswordKeyfile.as_u8();
+        record[4..8].copy_from_slice(&8192u32.to_le_bytes());
+        record[8..12].copy_from_slice(&1u32.to_le_bytes());
+        record[12..16].copy_from_slice(&1u32.to_le_bytes());
+        record[120] = 1;
+        assert_eq!(Keyslot::from_record(&record), Err(Error::Malformed));
+    }
+
+    #[test]
+    fn la_disposition_binaire_est_figee() {
+        let mut rng = TestRng::new(20);
+        let vault_key = random_key(&mut rng);
+        let creds = Credentials::Machine { password: b"mdp", machine_secret: &[0xAB; 32] };
+        let slot = Keyslot::create(&creds, &vault_key, params(), 0x0102_0304_0506_0708,
+                                   AAD, &mut rng).unwrap();
+        let r = slot.to_record();
+
+        assert_eq!(r[0], KeyslotKind::Machine.as_u8(), "kind hors position 0");
+        assert_eq!(&r[1..4], &[0u8; 3], "octets réservés non nuls");
+        assert_eq!(u32::from_le_bytes(r[4..8].try_into().unwrap()), 8192, "m_kib hors position 4");
+        assert_eq!(u32::from_le_bytes(r[8..12].try_into().unwrap()), 1, "t hors position 8");
+        assert_eq!(u32::from_le_bytes(r[12..16].try_into().unwrap()), 1, "p hors position 12");
+        assert_eq!(&r[16..48], &slot.salt, "sel hors position 16");
+        assert_eq!(&r[48..72], &slot.nonce, "nonce hors position 48");
+        assert_eq!(&r[72..120], &slot.wrapped, "wrapped hors position 72");
+        assert_eq!(
+            u64::from_le_bytes(r[120..128].try_into().unwrap()),
+            0x0102_0304_0506_0708,
+            "label_id hors position 120 ou mauvais boutisme"
+        );
+    }
 }
 ```
 
@@ -2394,7 +2466,7 @@ Expected: FAIL à la compilation — `keyslot` module not found.
 
 use zeroize::Zeroize;
 
-use crate::crypto::aead::{open, random_nonce, seal, NONCE_LEN};
+use crate::crypto::aead::{open, random_nonce, seal, NONCE_LEN, TAG_LEN};
 use crate::crypto::kdf::{derive_master_key, Argon2Params};
 use crate::crypto::kx::derive_from_recovery_key;
 use crate::error::{Error, Result};
@@ -2413,6 +2485,11 @@ pub const MAX_KEYSLOTS: usize = 32;
 
 /// Longueur du préfixe d'enregistrement entrant dans les données associées.
 const AAD_RECORD_PREFIX: usize = 72;
+
+// La disposition binaire fige ces tailles : un changement d'AEAD doit
+// échouer à la compilation, pas produire une panique à l'exécution.
+const _: () = assert!(NONCE_LEN == 24);
+const _: () = assert!(WRAPPED_LEN == 32 + TAG_LEN);
 
 /// Méthode de déverrouillage portée par un keyslot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2584,7 +2661,9 @@ impl Keyslot {
         let mut octets = [0u8; 32];
         octets.copy_from_slice(&clair);
         clair.zeroize();
-        Ok(Key::new(octets))
+        let key = Key::new(octets);
+        octets.zeroize();
+        Ok(key)
     }
 
     /// Sérialise le slot en son enregistrement de 128 octets.
@@ -2695,7 +2774,7 @@ at all, which is the property the specification asks for."
 - Produces:
   - `pub const MAGIC: [u8; 8] = *b"SIDVAULT";`
   - `pub const FORMAT_VERSION: u16 = 1;`
-  - `pub const HEADER_PREFIX_LEN: usize = 72;`
+  - `pub const HEADER_PREFIX_LEN: usize = 88;`
   - `pub const AAD_CORE_LEN: usize = 42;`
   - `pub const MAX_INDEX_LEN: u64 = 64 * 1024 * 1024;`
   - `pub const MAX_ENTRY_COUNT: u32 = 100_000;`
@@ -2802,7 +2881,7 @@ mod tests {
 
     #[test]
     fn champs_reserves_non_nuls_rejetes() {
-        for position in [13usize, 14, 15, 68, 69, 70, 71] {
+        for position in [13usize, 14, 15, 84, 85, 86, 87] {
             let mut octets = en_tete_exemple().encode();
             octets[position] = 1;
             assert_eq!(
@@ -2834,14 +2913,14 @@ mod tests {
     #[test]
     fn index_len_demesure_rejete() {
         let mut octets = en_tete_exemple().encode();
-        octets[56..64].copy_from_slice(&u64::MAX.to_le_bytes());
+        octets[72..80].copy_from_slice(&u64::MAX.to_le_bytes());
         assert_eq!(Header::decode(&octets), Err(Error::Malformed));
     }
 
     #[test]
     fn entry_count_demesure_rejete() {
         let mut octets = en_tete_exemple().encode();
-        octets[64..68].copy_from_slice(&u32::MAX.to_le_bytes());
+        octets[80..84].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(Header::decode(&octets), Err(Error::Malformed));
     }
 
@@ -2864,6 +2943,35 @@ mod tests {
         octets[10..12].copy_from_slice(&(HEADER_PREFIX_LEN as u16).to_le_bytes());
         octets[12] = 0;
         assert_eq!(Header::decode(&octets), Err(Error::Malformed));
+    }
+
+    #[test]
+    fn la_disposition_de_l_en_tete_est_figee() {
+        let mut h = en_tete_exemple();
+        h.index_nonce = [0xA5; NONCE_LEN];
+        h.index_len = 0x0102_0304_0506_0708;
+        h.entry_count = 0x0A0B_0C0D;
+        let o = h.encode();
+
+        assert_eq!(&o[..8], &MAGIC, "magic hors position 0");
+        assert_eq!(u16::from_le_bytes(o[8..10].try_into().unwrap()), FORMAT_VERSION);
+        assert_eq!(u16::from_le_bytes(o[10..12].try_into().unwrap()) as usize, h.encoded_len());
+        assert_eq!(o[12] as usize, h.keyslots.len(), "keyslot_count hors position 12");
+        assert_eq!(&o[13..16], &[0u8; 3], "premiers octets réservés non nuls");
+        assert_eq!(&o[16..48], h.vault_id.as_bytes(), "vault_id hors position 16");
+        assert_eq!(&o[48..72], &h.index_nonce, "index_nonce hors position 48");
+        assert_eq!(
+            u64::from_le_bytes(o[72..80].try_into().unwrap()),
+            0x0102_0304_0506_0708,
+            "index_len hors position 72 ou mauvais boutisme"
+        );
+        assert_eq!(
+            u32::from_le_bytes(o[80..84].try_into().unwrap()),
+            0x0A0B_0C0D,
+            "entry_count hors position 80 ou mauvais boutisme"
+        );
+        assert_eq!(&o[84..88], &[0u8; 4], "seconds octets réservés non nuls");
+        assert_eq!(o.len(), HEADER_PREFIX_LEN + KEYSLOT_RECORD_LEN);
     }
 
     #[test]
@@ -2906,7 +3014,7 @@ pub const MAGIC: [u8; 8] = *b"SIDVAULT";
 pub const FORMAT_VERSION: u16 = 1;
 
 /// Taille du préfixe d'en-tête, hors keyslots.
-pub const HEADER_PREFIX_LEN: usize = 72;
+pub const HEADER_PREFIX_LEN: usize = 88;
 
 /// Taille des données associées communes : magic, version, identifiant de coffre.
 pub const AAD_CORE_LEN: usize = 42;
@@ -2916,6 +3024,11 @@ pub const MAX_INDEX_LEN: u64 = 64 * 1024 * 1024;
 
 /// Nombre maximal d'entrées dans un coffre.
 pub const MAX_ENTRY_COUNT: u32 = 100_000;
+
+// La somme des champs du préfixe doit valoir exactement HEADER_PREFIX_LEN.
+// Un champ ajouté ou redimensionné doit casser la compilation, pas produire
+// un recouvrement silencieux.
+const _: () = assert!(HEADER_PREFIX_LEN == 8 + 2 + 2 + 1 + 3 + 32 + NONCE_LEN + 8 + 4 + 4);
 
 /// Calcule les données associées communes à partir d'un identifiant de coffre.
 pub fn aad_core_pour(vault_id: &VaultId) -> [u8; AAD_CORE_LEN] {
@@ -2969,10 +3082,10 @@ impl Header {
         out[12] = self.keyslots.len() as u8;
         // out[13..16] : réservé, nul.
         out[16..48].copy_from_slice(self.vault_id.as_bytes());
-        out[48..56].copy_from_slice(&self.index_nonce);
-        out[56..64].copy_from_slice(&self.index_len.to_le_bytes());
-        out[64..68].copy_from_slice(&self.entry_count.to_le_bytes());
-        // out[68..72] : réservé, nul.
+        out[48..72].copy_from_slice(&self.index_nonce);
+        out[72..80].copy_from_slice(&self.index_len.to_le_bytes());
+        out[80..84].copy_from_slice(&self.entry_count.to_le_bytes());
+        // out[84..88] : réservé, nul.
 
         for (i, slot) in self.keyslots.iter().enumerate() {
             let debut = HEADER_PREFIX_LEN + i * KEYSLOT_RECORD_LEN;
@@ -3003,7 +3116,7 @@ impl Header {
         if bytes[13] != 0 || bytes[14] != 0 || bytes[15] != 0 {
             return Err(Error::ReservedFieldSet);
         }
-        if bytes[68] != 0 || bytes[69] != 0 || bytes[70] != 0 || bytes[71] != 0 {
+        if bytes[84] != 0 || bytes[85] != 0 || bytes[86] != 0 || bytes[87] != 0 {
             return Err(Error::ReservedFieldSet);
         }
 
@@ -3024,14 +3137,14 @@ impl Header {
         let mut vault_id_octets = [0u8; 32];
         vault_id_octets.copy_from_slice(&bytes[16..48]);
         let mut index_nonce = [0u8; NONCE_LEN];
-        index_nonce.copy_from_slice(&bytes[48..56]);
+        index_nonce.copy_from_slice(&bytes[48..72]);
 
-        let index_len = u64::from_le_bytes(bytes[56..64].try_into().expect("8 octets"));
+        let index_len = u64::from_le_bytes(bytes[72..80].try_into().expect("8 octets"));
         if index_len > MAX_INDEX_LEN {
             return Err(Error::Malformed);
         }
 
-        let entry_count = u32::from_le_bytes(bytes[64..68].try_into().expect("4 octets"));
+        let entry_count = u32::from_le_bytes(bytes[80..84].try_into().expect("4 octets"));
         if entry_count > MAX_ENTRY_COUNT {
             return Err(Error::Malformed);
         }
@@ -3658,6 +3771,37 @@ mod tests {
     }
 
     #[test]
+    fn le_changement_de_mot_de_passe_neutralise_tout_ancien_slot() {
+        // `add_keyslot` accepte des `Credentials::PasswordKeyfile` : un
+        // coffre peut donc porter plusieurs slots de ce type. Le changement
+        // de mot de passe doit tous les neutraliser, pas seulement le
+        // premier trouvé.
+        let mut rng = TestRng::new(16);
+        let (mut coffre, _) = nouveau(&mut rng);
+        let second: &[u8] = b"un deuxieme mot de passe maitre";
+        coffre.add_keyslot(
+            &Credentials::PasswordKeyfile { password: second, keyfile: KEYFILE },
+            params(), 0, &mut rng,
+        ).unwrap();
+
+        coffre.change_master_password(b"le nouveau mot de passe", KEYFILE, params(), &mut rng)
+            .unwrap();
+        let octets = coffre.serialize(&mut rng).unwrap();
+        let verrouille = LockedVault::parse(&octets).unwrap();
+
+        assert!(verrouille.clone().unlock(&creds()).is_err(), "l'ancien mot de passe ouvre encore");
+        assert!(
+            verrouille.clone()
+                .unlock(&Credentials::PasswordKeyfile { password: second, keyfile: KEYFILE })
+                .is_err(),
+            "le second ancien mot de passe ouvre encore"
+        );
+        assert!(verrouille
+            .unlock(&Credentials::PasswordKeyfile { password: b"le nouveau mot de passe", keyfile: KEYFILE })
+            .is_ok());
+    }
+
+    #[test]
     fn suppression_d_entree() {
         let mut rng = TestRng::new(7);
         let (mut coffre, _) = nouveau(&mut rng);
@@ -3726,6 +3870,34 @@ mod tests {
     }
 
     #[test]
+    fn un_corps_duplique_est_rejete() {
+        // `collect` dans une `BTreeMap` déduplique en silence : sans
+        // comparer le nombre de corps lus au nombre d'ids distincts, un
+        // fichier portant deux fois le même enregistrement passerait le
+        // contrôle de cohérence.
+        let mut rng = TestRng::new(17);
+        let (mut coffre, _) = nouveau(&mut rng);
+        coffre.upsert(meta(&mut rng, "A"), &secret("x"), T0, &mut rng).unwrap();
+        let octets = coffre.serialize(&mut rng).unwrap();
+
+        // Le fichier contient un seul enregistrement, après l'en-tête et
+        // l'index. On le recopie et on annonce deux entrées.
+        let debut_corps = LockedVault::parse(&octets).unwrap().taille_avant_corps_pour_test();
+        let corps = octets[debut_corps..].to_vec();
+
+        let mut altere = octets.clone();
+        altere.extend_from_slice(&corps);
+        // entry_count est un u32 LE à l'offset 80 de l'en-tête.
+        altere[80..84].copy_from_slice(&2u32.to_le_bytes());
+
+        assert_eq!(
+            LockedVault::parse(&altere).and_then(|v| v.unlock(&creds())).unwrap_err(),
+            Error::Malformed,
+            "un corps dupliqué passe le contrôle de cohérence"
+        );
+    }
+
+    #[test]
     fn octets_residuels_rejetes() {
         let mut rng = TestRng::new(12);
         let (mut coffre, _) = nouveau(&mut rng);
@@ -3746,6 +3918,61 @@ mod tests {
                 "tronqué à {longueur} octets et pourtant accepté"
             );
         }
+    }
+
+    #[test]
+    fn index_len_trop_court_rejete() {
+        // Aucun texte chiffré AEAD ne peut faire moins que TAG_LEN octets :
+        // une longueur d'index dans 1..TAG_LEN est structurellement
+        // impossible, quel que soit le contenu du fichier.
+        let mut rng = TestRng::new(14);
+        let vault_key = crate::rng::random_key(&mut rng);
+        let vault_id = crate::model::VaultId::generate(&mut rng);
+        let aad_core = header::aad_core_pour(&vault_id);
+        let slot = Keyslot::create(&creds(), &vault_key, params(), 0, &aad_core, &mut rng).unwrap();
+
+        let h = Header {
+            vault_id,
+            index_nonce: random_nonce(&mut rng),
+            index_len: (TAG_LEN - 1) as u64,
+            entry_count: 0,
+            keyslots: vec![slot],
+        };
+        let mut octets = h.encode();
+        // Assez d'octets de bourrage pour satisfaire la borne générique de
+        // longueur : seule la nouvelle règle doit rejeter ce fichier.
+        octets.extend_from_slice(&[0u8; TAG_LEN - 1]);
+
+        assert_eq!(LockedVault::parse(&octets).unwrap_err(), Error::Malformed);
+    }
+
+    #[test]
+    fn index_vide_avec_des_entrees_rejete() {
+        // Un index de longueur nulle ne peut décrire zéro entrée que si
+        // `entry_count` vaut lui aussi zéro : la combinaison inverse est
+        // incohérente.
+        let mut rng = TestRng::new(15);
+        let vault_key = crate::rng::random_key(&mut rng);
+        let vault_id = crate::model::VaultId::generate(&mut rng);
+        let aad_core = header::aad_core_pour(&vault_id);
+        let slot = Keyslot::create(&creds(), &vault_key, params(), 0, &aad_core, &mut rng).unwrap();
+
+        let h = Header {
+            vault_id,
+            index_nonce: random_nonce(&mut rng),
+            index_len: 0,
+            entry_count: 1,
+            keyslots: vec![slot],
+        };
+        let mut octets = h.encode();
+        // Un enregistrement d'entrée valide, pour que seule la nouvelle
+        // règle (et non un simple manque d'octets) rejette ce fichier.
+        let entree = EntryRecord::seal(
+            EntryId::generate(&mut rng), &secret("x"), &vault_key, &aad_core, &mut rng,
+        ).unwrap();
+        octets.extend_from_slice(&entree.encode());
+
+        assert_eq!(LockedVault::parse(&octets).unwrap_err(), Error::Malformed);
     }
 }
 ```
@@ -3773,7 +4000,7 @@ pub mod header;
 
 use std::collections::BTreeMap;
 
-use crate::crypto::aead::random_nonce;
+use crate::crypto::aead::{random_nonce, TAG_LEN};
 use crate::crypto::kdf::Argon2Params;
 use crate::error::{Error, Result};
 use crate::keyslot::{Credentials, Keyslot, KeyslotKind, MAX_KEYSLOTS};
@@ -3797,9 +4024,24 @@ impl LockedVault {
     /// Analyse un fichier `.svault` complet.
     ///
     /// Rejette tout octet résiduel : un fichier plus long que ce que son
-    /// en-tête décrit est incohérent.
+    /// en-tête décrit est incohérent. Rejette également un `index_len`
+    /// structurellement impossible (compris entre 1 et `TAG_LEN` exclu, un
+    /// texte chiffré AEAD ne pouvant jamais être plus court qu'un tag) et
+    /// un index vide annonçant pourtant des entrées.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let header = Header::decode(bytes)?;
+
+        if header.index_len == 0 {
+            if header.entry_count != 0 {
+                // Un index vide ne peut décrire que zéro entrée.
+                return Err(Error::Malformed);
+            }
+        } else if header.index_len < TAG_LEN as u64 {
+            // Aucun texte chiffré AEAD ne peut faire moins que TAG_LEN
+            // octets : cette longueur est structurellement impossible.
+            return Err(Error::Malformed);
+        }
+
         let debut_index = header.encoded_len();
 
         let fin_index = debut_index
@@ -3813,6 +4055,12 @@ impl LockedVault {
         let records = EntryRecord::decode_all(&bytes[fin_index..], header.entry_count)?;
 
         Ok(Self { header, index_ciphertext, records })
+    }
+
+    /// Nombre d'octets précédant le premier enregistrement d'entrée.
+    #[cfg(test)]
+    pub(crate) fn taille_avant_corps_pour_test(&self) -> usize {
+        self.header.encoded_len() + self.header.index_len as usize
     }
 
     /// Types de keyslots présents, dans l'ordre du fichier.
@@ -3854,11 +4102,18 @@ impl LockedVault {
             &self.index_ciphertext,
         )?;
 
+        let nb_records = self.records.len();
         let records: BTreeMap<EntryId, EntryRecord> =
             self.records.into_iter().map(|r| (r.id, r)).collect();
 
-        // L'index et les corps doivent décrire exactement le même ensemble.
-        if records.len() != metas.len() || metas.iter().any(|m| !records.contains_key(&m.id)) {
+        // `collect` dans une BTreeMap déduplique en silence : sans cette
+        // comparaison, un fichier portant deux fois le même corps passerait
+        // le contrôle de cohérence en n'en gardant qu'un. L'index et les
+        // corps doivent décrire exactement le même ensemble, sans doublon.
+        if nb_records != records.len()
+            || records.len() != metas.len()
+            || metas.iter().any(|m| !records.contains_key(&m.id))
+        {
             return Err(Error::Malformed);
         }
 
@@ -4012,7 +4267,10 @@ impl UnlockedVault {
     /// Remplace le keyslot mot de passe + fichier-clé.
     ///
     /// Ne réécrit que 128 octets : la clé de coffre, elle, ne change jamais
-    /// (spec §4.2).
+    /// (spec §4.2). Tout autre slot `PasswordKeyfile` — l'API publique
+    /// permet d'en créer plusieurs via `add_keyslot` — est supprimé : le
+    /// laisser survivre permettrait à l'ancien mot de passe d'ouvrir encore
+    /// le coffre après le changement.
     pub fn change_master_password(
         &mut self,
         password: &[u8],
@@ -4032,6 +4290,13 @@ impl UnlockedVault {
             &self.vault_key, argon2, 0, &self.header.aad_core(), rng,
         )?;
         self.header.keyslots[position] = nouveau;
+
+        let mut i = 0usize;
+        self.header.keyslots.retain(|s| {
+            let garder = i == position || s.kind != KeyslotKind::PasswordKeyfile;
+            i += 1;
+            garder
+        });
         Ok(())
     }
 
@@ -4048,6 +4313,14 @@ impl UnlockedVault {
 
         self.header.index_len = index.len() as u64;
         self.header.entry_count = self.metas.len() as u32;
+
+        // Échouer à l'écriture plutôt que produire un fichier que `parse`
+        // refusera : le second cas ferait perdre le coffre en silence.
+        if self.header.index_len > header::MAX_INDEX_LEN
+            || self.header.entry_count > header::MAX_ENTRY_COUNT
+        {
+            return Err(Error::Malformed);
+        }
 
         let mut out = self.header.encode();
         out.extend_from_slice(&index);
@@ -4421,7 +4694,7 @@ a plain modulo would favour the start of each alphabet."
   - `pub const WORDS: usize = 7776;`
   - `fn wordlist() -> &'static [&'static str]`
   - `struct PassphrasePolicy { word_count: usize, separator: char, capitalize: bool, append_digit: bool }`
-  - `PassphrasePolicy::default()` — 6 mots, tiret, sans capitalisation ni chiffre
+  - `PassphrasePolicy::default()` — 6 mots, point, sans capitalisation ni chiffre
   - `fn generate_passphrase(policy: &PassphrasePolicy, rng: &mut impl Rng) -> Result<String>`
   - `fn passphrase_entropy_bits(policy: &PassphrasePolicy) -> f64`
 
@@ -4431,7 +4704,23 @@ a plain modulo would favour the start of each alphabet."
 
 Récupérer la liste large de l'EFF (`eff_large_wordlist.txt`, publiée par l'Electronic Frontier Foundation), dont chaque ligne est `<5 chiffres><tabulation><mot>`. En extraire la seconde colonne, une par ligne, dans `crates/sidvault-core/src/generator/wordlist.txt`.
 
-Vérifier avant de committer — ces quatre propriétés sont exactement ce que testera l'étape 3 :
+**Correction post-implémentation.** La liste réellement publiée par l'EFF contient quatre mots
+composés à trait d'union : `drop-down`, `felt-tip`, `t-shirt`, `yo-yo`. Ce n'est pas une erreur
+d'extraction ni de téléchargement — elle a été vérifiée octet par octet contre le fichier source
+(`https://www.eff.org/files/2016/07/18/eff_large_wordlist.txt`) et les quatre entrées y figurent
+déjà, tabulation comprise. La vérification « minuscules ASCII uniquement » ci-dessous, telle
+qu'écrite initialement, échoue donc sur la liste authentique. Elle est corrigée pour accepter `-`
+en plus des minuscules ASCII. Les longueurs mesurées sur le fichier réel sont exactement 3 (mots
+les plus courts, ex. `aim`, `art`) et 9 (mots les plus longs, ex. `zoologist`), ce qui correspond
+à la borne `3..=9` déjà prévue — elle n'a donc pas besoin d'être élargie.
+
+Cette découverte a une conséquence sur le choix du séparateur par défaut : `-` ne peut plus être
+le séparateur par défaut de `PassphrasePolicy`, car un mot tiré comme `drop-down` rendrait la
+phrase produite ambiguë à découper. Le séparateur par défaut devient `.`, un caractère qu'aucun
+mot de la liste ne contient. Le champ reste un `char` libre : un appelant peut toujours choisir
+`-` explicitement.
+
+Vérifier avant de committer — ces quatre propriétés sont exactement ce que testera l'étape 2 :
 
 ```bash
 # Exactement 7776 lignes
@@ -4440,10 +4729,10 @@ test "$(wc -l < crates/sidvault-core/src/generator/wordlist.txt)" -eq 7776
 # Aucun doublon
 test "$(sort -u crates/sidvault-core/src/generator/wordlist.txt | wc -l)" -eq 7776
 
-# Uniquement des minuscules ASCII
-! grep -qv '^[a-z]\+$' crates/sidvault-core/src/generator/wordlist.txt
+# Uniquement des minuscules ASCII ou le trait d'union (mots composés de la liste EFF)
+! grep -qv '^[a-z-]\+$' crates/sidvault-core/src/generator/wordlist.txt
 
-# Longueurs entre 3 et 9 caractères
+# Longueurs entre 3 et 9 caractères (bornes mesurées sur le fichier réel)
 ! awk 'length($0) < 3 || length($0) > 9' crates/sidvault-core/src/generator/wordlist.txt | grep -q .
 ```
 
@@ -4474,7 +4763,10 @@ mod tests {
         for m in mots {
             assert!(!m.is_empty(), "mot vide");
             assert!((3..=9).contains(&m.len()), "longueur inattendue : {m}");
-            assert!(m.chars().all(|c| c.is_ascii_lowercase()), "caractère inattendu : {m}");
+            assert!(
+                m.chars().all(|c| c.is_ascii_lowercase() || c == '-'),
+                "caractère inattendu : {m}"
+            );
         }
     }
 
@@ -4484,7 +4776,7 @@ mod tests {
         for nombre in [4usize, 6, 8, 12] {
             let p = PassphrasePolicy { word_count: nombre, ..Default::default() };
             let phrase = generate_passphrase(&p, &mut rng).unwrap();
-            assert_eq!(phrase.split('-').count(), nombre, "obtenu : {phrase}");
+            assert_eq!(phrase.split('.').count(), nombre, "obtenu : {phrase}");
         }
     }
 
@@ -4494,18 +4786,17 @@ mod tests {
         let p = PassphrasePolicy { separator: '.', word_count: 5, ..Default::default() };
         let phrase = generate_passphrase(&p, &mut rng).unwrap();
         assert_eq!(phrase.split('.').count(), 5, "obtenu : {phrase}");
-        assert!(!phrase.contains('-'), "obtenu : {phrase}");
     }
 
     #[test]
     fn capitalisation_et_chiffre() {
         let mut rng = OsRng;
         let p = PassphrasePolicy {
-            word_count: 5, separator: '-', capitalize: true, append_digit: true,
+            word_count: 5, separator: '.', capitalize: true, append_digit: true,
         };
         for _ in 0..100 {
             let phrase = generate_passphrase(&p, &mut rng).unwrap();
-            for mot in phrase.split('-') {
+            for mot in phrase.split('.') {
                 let nu = mot.trim_end_matches(|c: char| c.is_ascii_digit());
                 let premier = nu.chars().next().unwrap();
                 assert!(premier.is_ascii_uppercase(), "non capitalisé : {phrase}");
@@ -4531,7 +4822,7 @@ mod tests {
         let p = PassphrasePolicy { word_count: 12, ..Default::default() };
         let mut vus = std::collections::HashSet::new();
         for _ in 0..5_000 {
-            for mot in generate_passphrase(&p, &mut rng).unwrap().split('-') {
+            for mot in generate_passphrase(&p, &mut rng).unwrap().split('.') {
                 vus.insert(mot.to_owned());
             }
         }
@@ -4560,6 +4851,21 @@ mod tests {
         let bits = passphrase_entropy_bits(&p);
         assert!(bits > 129.0 && bits < 129.5, "entropie obtenue : {bits}");
     }
+
+    #[test]
+    fn le_separateur_par_defaut_n_apparait_dans_aucun_mot() {
+        // La liste EFF contient des mots à trait d'union (drop-down, felt-tip,
+        // t-shirt, yo-yo). Le séparateur par défaut doit donc être un caractère
+        // qu'aucun mot ne peut contenir, sans quoi la phrase produite serait
+        // ambiguë à découper.
+        let separateur = PassphrasePolicy::default().separator;
+        for mot in wordlist() {
+            assert!(
+                !mot.contains(separateur),
+                "le mot {mot} contient le séparateur par défaut {separateur}"
+            );
+        }
+    }
 }
 ```
 
@@ -4570,6 +4876,11 @@ mod tests {
 //!
 //! 7776 mots correspondent à cinq lancers de dé, soit environ 12,9 bits
 //! par mot. Six mots donnent ~77 bits, dix mots ~129.
+//!
+//! La liste comporte quatre mots composés à trait d'union (`drop-down`,
+//! `felt-tip`, `t-shirt`, `yo-yo`) : ce n'est pas une erreur d'extraction,
+//! c'est ainsi que l'EFF la publie. C'est pourquoi le séparateur par défaut
+//! n'est pas `-` (voir [`PassphrasePolicy::separator`]).
 
 use crate::error::{Error, Result};
 use crate::rng::{random_below, Rng};
@@ -4596,6 +4907,12 @@ pub struct PassphrasePolicy {
     /// Nombre de mots.
     pub word_count: usize,
     /// Caractère de séparation.
+    ///
+    /// La liste EFF contient quatre mots à trait d'union
+    /// (`drop-down`, `felt-tip`, `t-shirt`, `yo-yo`) : `-` est donc un
+    /// mauvais séparateur, car il rendrait le résultat ambigu à découper.
+    /// Le champ reste un `char` libre — un appelant peut toujours choisir
+    /// `-` — mais ce n'est pas la valeur par défaut.
     pub separator: char,
     /// Mettre chaque mot en capitale initiale.
     pub capitalize: bool,
@@ -4605,7 +4922,7 @@ pub struct PassphrasePolicy {
 
 impl Default for PassphrasePolicy {
     fn default() -> Self {
-        Self { word_count: 6, separator: '-', capitalize: false, append_digit: false }
+        Self { word_count: 6, separator: '.', capitalize: false, append_digit: false }
     }
 }
 
@@ -4669,7 +4986,7 @@ pub use password::{entropy_bits, generate_password, PasswordPolicy};
 - [ ] **Step 5: Vérifier que les tests passent**
 
 Run: `cargo test -p sidvault-core`
-Expected: PASS, 118 tests.
+Expected: PASS, 129 tests (workspace total; 9 dans `generator::passphrase`).
 
 - [ ] **Step 6: Commit**
 
@@ -4677,13 +4994,27 @@ Expected: PASS, 118 tests.
 git add crates/sidvault-core/src/
 git commit -m "feat(core): add the passphrase generator
 
-Uses the EFF large wordlist, committed to the repository rather than
-pulled in through a dependency so that the file itself is auditable.
-Its 7776 entries give roughly 12.9 bits per word; six words reach about
-77 bits and ten about 129.
+Source: https://www.eff.org/files/2016/07/18/eff_large_wordlist.txt
+Raw file (7776 lines, <dice roll> TAB <word>) SHA-256:
+addd35536511597a02fa0a9ff1e5284677b8883b83e986e43f15a3db996b903e
+Extracted wordlist.txt (second column, 7776 lines) SHA-256:
+6d557f0693958fb5e650b68b5bee585eb82cf4da32965505c789e924743bc522
+
+Committed to the repository rather than pulled in through a dependency
+so that the file itself is auditable. Its 7776 entries give roughly
+12.9 bits per word; six words reach about 77 bits and ten about 129.
+
+The published list itself contains four hyphenated compound words
+(drop-down, felt-tip, t-shirt, yo-yo), verified byte-for-byte against
+the source above rather than assumed. Two consequences follow: the
+list-shape test accepts lowercase ASCII plus '-' instead of lowercase
+only, and the default separator is '.' rather than '-', since '-'
+would make a passphrase containing one of those words ambiguous to
+split back into its words.
 
 A test re-checks the list on every run: exactly 7776 entries, no
-duplicates, lowercase ASCII only, three to nine characters.
+duplicates, lowercase ASCII (or hyphen) only, three to nine characters.
+Another confirms the default separator never collides with a word.
 
 Reported entropy counts words only. Capitalisation and the trailing
 digit are near-deterministic, and folding them in would give the user
@@ -4780,7 +5111,11 @@ mod tests {
     fn les_autres_algorithmes_produisent_des_codes_valides_et_differents() {
         let base = config_rfc(6);
         for algo in [TotpAlgorithm::Sha256, TotpAlgorithm::Sha512] {
-            let c = TotpConfig { algorithm: algo, ..base.clone() };
+            // `secret` est nommé explicitement : `TotpConfig` implémente
+            // `Drop` (via `ZeroizeOnDrop`), et Rust interdit de déplacer un
+            // champ non-`Copy` hors d'un type `Drop` par syntaxe de mise à
+            // jour fonctionnelle.
+            let c = TotpConfig { algorithm: algo, secret: base.secret.clone(), ..base.clone() };
             let code = totp_code(&c, 59).unwrap();
             assert_eq!(code.len(), 6);
             assert!(code.chars().all(|c| c.is_ascii_digit()), "code : {code}");
@@ -4790,11 +5125,14 @@ mod tests {
 
     #[test]
     fn configurations_invalides_rejetees() {
+        // `secret` est nommé explicitement dans les trois premiers cas : voir
+        // la remarque de `les_autres_algorithmes_produisent_des_codes_valides_et_differents`.
+        let base = config_rfc(6);
         for mauvaise in [
-            TotpConfig { digits: 5, ..config_rfc(6) },
-            TotpConfig { digits: 9, ..config_rfc(6) },
-            TotpConfig { period_secs: 0, ..config_rfc(6) },
-            TotpConfig { secret: vec![], ..config_rfc(6) },
+            TotpConfig { digits: 5, secret: base.secret.clone(), ..base.clone() },
+            TotpConfig { digits: 9, secret: base.secret.clone(), ..base.clone() },
+            TotpConfig { period_secs: 0, secret: base.secret.clone(), ..base.clone() },
+            TotpConfig { secret: vec![], ..base.clone() },
         ] {
             assert!(totp_code(&mauvaise, 59).is_err(), "acceptée à tort : {mauvaise:?}");
         }
@@ -4892,22 +5230,29 @@ fn valider(config: &TotpConfig) -> Result<()> {
     Ok(())
 }
 
+// Trois branches écrites à la main plutôt qu'une fonction générique : `hmac`
+// réexporte `digest` (`hmac::digest`), donc la borne générique aurait pu être
+// nommée par ce chemin sans ajouter de dépendance. La forme explicite est un
+// choix délibéré : elle évite de dépendre de détails de chemins de traits qui
+// varient d'une version de `digest` à l'autre, et se lit plus simplement à
+// seulement trois algorithmes.
 fn hmac_de(algorithme: TotpAlgorithm, cle: &[u8], message: &[u8]) -> Vec<u8> {
-    fn calculer<D>(cle: &[u8], message: &[u8]) -> Vec<u8>
-    where
-        D: digest::core_api::CoreProxy,
-        Hmac<D>: Mac,
-        D: digest::Digest + digest::core_api::BlockSizeUser + Clone,
-    {
-        let mut mac = <Hmac<D> as Mac>::new_from_slice(cle).expect("HMAC accepte toute longueur");
-        mac.update(message);
-        mac.finalize().into_bytes().to_vec()
-    }
-
     match algorithme {
-        TotpAlgorithm::Sha1 => calculer::<Sha1>(cle, message),
-        TotpAlgorithm::Sha256 => calculer::<Sha256>(cle, message),
-        TotpAlgorithm::Sha512 => calculer::<Sha512>(cle, message),
+        TotpAlgorithm::Sha1 => {
+            let mut mac = Hmac::<Sha1>::new_from_slice(cle).expect("HMAC accepte toute longueur");
+            mac.update(message);
+            mac.finalize().into_bytes().to_vec()
+        }
+        TotpAlgorithm::Sha256 => {
+            let mut mac = Hmac::<Sha256>::new_from_slice(cle).expect("HMAC accepte toute longueur");
+            mac.update(message);
+            mac.finalize().into_bytes().to_vec()
+        }
+        TotpAlgorithm::Sha512 => {
+            let mut mac = Hmac::<Sha512>::new_from_slice(cle).expect("HMAC accepte toute longueur");
+            mac.update(message);
+            mac.finalize().into_bytes().to_vec()
+        }
     }
 }
 
@@ -4943,8 +5288,8 @@ pub fn seconds_remaining(config: &TotpConfig, unix_seconds: i64) -> Result<u32> 
 
 /// Décode un secret TOTP saisi en Base32.
 ///
-/// Tolère les minuscules, les espaces et le remplissage `=`, que les
-/// émetteurs présentent de façon très variable.
+/// Tolère les minuscules, les espaces, les tirets `-` et le remplissage
+/// `=`, que les émetteurs présentent de façon très variable.
 pub fn decode_base32_secret(saisie: &str) -> Result<Vec<u8>> {
     let normalise: String = saisie
         .chars()
@@ -4964,7 +5309,8 @@ pub fn decode_base32_secret(saisie: &str) -> Result<Vec<u8>> {
 ///
 /// Renvoie l'étiquette affichée et la configuration. Les paramètres absents
 /// prennent les valeurs par défaut de la RFC : 6 chiffres, 30 secondes,
-/// SHA-1.
+/// SHA-1. Si un paramètre est répété, c'est sa dernière valeur qui est
+/// retenue.
 pub fn parse_otpauth_uri(uri: &str) -> Result<(String, TotpConfig)> {
     let reste = uri
         .strip_prefix("otpauth://totp/")
@@ -5015,15 +5361,7 @@ pub fn parse_otpauth_uri(uri: &str) -> Result<(String, TotpConfig)> {
 }
 ```
 
-> **Note sur `hmac_de` :** les bornes génériques exactes dépendent de la version de `digest` tirée par `hmac`. Si le compilateur les refuse, remplacer la fonction générique interne par trois branches écrites à la main — c'est plus verbeux mais sans ambiguïté :
-> ```rust
-> TotpAlgorithm::Sha1 => {
->     let mut mac = Hmac::<Sha1>::new_from_slice(cle).expect("longueur libre");
->     mac.update(message);
->     mac.finalize().into_bytes().to_vec()
-> }
-> ```
-> Ajouter alors `digest` aux dépendances n'est pas nécessaire.
+> **Note sur `hmac_de` :** le bloc ci-dessus utilise directement trois branches écrites à la main, pas une fonction générique interne. `hmac` réexporte `digest` (`hmac::digest`), donc une borne générique du type `D: digest::core_api::CoreProxy` *aurait pu* être nommée par ce chemin sans ajouter `digest` aux dépendances — ce n'est donc pas une impossibilité de compilation. La forme à trois branches reste préférable : elle évite de dépendre de détails de chemins de traits qui varient d'une version de `digest` à l'autre, et se lit plus simplement à seulement trois algorithmes.
 
 - [ ] **Step 4: Déclarer le module**
 
@@ -5160,7 +5498,7 @@ proptest! {
         position in 0usize..4096,
         masque in 1u8..=255,
     ) {
-        let (octets, _) = coffre_avec(&entrees, 2);
+        let (octets, ids) = coffre_avec(&entrees, 2);
         prop_assume!(position < octets.len());
 
         let mut altere = octets.clone();
@@ -5171,11 +5509,36 @@ proptest! {
         match resultat {
             Err(_) => {}
             Ok(coffre) => {
-                // Une altération dans une zone non couverte reste possible
-                // si et seulement si le contenu est rigoureusement inchangé.
+                // Une altération dans une zone non couverte reste possible si
+                // et seulement si le contenu est rigoureusement inchangé.
+                // `list()` ne reflète que l'index : il faut aussi déchiffrer au
+                // moins un corps d'entrée, car `unlock` ne les ouvre pas et un
+                // octet retourné dans un nonce ou un texte chiffré d'entrée
+                // passerait sinon inaperçu.
                 let intact = LockedVault::parse(&octets).unwrap().unlock(&creds()).unwrap();
                 prop_assert_eq!(coffre.list(), intact.list(),
-                    "octet {} altéré et pourtant contenu différent accepté", position);
+                    "octet {} altéré et pourtant index différent accepté", position);
+
+                // `unlock` n'authentifie pas les corps d'entrées : chacun est
+                // chiffré et scellé (AEAD) individuellement, et n'est ouvert
+                // qu'à la demande. Une altération logée dans le nonce ou le
+                // texte chiffré d'un corps n'est donc détectée qu'à sa
+                // lecture — via l'échec d'authentification `reveal` renvoie
+                // alors une erreur, ce qui est correct et déjà couvert par
+                // `intact` réussissant toujours. Le seul résultat que cette
+                // propriété doit refuser est un corps altéré qui s'ouvre tout
+                // de même, avec un contenu différent de l'original : la vraie
+                // ouverture silencieuse sur un contenu falsifié.
+                for id in &ids {
+                    if let Ok(revele) = coffre.reveal(id) {
+                        let attendu = intact.reveal(id).unwrap();
+                        prop_assert_eq!(
+                            revele, attendu,
+                            "octet {} altéré et pourtant entrée déchiffrée différente acceptée",
+                            position
+                        );
+                    }
+                }
             }
         }
     }

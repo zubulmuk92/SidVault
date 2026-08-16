@@ -50,6 +50,8 @@ Un infostealer ou un keylogger s'exécute sous le compte de l'utilisateur.
 
 **Défenses en v1 :** confinement des secrets dans un processus unique sans webview, déchiffrement des entrées à la demande, `VirtualLock`, verrouillage automatique agressif, `panic=abort` sans vidage mémoire, pipe restreint par ACL et par empreinte des binaires clients.
 
+**Précision sur le déchiffrement à la demande :** cette défense limite un infostealer qui *scanne* la mémoire à la recherche de secrets en clair (mots de passe, notes) — elle ne protège pas contre un agent déverrouillé dont la mémoire est intégralement vidée, ce vidage contenant la clé de coffre qui déchiffre alors tout le fichier. La défense contre ce second cas (état **Verrouillé-session**, clé scellée par le TPM entre deux opérations, descellée à chaque révélation) est une décision de conception du jalon J2 — voir §4.5 et §7.2.
+
 **Explicitement reporté :** durcissement anti-débogage, protection contre l'injection de DLL, isolation par jeton restreint. L'architecture est conçue pour les accueillir sans réécriture.
 
 ### Hors périmètre
@@ -196,7 +198,7 @@ Identifiants, titres, URLs, tags, horodatages. Déchiffré intégralement au dé
 **Corps des entrées — chiffrés individuellement.**
 Chaque mot de passe, note et secret TOTP possède son propre chiffrement et son propre nonce. Déchiffré **uniquement à la demande**, effacé immédiatement après usage.
 
-Cette granularité est la principale préparation à la phase P2 : même avec un agent déverrouillé et un vidage mémoire complet, l'attaquant ne récupère que les entrées récemment consultées.
+Cette granularité ne protège pas un agent déverrouillé dont la mémoire est intégralement vidée : ce vidage contient la clé de coffre, qui déchiffre alors l'intégralité du fichier — corps chiffrés compris, déjà en possession de l'attaquant à ce stade. Sa propriété réelle est plus étroite mais réelle : elle limite un infostealer qui *scanne* la mémoire à la recherche de chaînes en clair plutôt que de localiser une clé de 32 octets, et c'est le socle sur lequel repose l'état **Verrouillé-session** de la §7.2, où la clé de coffre reste scellée par le TPM entre deux opérations et n'est descellée qu'au moment de chaque révélation. Cette dernière propriété — la seule réellement forte contre un vidage mémoire complet — est une décision de conception du jalon J2, avec un coût de latence par révélation qu'il est moins onéreux de trancher maintenant, avant l'implémentation, qu'en plein J2.
 
 ### 4.6 Intégrité et durabilité
 
