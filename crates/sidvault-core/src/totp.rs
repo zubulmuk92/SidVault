@@ -21,10 +21,12 @@ fn valider(config: &TotpConfig) -> Result<()> {
 
 /// Calcule le HMAC du message avec la clé, selon l'algorithme choisi.
 ///
-/// Trois branches écrites à la main plutôt qu'une fonction générique : les
-/// bornes génériques exactes dépendent de la version de `digest` tirée par
-/// `hmac`, qui n'est pas une dépendance directe de cette crate et ne peut
-/// donc pas être nommée ici. Voir la note de la tâche pour le détail.
+/// Trois branches écrites à la main plutôt qu'une fonction générique : `hmac`
+/// réexporte `digest` (`hmac::digest`), donc la borne générique aurait pu
+/// être nommée par ce chemin sans ajouter de dépendance. La forme explicite
+/// est un choix délibéré : elle évite de dépendre de détails de chemins de
+/// traits qui varient d'une version de `digest` à l'autre, et se lit plus
+/// simplement à seulement trois algorithmes.
 fn hmac_de(algorithme: TotpAlgorithm, cle: &[u8], message: &[u8]) -> Vec<u8> {
     match algorithme {
         TotpAlgorithm::Sha1 => {
@@ -86,8 +88,8 @@ pub fn seconds_remaining(config: &TotpConfig, unix_seconds: i64) -> Result<u32> 
 
 /// Décode un secret TOTP saisi en Base32.
 ///
-/// Tolère les minuscules, les espaces et le remplissage `=`, que les
-/// émetteurs présentent de façon très variable.
+/// Tolère les minuscules, les espaces, les tirets `-` et le remplissage
+/// `=`, que les émetteurs présentent de façon très variable.
 pub fn decode_base32_secret(saisie: &str) -> Result<Vec<u8>> {
     let normalise: String = saisie
         .chars()
@@ -108,7 +110,8 @@ pub fn decode_base32_secret(saisie: &str) -> Result<Vec<u8>> {
 /// Renvoie l'étiquette affichée et la configuration. Les paramètres absents
 /// prennent les valeurs par défaut de la RFC : 6 chiffres, 30 secondes,
 /// SHA-1. Les paramètres inconnus (`issuer`, `image`…) sont ignorés plutôt
-/// que de faire échouer l'analyse.
+/// que de faire échouer l'analyse. Si un paramètre est répété, c'est sa
+/// dernière valeur qui est retenue.
 pub fn parse_otpauth_uri(uri: &str) -> Result<(String, TotpConfig)> {
     let reste = uri
         .strip_prefix("otpauth://totp/")

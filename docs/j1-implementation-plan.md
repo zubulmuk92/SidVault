@@ -5111,7 +5111,11 @@ mod tests {
     fn les_autres_algorithmes_produisent_des_codes_valides_et_differents() {
         let base = config_rfc(6);
         for algo in [TotpAlgorithm::Sha256, TotpAlgorithm::Sha512] {
-            let c = TotpConfig { algorithm: algo, ..base.clone() };
+            // `secret` est nommé explicitement : `TotpConfig` implémente
+            // `Drop` (via `ZeroizeOnDrop`), et Rust interdit de déplacer un
+            // champ non-`Copy` hors d'un type `Drop` par syntaxe de mise à
+            // jour fonctionnelle.
+            let c = TotpConfig { algorithm: algo, secret: base.secret.clone(), ..base.clone() };
             let code = totp_code(&c, 59).unwrap();
             assert_eq!(code.len(), 6);
             assert!(code.chars().all(|c| c.is_ascii_digit()), "code : {code}");
@@ -5121,11 +5125,14 @@ mod tests {
 
     #[test]
     fn configurations_invalides_rejetees() {
+        // `secret` est nommé explicitement dans les trois premiers cas : voir
+        // la remarque de `les_autres_algorithmes_produisent_des_codes_valides_et_differents`.
+        let base = config_rfc(6);
         for mauvaise in [
-            TotpConfig { digits: 5, ..config_rfc(6) },
-            TotpConfig { digits: 9, ..config_rfc(6) },
-            TotpConfig { period_secs: 0, ..config_rfc(6) },
-            TotpConfig { secret: vec![], ..config_rfc(6) },
+            TotpConfig { digits: 5, secret: base.secret.clone(), ..base.clone() },
+            TotpConfig { digits: 9, secret: base.secret.clone(), ..base.clone() },
+            TotpConfig { period_secs: 0, secret: base.secret.clone(), ..base.clone() },
+            TotpConfig { secret: vec![], ..base.clone() },
         ] {
             assert!(totp_code(&mauvaise, 59).is_err(), "acceptée à tort : {mauvaise:?}");
         }
@@ -5223,22 +5230,29 @@ fn valider(config: &TotpConfig) -> Result<()> {
     Ok(())
 }
 
+// Trois branches écrites à la main plutôt qu'une fonction générique : `hmac`
+// réexporte `digest` (`hmac::digest`), donc la borne générique aurait pu être
+// nommée par ce chemin sans ajouter de dépendance. La forme explicite est un
+// choix délibéré : elle évite de dépendre de détails de chemins de traits qui
+// varient d'une version de `digest` à l'autre, et se lit plus simplement à
+// seulement trois algorithmes.
 fn hmac_de(algorithme: TotpAlgorithm, cle: &[u8], message: &[u8]) -> Vec<u8> {
-    fn calculer<D>(cle: &[u8], message: &[u8]) -> Vec<u8>
-    where
-        D: digest::core_api::CoreProxy,
-        Hmac<D>: Mac,
-        D: digest::Digest + digest::core_api::BlockSizeUser + Clone,
-    {
-        let mut mac = <Hmac<D> as Mac>::new_from_slice(cle).expect("HMAC accepte toute longueur");
-        mac.update(message);
-        mac.finalize().into_bytes().to_vec()
-    }
-
     match algorithme {
-        TotpAlgorithm::Sha1 => calculer::<Sha1>(cle, message),
-        TotpAlgorithm::Sha256 => calculer::<Sha256>(cle, message),
-        TotpAlgorithm::Sha512 => calculer::<Sha512>(cle, message),
+        TotpAlgorithm::Sha1 => {
+            let mut mac = Hmac::<Sha1>::new_from_slice(cle).expect("HMAC accepte toute longueur");
+            mac.update(message);
+            mac.finalize().into_bytes().to_vec()
+        }
+        TotpAlgorithm::Sha256 => {
+            let mut mac = Hmac::<Sha256>::new_from_slice(cle).expect("HMAC accepte toute longueur");
+            mac.update(message);
+            mac.finalize().into_bytes().to_vec()
+        }
+        TotpAlgorithm::Sha512 => {
+            let mut mac = Hmac::<Sha512>::new_from_slice(cle).expect("HMAC accepte toute longueur");
+            mac.update(message);
+            mac.finalize().into_bytes().to_vec()
+        }
     }
 }
 
@@ -5274,8 +5288,8 @@ pub fn seconds_remaining(config: &TotpConfig, unix_seconds: i64) -> Result<u32> 
 
 /// Décode un secret TOTP saisi en Base32.
 ///
-/// Tolère les minuscules, les espaces et le remplissage `=`, que les
-/// émetteurs présentent de façon très variable.
+/// Tolère les minuscules, les espaces, les tirets `-` et le remplissage
+/// `=`, que les émetteurs présentent de façon très variable.
 pub fn decode_base32_secret(saisie: &str) -> Result<Vec<u8>> {
     let normalise: String = saisie
         .chars()
@@ -5295,7 +5309,8 @@ pub fn decode_base32_secret(saisie: &str) -> Result<Vec<u8>> {
 ///
 /// Renvoie l'étiquette affichée et la configuration. Les paramètres absents
 /// prennent les valeurs par défaut de la RFC : 6 chiffres, 30 secondes,
-/// SHA-1.
+/// SHA-1. Si un paramètre est répété, c'est sa dernière valeur qui est
+/// retenue.
 pub fn parse_otpauth_uri(uri: &str) -> Result<(String, TotpConfig)> {
     let reste = uri
         .strip_prefix("otpauth://totp/")
@@ -5346,15 +5361,7 @@ pub fn parse_otpauth_uri(uri: &str) -> Result<(String, TotpConfig)> {
 }
 ```
 
-> **Note sur `hmac_de` :** les bornes génériques exactes dépendent de la version de `digest` tirée par `hmac`. Si le compilateur les refuse, remplacer la fonction générique interne par trois branches écrites à la main — c'est plus verbeux mais sans ambiguïté :
-> ```rust
-> TotpAlgorithm::Sha1 => {
->     let mut mac = Hmac::<Sha1>::new_from_slice(cle).expect("longueur libre");
->     mac.update(message);
->     mac.finalize().into_bytes().to_vec()
-> }
-> ```
-> Ajouter alors `digest` aux dépendances n'est pas nécessaire.
+> **Note sur `hmac_de` :** le bloc ci-dessus utilise directement trois branches écrites à la main, pas une fonction générique interne. `hmac` réexporte `digest` (`hmac::digest`), donc une borne générique du type `D: digest::core_api::CoreProxy` *aurait pu* être nommée par ce chemin sans ajouter `digest` aux dépendances — ce n'est donc pas une impossibilité de compilation. La forme à trois branches reste préférable : elle évite de dépendre de détails de chemins de traits qui varient d'une version de `digest` à l'autre, et se lit plus simplement à seulement trois algorithmes.
 
 - [ ] **Step 4: Déclarer le module**
 
