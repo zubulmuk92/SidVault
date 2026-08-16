@@ -3860,6 +3860,61 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn index_len_trop_court_rejete() {
+        // Aucun texte chiffré AEAD ne peut faire moins que TAG_LEN octets :
+        // une longueur d'index dans 1..TAG_LEN est structurellement
+        // impossible, quel que soit le contenu du fichier.
+        let mut rng = TestRng::new(14);
+        let vault_key = crate::rng::random_key(&mut rng);
+        let vault_id = crate::model::VaultId::generate(&mut rng);
+        let aad_core = header::aad_core_pour(&vault_id);
+        let slot = Keyslot::create(&creds(), &vault_key, params(), 0, &aad_core, &mut rng).unwrap();
+
+        let h = Header {
+            vault_id,
+            index_nonce: random_nonce(&mut rng),
+            index_len: (TAG_LEN - 1) as u64,
+            entry_count: 0,
+            keyslots: vec![slot],
+        };
+        let mut octets = h.encode();
+        // Assez d'octets de bourrage pour satisfaire la borne générique de
+        // longueur : seule la nouvelle règle doit rejeter ce fichier.
+        octets.extend_from_slice(&[0u8; TAG_LEN - 1]);
+
+        assert_eq!(LockedVault::parse(&octets).unwrap_err(), Error::Malformed);
+    }
+
+    #[test]
+    fn index_vide_avec_des_entrees_rejete() {
+        // Un index de longueur nulle ne peut décrire zéro entrée que si
+        // `entry_count` vaut lui aussi zéro : la combinaison inverse est
+        // incohérente.
+        let mut rng = TestRng::new(15);
+        let vault_key = crate::rng::random_key(&mut rng);
+        let vault_id = crate::model::VaultId::generate(&mut rng);
+        let aad_core = header::aad_core_pour(&vault_id);
+        let slot = Keyslot::create(&creds(), &vault_key, params(), 0, &aad_core, &mut rng).unwrap();
+
+        let h = Header {
+            vault_id,
+            index_nonce: random_nonce(&mut rng),
+            index_len: 0,
+            entry_count: 1,
+            keyslots: vec![slot],
+        };
+        let mut octets = h.encode();
+        // Un enregistrement d'entrée valide, pour que seule la nouvelle
+        // règle (et non un simple manque d'octets) rejette ce fichier.
+        let entree = EntryRecord::seal(
+            EntryId::generate(&mut rng), &secret("x"), &vault_key, &aad_core, &mut rng,
+        ).unwrap();
+        octets.extend_from_slice(&entree.encode());
+
+        assert_eq!(LockedVault::parse(&octets).unwrap_err(), Error::Malformed);
+    }
 }
 ```
 
@@ -3886,7 +3941,7 @@ pub mod header;
 
 use std::collections::BTreeMap;
 
-use crate::crypto::aead::random_nonce;
+use crate::crypto::aead::{random_nonce, TAG_LEN};
 use crate::crypto::kdf::Argon2Params;
 use crate::error::{Error, Result};
 use crate::keyslot::{Credentials, Keyslot, KeyslotKind, MAX_KEYSLOTS};
@@ -3910,9 +3965,24 @@ impl LockedVault {
     /// Analyse un fichier `.svault` complet.
     ///
     /// Rejette tout octet résiduel : un fichier plus long que ce que son
-    /// en-tête décrit est incohérent.
+    /// en-tête décrit est incohérent. Rejette également un `index_len`
+    /// structurellement impossible (compris entre 1 et `TAG_LEN` exclu, un
+    /// texte chiffré AEAD ne pouvant jamais être plus court qu'un tag) et
+    /// un index vide annonçant pourtant des entrées.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let header = Header::decode(bytes)?;
+
+        if header.index_len == 0 {
+            if header.entry_count != 0 {
+                // Un index vide ne peut décrire que zéro entrée.
+                return Err(Error::Malformed);
+            }
+        } else if header.index_len < TAG_LEN as u64 {
+            // Aucun texte chiffré AEAD ne peut faire moins que TAG_LEN
+            // octets : cette longueur est structurellement impossible.
+            return Err(Error::Malformed);
+        }
+
         let debut_index = header.encoded_len();
 
         let fin_index = debut_index

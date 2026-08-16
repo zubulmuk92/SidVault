@@ -21,3 +21,6 @@ pub mod recovery;
 
 pub use error::{Error, Result};
 pub use secret::{Key, SecretBytes, SecretVec};
+pub use keyslot::{Credentials, KeyslotKind};
+pub use recovery::{encode_recovery_key, parse_recovery_key, RecoveryKey};
+pub use vault::{LockedVault, UnlockedVault};
