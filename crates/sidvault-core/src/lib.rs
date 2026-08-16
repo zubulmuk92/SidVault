@@ -11,6 +11,7 @@
 #![warn(missing_docs)]
 
 pub mod error;
+pub mod generator;
 pub mod keyslot;
 pub mod model;
 pub mod crypto;
