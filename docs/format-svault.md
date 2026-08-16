@@ -57,9 +57,7 @@ Un fichier `.svault` est une suite d'octets sans alignement particulier, structu
 | 80 | 4 | `entry_count` | `u32` LE. Nombre d'enregistrements d'entrée qui suivent le blob d'index |
 | 84 | 4 | `generation` | `u32` LE. Compteur de génération, incrémenté à chaque sauvegarde. N'importe quelle valeur est valide — aucune borne n'est imposée à la lecture. Voir §6.3 et §12.1 |
 
-**Note historique.** Un brouillon antérieur de ce projet (`docs/j1-implementation-plan.md`) a un temps décrit un préfixe de 72 octets. C'est faux et corrigé depuis dans le code : un `vault_id` de 32 octets et un `index_nonce` de 24 octets ne tiennent pas dans 72 octets une fois `magic`, `format_version`, `header_len`, `keyslot_count` et les réservés comptés. Le préfixe réel, tel qu'implémenté et testé, fait **88 octets** (`HEADER_PREFIX_LEN = 88`). C'est cette valeur, et elle seule, qui fait foi.
-
-**Note historique (2).** Les 4 octets à l'offset 84 étaient réservés dans la toute première version de cette spécification, publiée quelques minutes avant la présente révision. Ils portent désormais `generation`. Ce changement de disposition binaire n'a jamais été publié sous une forme qu'un tiers aurait pu implémenter contre l'ancienne disposition — aucun coffre `.svault` n'a encore été distribué — donc `FORMAT_VERSION` **reste `1`** : il n'existe aucun format déployé avec lequel rester compatible. Une évolution de disposition binaire après une publication réelle exigerait, elle, un incrément de version et une migration des coffres existants.
+**Le préfixe fait 88 octets, sans exception** (`HEADER_PREFIX_LEN = 88`) : un `vault_id` de 32 octets et un `index_nonce` de 24 octets ne tiennent pas dans un préfixe plus court une fois `magic`, `format_version`, `header_len`, `keyslot_count` et les réservés comptés. C'est la seule valeur qui fasse foi, y compris pour l'offset 84 (`generation`) : aucun coffre `.svault` conforme à cette spécification n'a jamais été distribué avec une disposition binaire différente, donc `FORMAT_VERSION` reste `1` sans qu'aucune migration ne soit due. Toute évolution future de la disposition binaire, une fois des coffres réels en circulation, exigera un incrément de version et une migration des coffres existants.
 
 Immédiatement après l'octet 87 commencent les `keyslot_count` enregistrements de keyslot, 128 octets chacun, dans l'ordre où ils apparaissent dans le fichier (cet ordre n'a pas de signification autre que positionnelle : un lecteur doit tenter chaque keyslot du bon type, pas seulement le premier).
 
@@ -112,7 +110,29 @@ Utilisée pour les keyslots de type `PasswordKeyfile` et `Machine`.
 | `m_cost`, `t_cost`, `p_cost` | lus depuis les champs `argon2_m_kib`, `argon2_t`, `argon2_p` de **ce** keyslot |
 | Bornes qu'un lecteur conforme doit imposer | `m_kib` ∈ [8192, 4194304] (8 Mio à 4 Gio), `t` ∈ [1, 16], `p` ∈ [1, 16]. Un fichier hors bornes est rejeté — c'est ce qui empêche un en-tête trafiqué de provoquer une allocation démesurée |
 
-**Piège pour une implémentation Python.** Aucune bibliothèque Python haut niveau usuelle (y compris `argon2-cffi` par son API publique `hash_secret_raw`) n'expose ce paramètre `secret` distinctement du mot de passe. `docs/reference-reader.py` contourne cela en appelant directement les liaisons bas niveau (`argon2.low_level.ffi`/`lib`) exposées par `argon2-cffi` pour construire un contexte Argon2 C (`Argon2_Context`) où `secret`/`secretlen` sont réellement peuplés — voir les commentaires du script. Cette approche a été vérifiée bit à bit contre la sortie du code Rust pour des vecteurs identiques.
+**Ce que `secret` est, indépendamment de tout langage.** Le fichier-clé (ou le secret machine) n'est pas concaténé au mot de passe : il occupe le paramètre `K` d'Argon2 tel que défini par la [RFC 9106](https://www.rfc-editor.org/rfc/rfc9106.html) §3.1 (« Secret value K is OPTIONAL. If used, it MUST have a length not greater than 2^32-1 bytes »), et il est incorporé au hachage initial `H_0` aux côtés du mot de passe `P` et du sel `S` par la formule de la RFC 9106 §3.2 :
+
+```
+H_0 = H^(64)( LE32(p) || LE32(T) || LE32(m) || LE32(t) || LE32(v) || LE32(y)
+            || LE32(length(P)) || P
+            || LE32(length(S)) || S
+            || LE32(length(K)) || K
+            || LE32(length(X)) || X )
+```
+
+C'est un fait vérifiable dans le texte de la RFC lui-même, pas une particularité de l'implémentation Rust de ce projet : n'importe quel réimplémenteur, dans n'importe quel langage, doit trouver — ou vérifier — une liaison Argon2id qui expose réellement `K` en tant que tel, distinct de `P` et de `S`. Une liaison qui ne propose que « mot de passe + sel + coûts » ne peut pas produire ce format, quel que soit l'ordre dans lequel on lui soumet ses arguments.
+
+**L'obstacle pratique.** La plupart des liaisons Argon2 de haut niveau, dans la plupart des langages, n'exposent que mot de passe, sel et paramètres de coût — jamais `K` — parce que la majorité des usages d'Argon2 (hachage de mot de passe simple) n'en ont pas besoin. Atteindre `K` exige donc typiquement un point d'entrée plus bas niveau que l'API « courante » de la bibliothèque choisie.
+
+À titre d'illustration, pas de spécification : en Python, l'API publique haut niveau d'`argon2-cffi` (`argon2.low_level.hash_secret_raw`) n'expose pas `K` non plus. Il faut passer par ses liaisons cffi bas niveau — `argon2.low_level.ffi` et `argon2.low_level.lib`, publiquement exposées par le paquet à cet effet — pour construire soi-même un contexte Argon2 C :
+
+- déclarer le type cffi avec le mot `struct` et l'astérisque, exactement `"struct Argon2_Context *"` (`"Argon2_Context *"` seul échoue avec `ffi.error: undefined type name`) ;
+- peupler ses champs `pwd`/`pwdlen`, `salt`/`saltlen`, **`secret`/`secretlen`** (c'est `K`), `t_cost`, `m_cost`, `lanes`, `threads`, `version` (constante `lib.ARGON2_VERSION_13`) et `flags` (constante `lib.ARGON2_DEFAULT_FLAGS`) ;
+- appeler `lib.argon2_ctx(ctx, lib.Argon2_id)` et vérifier que le code retourné vaut `lib.ARGON2_OK`.
+
+Un bon garde-fou, indépendant de la lecture de tout script tiers : appeler cette construction avec `secret` vide et vérifier qu'elle produit exactement la même sortie que `hash_secret_raw()` pour les mêmes mot de passe, sel et coûts — un `K` vide doit être équivalent à l'absence de `K`.
+
+`docs/reference-reader.py` (fonction `argon2id_raw`) met en œuvre cette construction de bout en bout et a été vérifié bit à bit contre la sortie du code Rust pour des vecteurs identiques ; consultez-le une fois le principe ci-dessus compris, comme confirmation d'une implémentation indépendante — pas comme seule source de ces noms d'API.
 
 ### 5.2 HKDF-SHA256 — keyslot de récupération
 
@@ -207,6 +227,8 @@ Situés immédiatement après le blob d'index, au nombre exact de `entry_count`,
 
 Un enregistrement fait donc `44 + ciphertext_len` octets. Le clair, une fois le texte chiffré ouvert (clé = clé de coffre, AAD = `AAD_entry` de §6.4), est le CBOR d'un `EntrySecret` (§8.3).
 
+**Attention, deux sérialisations distinctes du même `EntryId` coexistent dans ce format.** Le champ `id` ci-dessus, sur disque, est constitué de 16 octets bruts. Le même `EntryId` réapparaît dans l'index, en tant que clé `id` d'`EntryMeta` (§8.1 règle 6, §8.2) — mais là, sous forme d'un tableau CBOR de 16 entiers, jamais d'une chaîne d'octets. Ce ne sont pas deux formats concurrents entre lesquels choisir : chacun s'applique strictement au contexte où il est décrit (disque ici, CBOR en §8.2), et un lecteur conforme doit implémenter les deux séparément.
+
 **Règles qu'un lecteur conforme doit appliquer :**
 
 - `ciphertext_len` doit être **≥ 16** (`TAG_LEN`, aucun texte chiffré AEAD valide n'est plus court) et **≤ 1 048 576** (1 Mio, `MAX_ENTRY_CIPHERTEXT_LEN`) ;
@@ -226,7 +248,7 @@ C'est la partie la plus facile à mal deviner, car elle dépend directement de c
 3. **Une variante d'énumération sans donnée (« unit variant ») sérialise en une simple chaîne de texte CBOR égale au nom de la variante**, tel quel (ex. `EntryKind::Login` → la chaîne de texte `"Login"`). C'est la représentation « externally tagged » par défaut de `serde` appliquée à une variante sans champ.
 4. **`Vec<T>` sérialise comme un tableau CBOR** (type majeur 4) de ses éléments, dans l'ordre.
 5. **Piège : `Vec<u8>` n'est PAS spécialisé en chaîne d'octets CBOR** (type majeur 2). Sans l'enveloppe `serde_bytes` (non utilisée ici), `serde` traite `Vec<u8>` comme n'importe quel `Vec<T>` : il sérialise en un **tableau CBOR d'entiers**, un par octet (chacun 0..255). C'est le cas de `TotpConfig.secret`.
-6. **De même, `EntryId` — un `struct EntryId([u8; 16])` — sérialise en un tableau CBOR de 16 entiers**, pas en une chaîne d'octets de 16 octets. Un `struct` « newtype » à un seul champ non nommé se sérialise de façon transparente (`serialize_newtype_struct` retombe sur la sérialisation de son contenu), et ce contenu est un tableau Rust `[u8; 16]`, qui suit la règle 4/5 ci-dessus.
+6. **De même, `EntryId` — un `struct EntryId([u8; 16])` — sérialise en un tableau CBOR de 16 entiers**, pas en une chaîne d'octets de 16 octets. Un `struct` « newtype » à un seul champ non nommé se sérialise de façon transparente (`serialize_newtype_struct` retombe sur la sérialisation de son contenu), et ce contenu est un tableau Rust `[u8; 16]`, qui suit la règle 4/5 ci-dessus. **Ceci ne concerne que l'`id` à l'intérieur de l'index (`EntryMeta.id`, §8.2)** : le même `EntryId`, sur disque dans l'enregistrement d'entrée (§7), est 16 octets bruts — voir la mise en garde de §7.
 7. Les entiers (`u8`, `u32`, `u64`, `i64`) sérialisent en entiers CBOR (type majeur 0 si non négatif, type majeur 1 si négatif), sous forme canonique de longueur minimale.
 8. Les `String` sérialisent en chaînes de texte CBOR UTF-8 (type majeur 3).
 
