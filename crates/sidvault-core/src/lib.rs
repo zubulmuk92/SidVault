@@ -12,6 +12,7 @@
 
 pub mod error;
 pub mod secret;
+pub mod rng;
 
 pub use error::{Error, Result};
 pub use secret::{Key, SecretBytes, SecretVec};
