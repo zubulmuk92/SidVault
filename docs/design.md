@@ -162,13 +162,19 @@ Conséquences :
 
 **Sur une machine inconnue**, aucun keyslot ne lui correspond. Le seul chemin d'entrée est le keyslot 0 : **mot de passe maître + fichier-clé**. Le fichier-clé est obligatoire pour tout premier accès sur une nouvelle machine ou un nouveau profil Windows.
 
-**Après un déverrouillage réussi**, l'application propose d'enrôler la machine. Elle crée un keyslot lié au TPM via Windows Hello (`KeyCredentialManager`) : clé non exportable, débloquée uniquement par biométrie ou PIN, protégée par l'anti-hammering matériel de la puce.
+**Mécanisme écarté, à consigner pour qu'il ne soit pas retenté.** Une première conception faisait reposer le keyslot de machine sur un secret *dérivé* d'une signature Windows Hello (`KeyCredentialManager::RequestSignAsync` : signer un défi fixe, condenser la signature obtenue). Cette approche a été abandonnée avant toute implémentation : `KeyCredentialManager` ne fait que **signer**, jamais chiffrer ni déchiffrer, et dériver un secret stable à partir d'une signature exige qu'elle soit *strictement identique d'un appel à l'autre* pour la même entrée — ce qui dépend entièrement de savoir si Windows Hello signe en PKCS#1 v1.5 (déterministe) ou en RSA-PSS (aléatoire par construction, salé). Ni la documentation publique ni une sonde technique dédiée n'ont permis de trancher cette question : la sonde compile et s'exécute correctement, mais l'invite biométrique/PIN qu'elle doit déclencher exige une session Windows interactive qu'aucun environnement d'exécution automatisé ne peut porter jusqu'à un humain capable d'y répondre. Fonder un keyslot sur une hypothèse de comportement interne non documentée et non vérifiable était jugé inacceptable pour ce composant, indépendamment de ce que la question aurait fini par trancher.
+
+**Mécanisme retenu : un secret scellé, jamais un secret dérivé.** À l'enrôlement, l'application tire un secret de machine de 32 octets du CSPRNG système — exactement comme le fichier-clé (§4.2 ci-avant). Elle crée ensuite, via `NCryptCreatePersistedKey` sur le fournisseur `MS_PLATFORM_CRYPTO_PROVIDER` (CNG/NCrypt, Win32 direct, adossé au TPM), une clé RSA capable de **déchiffrer** — à la différence de `KeyCredentialManager`, qui n'expose que la signature côté WinRT. Cette clé est verrouillée derrière Windows Hello en posant `NCRYPT_UI_POLICY_PROPERTY` à sa création : toute opération sur la clé privée déclenche l'invite biométrique/PIN, exactement comme pour `KeyCredentialManager`. Le secret de machine est chiffré par cette clé ; le texte chiffré obtenu est stocké dans un fichier à côté du coffre, propre à cette machine (détails de gestion en §7.2). Au déverrouillage, l'application déchiffre ce fichier avec la même clé — ce qui redemande Windows Hello — pour récupérer le secret de machine, qui alimente ensuite le keyslot 2..n exactement comme avant : ni le format du keyslot, ni sa dérivation (`crates/sidvault-core/src/keyslot.rs`) ne changent, seule la provenance du secret change.
+
+Ce mécanisme est déterministe **par construction**, non par hypothèse sur un comportement non documenté : les octets récupérés au déverrouillage sont ceux qui ont été stockés au moment du chiffrement, pas des octets redérivés d'une opération cryptographique dont le résultat pourrait varier d'un appel à l'autre. Déchiffrer un texte chiffré fixe avec une clé fixe produit toujours le même résultat, par définition — contrairement à signer, où faire varier le résultat d'un appel à l'autre est un choix de conception légitime de l'implémentation sous-jacente, pas un défaut.
 
 **Au quotidien sur machine enrôlée** : mot de passe maître + Windows Hello. Le fichier-clé n'est plus requis.
 
 Le mot de passe maître reste exigé même sur machine enrôlée : sans lui, le vol de l'ordinateur suffirait à ouvrir le coffre, ce qui violerait P1.
 
-**Absence de TPM** (théoriquement impossible sous Windows 11, qui impose TPM 2.0) : repli automatique et signalé sur fichier-clé obligatoire à chaque déverrouillage. Jamais de dégradation silencieuse.
+**Absence de TPM** (théoriquement impossible sous Windows 11, qui impose TPM 2.0) : repli automatique et signalé sur fichier-clé obligatoire à chaque déverrouillage. Jamais de dégradation silencieuse. La même règle s'applique si le fichier scellé décrit ci-dessus est absent ou illisible sur une machine par ailleurs déjà enrôlée (§7.2) : la machine redevient non enrôlée du point de vue du keyslot, jamais un coffre inutilisable.
+
+Ce choix ne change rien à la protection contre le brute-force du geste Hello : l'anti-hammering matériel du TPM protège l'accès à la clé NCrypt exactement comme il aurait protégé l'accès à une clé `KeyCredentialManager` — c'est la même puce et la même politique de verrouillage progressif après échecs ; seule l'API Windows utilisée pour l'atteindre change.
 
 ### 4.4 Primitives
 
@@ -329,6 +335,11 @@ Ce sont les deux seuls endroits où le mot de passe maître est saisi. Si la sai
 | **Verrouillé-session** | copie de la clé scellée par le TPM | Windows Hello seul |
 
 L'état verrouillé-session offre une propriété utile : un malware qui vide la mémoire de l'agent n'obtient qu'un blob que seule la présence physique de l'utilisateur peut desceller.
+
+**Nouvel artefact à gérer : le secret de machine scellé (§4.3).** L'enrôlement produit, en plus du coffre, un fichier chiffré distinct — le secret de machine de 32 octets, scellé par la clé NCrypt gated Hello. L'agent doit le garder à l'esprit comme un second fichier à côté du `.svault` :
+
+- Il est **propre à cette machine** : il n'a de sens que sur celle qui l'a produit et n'est ni sauvegardé, ni synchronisé, ni copié avec le coffre — le faire circuler n'ouvrirait rien ailleurs, la clé NCrypt qui le déchiffre restant liée au TPM local.
+- Sa perte (réinitialisation du profil Windows, remplacement du disque système, suppression accidentelle) **ne perd aucune donnée du coffre**. La machine redevient simplement non enrôlée et redemande le fichier-clé au prochain déverrouillage (§4.3) : une dégradation sûre par conception, pas une perte de données, et strictement moins grave qu'une perte du fichier-clé ou du mot de passe maître, seuls véritables cas couverts par le kit de récupération (§4.8).
 
 ### 7.3 Déclencheurs de verrouillage
 
