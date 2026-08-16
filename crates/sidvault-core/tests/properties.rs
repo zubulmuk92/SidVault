@@ -1,0 +1,193 @@
+//! Invariants de `sidvault-core`, vérifiés par exploration (spec §9).
+
+use proptest::prelude::*;
+
+use sidvault_core::crypto::kdf::Argon2Params;
+use sidvault_core::generator::{
+    generate_passphrase, generate_password, PassphrasePolicy, PasswordPolicy,
+};
+use sidvault_core::keyslot::Credentials;
+use sidvault_core::model::{EntryId, EntryKind, EntryMeta, EntrySecret};
+use sidvault_core::rng::TestRng;
+use sidvault_core::{LockedVault, UnlockedVault};
+
+const MDP: &[u8] = b"un mot de passe maitre assez long";
+const KEYFILE: &[u8] = &[0x42; 32];
+const T0: i64 = 1_700_000_000_000;
+
+/// Paramètres minimaux : ces tests vérifient des invariants, pas un coût.
+fn params() -> Argon2Params {
+    Argon2Params { m_kib: 8192, t: 1, p: 1 }
+}
+
+fn creds() -> Credentials<'static> {
+    Credentials::PasswordKeyfile { password: MDP, keyfile: KEYFILE }
+}
+
+/// Construit un coffre contenant les entrées décrites, et le sérialise.
+fn coffre_avec(entrees: &[(String, String)], graine: u8) -> (Vec<u8>, Vec<EntryId>) {
+    let mut rng = TestRng::new(graine);
+    let (mut coffre, _) = UnlockedVault::create(MDP, KEYFILE, params(), T0, &mut rng).unwrap();
+
+    let mut ids = Vec::new();
+    for (titre, mot_de_passe) in entrees {
+        let id = EntryId::generate(&mut rng);
+        ids.push(id);
+        let meta = EntryMeta {
+            id,
+            kind: EntryKind::Login,
+            title: titre.clone(),
+            urls: vec![],
+            username: None,
+            folder: None,
+            tags: vec![],
+            created_at: T0,
+            updated_at: T0,
+        };
+        let secret = EntrySecret {
+            password: Some(mot_de_passe.clone()),
+            note: None,
+            totp: None,
+        };
+        coffre.upsert(meta, &secret, T0, &mut rng).unwrap();
+    }
+    (coffre.serialize(&mut rng).unwrap(), ids)
+}
+
+/// Jusqu'à 8 entrées, titres et mots de passe UTF-8 arbitraires non vides.
+fn entrees() -> impl Strategy<Value = Vec<(String, String)>> {
+    prop::collection::vec((".{1,40}", ".{1,60}"), 0..8)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    /// Tout coffre sérialisé se relit à l'identique.
+    #[test]
+    fn aller_retour_integral(entrees in entrees()) {
+        let (octets, ids) = coffre_avec(&entrees, 1);
+        let relu = LockedVault::parse(&octets).unwrap().unlock(&creds()).unwrap();
+
+        prop_assert_eq!(relu.list().len(), entrees.len());
+        for (id, (titre, mot_de_passe)) in ids.iter().zip(&entrees) {
+            let meta = relu.list().iter().find(|m| m.id == *id).unwrap();
+            prop_assert_eq!(&meta.title, titre);
+            let revele = relu.reveal(id).unwrap();
+            prop_assert_eq!(revele.password.as_ref(), Some(mot_de_passe));
+        }
+    }
+
+    /// Toute modification d'un seul octet est détectée — jamais une
+    /// ouverture silencieuse sur un contenu altéré.
+    #[test]
+    fn tout_octet_modifie_est_detecte(
+        entrees in prop::collection::vec((".{1,20}", ".{1,20}"), 1..4),
+        position in 0usize..4096,
+        masque in 1u8..=255,
+    ) {
+        let (octets, _) = coffre_avec(&entrees, 2);
+        prop_assume!(position < octets.len());
+
+        let mut altere = octets.clone();
+        altere[position] ^= masque;
+        prop_assume!(altere != octets);
+
+        let resultat = LockedVault::parse(&altere).and_then(|v| v.unlock(&creds()));
+        match resultat {
+            Err(_) => {}
+            Ok(coffre) => {
+                // Une altération dans une zone non couverte reste possible
+                // si et seulement si le contenu est rigoureusement inchangé.
+                let intact = LockedVault::parse(&octets).unwrap().unlock(&creds()).unwrap();
+                prop_assert_eq!(coffre.list(), intact.list(),
+                    "octet {} altéré et pourtant contenu différent accepté", position);
+            }
+        }
+    }
+
+    /// Changer de mot de passe maître préserve intégralement le contenu.
+    #[test]
+    fn changement_de_mot_de_passe_preserve_le_contenu(entrees in entrees()) {
+        let (octets, ids) = coffre_avec(&entrees, 3);
+        let mut rng = TestRng::new(30);
+        let mut coffre = LockedVault::parse(&octets).unwrap().unlock(&creds()).unwrap();
+
+        let nouveau: &[u8] = b"un tout autre mot de passe maitre";
+        coffre.change_master_password(nouveau, KEYFILE, params(), &mut rng).unwrap();
+        let apres = coffre.serialize(&mut rng).unwrap();
+
+        let relu = LockedVault::parse(&apres)
+            .unwrap()
+            .unlock(&Credentials::PasswordKeyfile { password: nouveau, keyfile: KEYFILE })
+            .unwrap();
+
+        prop_assert_eq!(relu.list().len(), entrees.len());
+        for (id, (_, mot_de_passe)) in ids.iter().zip(&entrees) {
+            let revele = relu.reveal(id).unwrap();
+            prop_assert_eq!(revele.password.as_ref(), Some(mot_de_passe));
+        }
+    }
+
+    /// L'ancien mot de passe n'ouvre plus rien après changement.
+    #[test]
+    fn l_ancien_mot_de_passe_ne_fonctionne_plus(entrees in entrees()) {
+        let (octets, _) = coffre_avec(&entrees, 4);
+        let mut rng = TestRng::new(40);
+        let mut coffre = LockedVault::parse(&octets).unwrap().unlock(&creds()).unwrap();
+        coffre.change_master_password(b"autre chose entierement", KEYFILE, params(), &mut rng)
+            .unwrap();
+        let apres = coffre.serialize(&mut rng).unwrap();
+
+        prop_assert!(LockedVault::parse(&apres).unwrap().unlock(&creds()).is_err());
+    }
+
+    /// Ajouter puis retirer un keyslot laisse le contenu intact.
+    #[test]
+    fn les_operations_sur_keyslots_sont_neutres(entrees in entrees()) {
+        let (octets, ids) = coffre_avec(&entrees, 5);
+        let mut rng = TestRng::new(50);
+        let mut coffre = LockedVault::parse(&octets).unwrap().unlock(&creds()).unwrap();
+
+        coffre.add_keyslot(
+            &Credentials::Machine { password: MDP, machine_secret: &[0xAB; 32] },
+            params(), 1234, &mut rng,
+        ).unwrap();
+        coffre.remove_keyslot(2).unwrap();
+        let apres = coffre.serialize(&mut rng).unwrap();
+
+        let relu = LockedVault::parse(&apres).unwrap().unlock(&creds()).unwrap();
+        for (id, (_, mot_de_passe)) in ids.iter().zip(&entrees) {
+            let revele = relu.reveal(id).unwrap();
+            prop_assert_eq!(revele.password.as_ref(), Some(mot_de_passe));
+        }
+    }
+
+    /// Aucune suite d'octets ne doit faire paniquer le parseur.
+    #[test]
+    fn le_parseur_ne_panique_jamais(octets in prop::collection::vec(any::<u8>(), 0..2048)) {
+        let _ = LockedVault::parse(&octets);
+    }
+
+    /// Le générateur respecte toujours la longueur demandée.
+    #[test]
+    fn longueur_de_mot_de_passe_toujours_respectee(longueur in 4usize..=256) {
+        let mut rng = TestRng::new(60);
+        let politique = PasswordPolicy { length: longueur, ..Default::default() };
+        let mot = generate_password(&politique, &mut rng).unwrap();
+        prop_assert_eq!(mot.chars().count(), longueur);
+    }
+
+    /// Le générateur de phrases respecte toujours le nombre de mots.
+    ///
+    /// Le séparateur par défaut de `PassphrasePolicy` est `'.'`, pas `'-'` :
+    /// la liste EFF contient quatre mots à trait d'union (`drop-down`,
+    /// `felt-tip`, `t-shirt`, `yo-yo`), et découper sur `-` rendrait le
+    /// résultat ambigu.
+    #[test]
+    fn nombre_de_mots_toujours_respecte(nombre in 1usize..=32) {
+        let mut rng = TestRng::new(61);
+        let politique = PassphrasePolicy { word_count: nombre, ..Default::default() };
+        let phrase = generate_passphrase(&politique, &mut rng).unwrap();
+        prop_assert_eq!(phrase.split('.').count(), nombre);
+    }
+}
