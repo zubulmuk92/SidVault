@@ -1,0 +1,19 @@
+//! Noyau de SidVault : cryptographie, format de coffre, modèle de données.
+//!
+//! Cette crate est **pure** : aucune I/O, aucun accès réseau, aucune lecture
+//! de l'horloge système. Toute source de non-déterminisme est injectée par
+//! l'appelant. C'est `sidvault-agent` qui lit et écrit les fichiers.
+//!
+//! Elle ne doit jamais être liée par `sidvault-ui` ni par `sidvault-proxy`.
+
+#![forbid(unsafe_code)]
+#![deny(clippy::all)]
+#![warn(missing_docs)]
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn le_workspace_compile() {
+        assert_eq!(2 + 2, 4);
+    }
+}
