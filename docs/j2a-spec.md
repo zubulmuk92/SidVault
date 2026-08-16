@@ -48,7 +48,7 @@ Racine : `%LOCALAPPDATA%\SidVault\`. Un coffre par profil Windows, à un chemin 
 
 | Chemin | Contenu | Absent | Corrompu |
 |---|---|---|---|
-| `vault.svault` | Le coffre, format `docs/format-svault.md` | État `Aucun coffre` (§3.1) | Détection à trois voies (§2.5) → proposition de restauration |
+| `vault.svault` | Le coffre, format `docs/format-svault.md` | État `Aucun coffre` (§3.1) | Détection à quatre voies (§2.5) → restauration, ou mise à jour de SidVault |
 | `backups\` | Répertoire de rotation | Recréé au prochain enregistrement | Fichiers hors motif de nommage individuellement ignorés |
 | `backups\vault-<AAAAMMJJThhmmssZ>-g<génération>.svault` | Copie horodatée, octets identiques à un `vault.svault` historique | — | Jamais proposé à la restauration |
 | `config.toml` | Réglages non secrets (§2.6) | Valeurs par défaut codées en dur | Avertissement, valeurs par défaut, jamais de blocage |
@@ -120,13 +120,16 @@ Ce n'est pas ce pour quoi le compteur a été conçu (`docs/design.md` §4.6 : d
 
 ### 2.5 Récupération
 
-Le document liant (§8) dit correctement qu'un échec d'authentification AEAD est distingué d'un mauvais mot de passe. La distinction utile est en réalité **à trois voies**, et l'agent se branche sur chacune séparément :
+Le document liant (§8) dit correctement qu'un échec d'authentification AEAD est distingué d'un mauvais mot de passe. La distinction utile est en réalité **à quatre voies**, et l'agent se branche sur chacune séparément :
 
 | Erreur du noyau | Quand | Ce que l'agent fait |
 |---|---|---|
-| `BadMagic`, `UnsupportedVersion`, `Malformed`, `ReservedFieldSet`, `InvalidKdfParams` | Avant toute tentative de mot de passe | Fichier corrompu ou étranger. Proposer la restauration sans même demander un mot de passe. |
+| `BadMagic`, `Malformed`, `ReservedFieldSet`, `InvalidKdfParams` | Avant toute tentative de mot de passe | Fichier corrompu ou étranger. Proposer la restauration sans même demander un mot de passe. |
+| `UnsupportedVersion(v)` | Avant toute tentative de mot de passe | **Jamais une corruption, et jamais une proposition de restauration.** Coffre écrit par une version plus récente de SidVault : le remède est de mettre SidVault à jour, comme le dit §5.3. Le fichier est intact et le restera. |
 | `NoMatchingKeyslot` | Après tentative des facteurs — ambigu par construction | Échec de saisie ordinaire : nouvelle tentative, temporisation exponentielle (§3.7). Ne jamais annoncer une corruption sur cette seule foi. Restauration offerte en option secondaire visible, jamais en diagnostic automatique. |
 | `IntegrityFailure` | Un keyslot s'est ouvert, mais l'index ou un corps a échoué à l'authentification | Signal non ambigu : les facteurs étaient bons, le contenu est endommagé. Message du document liant §8 : « Le fichier coffre a été modifié ou endommagé depuis la dernière ouverture ». Proposer la restauration avec confiance. |
+
+**Pourquoi `UnsupportedVersion` a sa propre ligne.** Le regrouper avec les cas malformés — ce que faisait la première rédaction de ce tableau — proposait à l'utilisateur de **remplacer un fichier parfaitement sain par une sauvegarde plus ancienne**, c'est-à-dire de perdre volontairement tout ce qu'une version plus récente y avait écrit, pour un diagnostic faux. Le scénario n'a rien d'hypothétique : le document liant §7.5 exclut toute mise à jour automatique et chaque binaire se met à jour séparément, si bien qu'un coffre ouvert un jour par une version récente puis relu par une version plus ancienne — machine secondaire, retour en arrière après un problème, installation par winget d'un côté et compilation locale de l'autre — est un chemin normal, pas un accident rare. Le numéro de version lu dans l'en-tête est affiché tel quel (il n'est pas un secret), et **aucune sauvegarde n'est proposée sur ce chemin** : le seul geste offert est de mettre SidVault à jour. Le protocole exprime déjà cette distinction par une erreur dédiée, `UnsupportedVaultFormat { version }` (§5.3).
 
 **Présentation des sauvegardes.** Lire seulement l'en-tête de chaque copie (aucun déchiffrement nécessaire) pour afficher horodatage et génération, en présentant explicitement cette génération comme un indice non vérifié tant que le fichier n'a pas été ouvert. Une sauvegarde antérieure à un changement de mot de passe ne s'ouvrira pas avec le mot de passe courant : c'est correct et attendu, chaque sauvegarde étant un fichier autonome avec son propre jeu de keyslots.
 
