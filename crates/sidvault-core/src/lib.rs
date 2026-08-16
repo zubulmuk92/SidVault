@@ -14,6 +14,7 @@ pub mod error;
 pub mod crypto;
 pub mod secret;
 pub mod rng;
+pub mod recovery;
 
 pub use error::{Error, Result};
 pub use secret::{Key, SecretBytes, SecretVec};
