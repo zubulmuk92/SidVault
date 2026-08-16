@@ -20,7 +20,7 @@ pub enum EntryKind {
 /// L'index est déchiffré en bloc à l'ouverture du coffre, la recherche
 /// instantanée l'exigeant. Ces champs sont donc en mémoire dès le
 /// déverrouillage — aucun secret ne doit y figurer.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct EntryMeta {
     /// Identifiant stable de l'entrée.
     #[zeroize(skip)]
@@ -288,5 +288,14 @@ mod tests {
         fn exige_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
         let (_, secret) = exemple();
         exige_zeroize_on_drop(&secret);
+    }
+
+    #[test]
+    fn les_metadonnees_sont_effacees_a_la_destruction() {
+        // On vérifie que le type porte bien ZeroizeOnDrop : sans lui, ce
+        // code ne compilerait pas.
+        fn exige_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
+        let (meta, _) = exemple();
+        exige_zeroize_on_drop(&meta);
     }
 }

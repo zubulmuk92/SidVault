@@ -9,8 +9,6 @@ pub mod header;
 
 use std::collections::BTreeMap;
 
-use zeroize::Zeroize;
-
 use crate::crypto::aead::{random_nonce, TAG_LEN};
 use crate::crypto::kdf::Argon2Params;
 use crate::error::{Error, Result};
@@ -156,23 +154,6 @@ impl core::fmt::Debug for UnlockedVault {
             .field("entrees", &self.metas.len())
             .field("keyslots", &self.header.keyslots.len())
             .finish()
-    }
-}
-
-impl Drop for UnlockedVault {
-    /// Efface l'index déchiffré à la destruction.
-    ///
-    /// `open_index` efface déjà son tampon CBOR transitoire, mais le
-    /// résultat désérialisé — titre, URLs, nom d'utilisateur, dossier et
-    /// étiquettes de chaque entrée — vit ensuite dans `metas` tant que le
-    /// coffre reste déverrouillé. Sans cet effacement explicite, l'état
-    /// « Verrouillé » de la spec (§7.2), censé ne détenir « rien », laisse
-    /// en réalité l'index complet sur le tas, libéré mais non recouvert.
-    /// `vault_key` s'efface déjà seul (`ZeroizeOnDrop`), et `records` ne
-    /// contient que du texte chiffré : rien d'autre n'a besoin d'effacement
-    /// ici.
-    fn drop(&mut self) {
-        self.metas.zeroize();
     }
 }
 

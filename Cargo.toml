@@ -13,6 +13,12 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/zubulmuk92/SidVault"
 
 [workspace.dependencies]
+# `alloc` transitively enables the optional `password-hash` dependency
+# (argon2 0.5.3 declares `alloc = ["password-hash/alloc"]`), and
+# `hash_password_into` — used by this crate — is itself gated behind
+# `alloc`. So `password-hash`, `base64ct` and `rand_core` cannot be
+# dropped by feature selection alone; that would require switching to
+# `Argon2::hash_password_into_with_memory` and managing the block buffer.
 argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
 ciborium = "0.2"
