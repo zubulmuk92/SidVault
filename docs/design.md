@@ -81,7 +81,10 @@ Le découpage suit la **durée de vie** des composants plutôt que leur fonction
 | `sidvault-agent` | Rust, Win32 minimal | résident | ~5-10 Mo |
 | `sidvault-ui` | Tauri v2 (Rust + TS) | lancé à la demande | ~150 Mo, seulement ouvert |
 | `sidvault-proxy` | Rust pur | éphémère, lancé par le navigateur | ~2 Mo |
+| `sidvault` (CLI) | Rust pur | éphémère, lancé à la main | ~2 Mo |
 | extension | TypeScript, Manifest V3 | vie du navigateur | négligeable |
+
+Le client en ligne de commande a été ajouté à cette table après coup : il rend l'agent vérifiable de bout en bout avant qu'aucune interface graphique n'existe. L'omettre de l'architecture avait déjà produit un défaut au §7.1, où une énumération se prétendant exhaustive ne le couvrait pas.
 
 ### Chaîne de communication
 
@@ -111,9 +114,10 @@ sidvault-proto    types de messages IPC (serde). Linké par tous.
 sidvault-agent    processus résident. Linke core. Détient la clé de coffre.
 sidvault-ui       app Tauri. Client du pipe. Ne linke JAMAIS core.
 sidvault-proxy    relais native messaging. Client du pipe. Ne linke JAMAIS core.
+sidvault          client en ligne de commande. Client du pipe. Ne linke JAMAIS core.
 ```
 
-L'interdiction faite à `sidvault-ui` et `sidvault-proxy` de dépendre de `sidvault-core` est une frontière appliquée par le compilateur, pas une convention.
+L'interdiction faite à `sidvault-ui`, `sidvault-proxy` et `sidvault` de dépendre de `sidvault-core` est une frontière appliquée par le compilateur, pas une convention.
 
 ---
 
@@ -172,7 +176,9 @@ Ce mécanisme est déterministe **par construction**, non par hypothèse sur un 
 
 Le mot de passe maître reste exigé même sur machine enrôlée : sans lui, le vol de l'ordinateur suffirait à ouvrir le coffre, ce qui violerait P1.
 
-**Absence de TPM** (théoriquement impossible sous Windows 11, qui impose TPM 2.0) : repli automatique et signalé sur fichier-clé obligatoire à chaque déverrouillage. Jamais de dégradation silencieuse. La même règle s'applique si le fichier scellé décrit ci-dessus est absent ou illisible sur une machine par ailleurs déjà enrôlée (§7.2) : la machine redevient non enrôlée du point de vue du keyslot, jamais un coffre inutilisable.
+**Windows Hello indisponible** : repli automatique et signalé sur fichier-clé obligatoire à chaque déverrouillage. Jamais de dégradation silencieuse.
+
+Le déclencheur réaliste de ce repli est l'**absence de geste Windows Hello enrôlé** — aucun code PIN ni biométrie provisionnés, geste supprimé, ou politique d'entreprise qui l'interdit. C'est le cas qui se présentera en pratique : Windows 11 impose TPM 2.0, mais ne rend pas Windows Hello obligatoire. Nommer l'absence de TPM comme condition principale serait trompeur pour quiconque implémente ce paragraphe au pied de la lettre et ne testerait que « puce absente » en croyant avoir couvert le cas. L'absence de TPM reste un déclencheur secondaire, avec la même conséquence. La même règle s'applique enfin si le fichier scellé décrit ci-dessus, ou la clé NCrypt qui le déchiffre, est absent ou illisible sur une machine par ailleurs déjà enrôlée (§7.2) : la machine redevient non enrôlée du point de vue du keyslot, jamais un coffre inutilisable.
 
 Ce choix ne change rien à la protection contre le brute-force du geste Hello : l'anti-hammering matériel du TPM protège l'accès à la clé NCrypt exactement comme il aurait protégé l'accès à une clé `KeyCredentialManager` — c'est la même puce et la même politique de verrouillage progressif après échecs ; seule l'API Windows utilisée pour l'atteindre change.
 
@@ -253,8 +259,10 @@ Conséquence : compromettre entièrement l'interface ou le proxy ne livre pas le
 Named pipe `\\.\pipe\sidvault-<SID utilisateur>`, avec trois verrous :
 
 1. **ACL restreinte au SID de l'utilisateur courant.** Aucun autre compte de la machine ne peut ouvrir le pipe.
-2. **Vérification du binaire client.** À la connexion, l'agent récupère le PID du client, résout le chemin de son exécutable, vérifie qu'il se trouve sous `%ProgramFiles%\SidVault\` et que son empreinte SHA-256 correspond au manifeste écrit à l'installation. `%ProgramFiles%` n'étant accessible en écriture qu'aux administrateurs, un malware s'exécutant sous le compte utilisateur ne peut ni y déposer un faux client, ni altérer le manifeste.
-3. **Aucune opération sensible déclenchable par le pipe.** Déverrouillage, gestion des keyslots, export et modification de configuration n'existent que dans l'interface, sur action physique de l'utilisateur.
+2. **Vérification du binaire client.** À la connexion, l'agent récupère le PID du client, ouvre immédiatement un handle sur ce processus et conserve ce handle pour toutes les vérifications ultérieures — un PID est recyclable, un handle ne l'est pas. Il résout le chemin de l'exécutable, **le canonise** (`GetFinalPathNameByHandleW`) avant toute comparaison, vérifie qu'il se trouve sous `%ProgramFiles%\SidVault\` et que son empreinte SHA-256 correspond au manifeste écrit à l'installation. `%ProgramFiles%` n'étant accessible en écriture qu'aux administrateurs, un malware s'exécutant sous le compte utilisateur ne peut ni y déposer un faux client, ni altérer le manifeste. La canonisation n'est pas une précaution décorative : une comparaison par simple préfixe de chaîne est défaite par une jonction NTFS pointant, sous une apparence `%ProgramFiles%\SidVault\...`, vers un emplacement inscriptible par l'utilisateur.
+3. **Deux paliers de confiance, et non une frontière interface/pipe.** La vérification ci-dessus établit de façon non falsifiable la classe de chaque connexion. Le **palier local** — interface graphique, client en ligne de commande — peut demander le déverrouillage, la création du coffre, la gestion des keyslots et le changement de mot de passe maître. Le **palier navigateur** — le proxy, seul client lancé automatiquement par un logiciel tiers plutôt que par un geste conscient — se voit refuser ces opérations avant même le décodage des champs propres au message, ainsi que l'export sous toute forme.
+
+   La formulation antérieure de cette règle — « ces opérations n'existent que dans l'interface » — a été écrite quand l'architecture comptait quatre composants et que le déverrouillage n'existait que dans une fenêtre native. Elle interdisait à la lettre tout déverrouillage par le pipe, y compris par un client local invoqué délibérément par l'utilisateur, ce qui rendait l'agent invérifiable de bout en bout avant l'existence de sa surface graphique. Le critère réel n'a jamais été le canal, mais la nature du client : voir §7.1.
 
 La vérification par empreinte remplace la signature Authenticode : elle offre la même garantie contre le même attaquant, sans certificat, sans coût et sans expiration — condition nécessaire à une distribution open source où chaque utilisateur compile ou installe son propre binaire.
 
@@ -324,7 +332,17 @@ Après un remplissage réussi, si l'entrée porte un secret TOTP, l'extension pr
 
 L'agent possède une interface minimale en **Win32 pur, sans webview** : une icône de barre système et une **fenêtre de déverrouillage native**.
 
-Ce sont les deux seuls endroits où le mot de passe maître est saisi. Si la saisie avait lieu dans la fenêtre Tauri, le mot de passe maître transiterait par WebView2 et l'intérêt de toute l'architecture disparaîtrait. La fenêtre Tauri ne s'ouvre que sur un coffre déjà déverrouillé et ne voit jamais le mot de passe maître.
+**La règle est un principe, non une énumération.**
+
+> Le mot de passe maître ne transite jamais par un moteur de rendu web.
+
+C'est la contrainte réelle, et la seule. Si la saisie avait lieu dans la fenêtre Tauri, le mot de passe maître traverserait WebView2 et l'intérêt de toute l'architecture disparaîtrait. La fenêtre Tauri ne s'ouvre donc que sur un coffre déjà déverrouillé et ne voit jamais le mot de passe maître — pas plus que le proxy, qui est lancé par le navigateur et n'a aucune surface de saisie.
+
+Les surfaces conformes sont, **à titre d'exemples et non de définition** : la fenêtre de déverrouillage native de l'agent ; l'icône de barre système qui la fait apparaître ; et une invite masquée dans un terminal, dans un processus client qui ne linke aucun moteur de rendu web, n'affiche rien, ne conserve rien et transmet directement à l'agent par le pipe. Toute surface future se juge à ce même critère, jamais à son appartenance à cette liste.
+
+**La version antérieure de ce paragraphe affirmait « ce sont les deux seuls endroits ».** Elle était vraie quand elle a été écrite — §3 ne comptait alors que quatre composants — et est devenue fausse dès qu'un cinquième composant est apparu sans qu'elle soit relue. Une énumération qui se prétend exhaustive devient un défaut au moment précis où le système gagne une pièce qu'elle ne mentionne pas ; c'est pourquoi la règle est ici énoncée comme principe.
+
+**Le coût de cette lecture, énoncé plutôt que passé sous silence.** Un processus de plus détient transitoirement le mot de passe maître. Trois choses l'atténuent, et aucune ne le supprime : ce processus est soumis à la même vérification d'empreinte et à la même ACL que tout autre client du pipe (§5.2) ; le tampon de saisie est effacé dès la trame émise ; et l'invocation est un geste délibéré de l'utilisateur, jamais un lancement automatique. Ce qui reste interdit sans exception : le mot de passe maître en argument de ligne de commande, en variable d'environnement, dans un fichier, ou lu sur l'entrée standard — aucun déverrouillage non surveillé, dans aucun scénario.
 
 ### 7.2 États
 
@@ -335,6 +353,21 @@ Ce sont les deux seuls endroits où le mot de passe maître est saisi. Si la sai
 | **Verrouillé-session** | copie de la clé scellée par le TPM | Windows Hello seul |
 
 L'état verrouillé-session offre une propriété utile : un malware qui vide la mémoire de l'agent n'obtient qu'un blob que seule la présence physique de l'utilisateur peut desceller.
+
+**Quel déclencheur mène à quel état.** La règle est que **les déclencheurs automatiques mènent au verrouillage de session, les déclencheurs délibérés au verrouillage complet** :
+
+| Déclencheur (§7.3) | État atteint | Nature |
+|---|---|---|
+| Inactivité | **Verrouillé-session** | automatique |
+| Verrouillage de la station de travail | **Verrouillé-session** | automatique |
+| Mise en veille et veille prolongée | **Verrouillé-session** | automatique |
+| Verrouillage manuel | **Verrouillé** | délibéré |
+| Fermeture de session (logoff) | **Verrouillé** | délibéré |
+| Redémarrage du processus agent (§7.5) | **Verrouillé** | par construction |
+
+Exiger le mot de passe maître après chaque fermeture de capot pousse l'utilisateur, sur un portable, vers un mot de passe maître court : c'est une régression de sécurité réelle, atteinte par l'ergonomie. Le blob scellé étant sûr au repos, l'exigence du §7.3 — la clé de coffre ne doit pas se trouver en RAM au moment où la veille prolongée écrit l'intégralité de la mémoire sur disque — est satisfaite sans verrouillage complet, puisque ce qui subsiste alors est un texte chiffré. La fermeture de session mène au verrouillage complet non pour une raison de sécurité différente, mais parce que le processus se termine : il n'y a plus de mémoire de processus où faire survivre un blob scellé.
+
+Un réglage de configuration permet d'**exiger le verrouillage complet sur tous les déclencheurs**, pour l'utilisateur qui préfère une friction maximale. Il ne renforce rien — verrouillé-session, si le scellement fonctionne comme conçu, n'est pas un affaiblissement — il ne fait que substituer une friction à un confort.
 
 **Nouvel artefact à gérer : le secret de machine scellé (§4.3).** L'enrôlement produit, en plus du coffre, un fichier chiffré distinct — le secret de machine de 32 octets, scellé par la clé NCrypt gated Hello. L'agent doit le garder à l'esprit comme un second fichier à côté du `.svault` :
 
@@ -347,6 +380,8 @@ L'état verrouillé-session offre une propriété utile : un malware qui vide la
 - Verrouillage de la station de travail et fermeture de session (événements WTS)
 - Verrouillage manuel depuis la barre système
 - **Mise en veille et veille prolongée**
+
+L'état atteint par chacun est donné par la table de routage du §7.2.
 
 Ce dernier point est critique : `VirtualLock` protège du fichier d'échange, mais la veille prolongée écrit l'intégralité de la RAM sur disque quoi qu'il arrive. L'agent s'abonne aux notifications d'alimentation Windows et se verrouille **avant** la suspension.
 
@@ -370,7 +405,11 @@ La désinstallation ne supprime **jamais** le fichier coffre ni ses sauvegardes.
 
 **Aucun secret dans un journal.** Garanti par les types, non par la vigilance : les types secrets implémentent `Debug` en `[REDACTED]`.
 
-**Aucun vidage mémoire.** L'agent compile en `panic=abort` et s'exclut de Windows Error Reporting — un fichier de dump contiendrait la clé de coffre en clair. Les paniques provoquées par un message IPC malformé sont interceptées à la frontière : le client fautif perd sa connexion, le coffre reste debout.
+**Aucun vidage mémoire.** L'agent compile en `panic=abort` et s'exclut de Windows Error Reporting — un fichier de dump contiendrait la clé de coffre en clair. L'arbitrage est délibéré : un vidage mémoire porteur de la clé est irréversible, un redémarrage de l'agent coûte quelques secondes.
+
+**Ce que `panic=abort` interdit, et ce qui le remplace.** `panic=abort` désactive le déroulement de pile pour tout le binaire : il n'existe donc **aucun isolement par connexion**. Une panique survenant en servant un client termine le processus entier, pas seulement la connexion fautive. Promettre à la fois `panic=abort` et une interception à la frontière du protocole serait promettre deux choses incompatibles.
+
+La discipline réelle est donc autre : **le codec du protocole doit être total sur n'importe quelle suite d'octets, propriété prouvée par fuzzing**, exactement comme le parseur de coffre l'est déjà (§9). Une panique qui survient malgré tout est un bug, et l'arrêt du processus est la réaction correcte — pas un incident à absorber silencieusement.
 
 **Coffre corrompu.** L'échec d'authentification AEAD est distingué d'un mauvais mot de passe (contexte local, aucun oracle exploitable). En cas de corruption avérée, l'application propose la restauration depuis les sauvegardes horodatées.
 
@@ -444,7 +483,7 @@ Développement en TDD : test avant code.
 
 ## 11. Séquencement d'implémentation
 
-Le v1 couvre cinq composants et dépasse la taille d'un plan d'implémentation unique. Il se découpe en cinq jalons, chacun donnant lieu à son propre plan et à son propre cycle de développement. Chaque jalon est fonctionnel et testable seul.
+Le v1 couvre six composants et dépasse la taille d'un plan d'implémentation unique. Il se découpe en cinq jalons, chacun donnant lieu à son propre plan et à son propre cycle de développement. Chaque jalon est fonctionnel et testable seul.
 
 | Jalon | Contenu | Critère de fin |
 |---|---|---|
@@ -453,6 +492,8 @@ Le v1 couvre cinq composants et dépasse la taille d'un plan d'implémentation u
 | **J3 — `sidvault-ui`** | Interface Tauri : liste, recherche, création et édition, générateur, TOTP, kit de récupération, enrôlement de machine | Le coffre est pleinement utilisable sans navigateur. |
 | **J4 — `sidvault-proxy` + extension** | Native messaging, règles d'origine, détection de champs, autofill sur geste | L'autofill fonctionne sur un corpus de sites réels. La table anti-phishing est au vert. |
 | **J5 — proposition d'enregistrement et distribution** | Détection de soumission, création et mise à jour d'entrées, installeur, manifeste d'empreintes | Installation propre sur une machine vierge, cycle complet de bout en bout. |
+
+**J2 est découpé en deux sous-jalons**, selon un critère unique et vérifiable : la nécessité d'une session Windows interactive réelle. **J2a** — cycle de vie du fichier, machine à états, serveur de pipe, protocole et client en ligne de commande — se vérifie entièrement sans bureau interactif (`docs/j2a-spec.md`). **J2b** — Windows Hello et scellement TPM, icône de barre système, fenêtre de déverrouillage native, impression du kit de récupération, notifications réelles de session et d'alimentation, presse-papiers — l'exige (`docs/j2b-spec.md`).
 
 L'ordre est contraint par les dépendances : J1 est requis par tout le reste, J2 par J3 et J4, J4 par J5. J1 est le seul jalon dont une erreur serait coûteuse à corriger après coup, ce qui justifie l'effort de test qui lui est consacré.
 
