@@ -5498,7 +5498,7 @@ proptest! {
         position in 0usize..4096,
         masque in 1u8..=255,
     ) {
-        let (octets, _) = coffre_avec(&entrees, 2);
+        let (octets, ids) = coffre_avec(&entrees, 2);
         prop_assume!(position < octets.len());
 
         let mut altere = octets.clone();
@@ -5509,11 +5509,36 @@ proptest! {
         match resultat {
             Err(_) => {}
             Ok(coffre) => {
-                // Une altération dans une zone non couverte reste possible
-                // si et seulement si le contenu est rigoureusement inchangé.
+                // Une altération dans une zone non couverte reste possible si
+                // et seulement si le contenu est rigoureusement inchangé.
+                // `list()` ne reflète que l'index : il faut aussi déchiffrer au
+                // moins un corps d'entrée, car `unlock` ne les ouvre pas et un
+                // octet retourné dans un nonce ou un texte chiffré d'entrée
+                // passerait sinon inaperçu.
                 let intact = LockedVault::parse(&octets).unwrap().unlock(&creds()).unwrap();
                 prop_assert_eq!(coffre.list(), intact.list(),
-                    "octet {} altéré et pourtant contenu différent accepté", position);
+                    "octet {} altéré et pourtant index différent accepté", position);
+
+                // `unlock` n'authentifie pas les corps d'entrées : chacun est
+                // chiffré et scellé (AEAD) individuellement, et n'est ouvert
+                // qu'à la demande. Une altération logée dans le nonce ou le
+                // texte chiffré d'un corps n'est donc détectée qu'à sa
+                // lecture — via l'échec d'authentification `reveal` renvoie
+                // alors une erreur, ce qui est correct et déjà couvert par
+                // `intact` réussissant toujours. Le seul résultat que cette
+                // propriété doit refuser est un corps altéré qui s'ouvre tout
+                // de même, avec un contenu différent de l'original : la vraie
+                // ouverture silencieuse sur un contenu falsifié.
+                for id in &ids {
+                    if let Ok(revele) = coffre.reveal(id) {
+                        let attendu = intact.reveal(id).unwrap();
+                        prop_assert_eq!(
+                            revele, attendu,
+                            "octet {} altéré et pourtant entrée déchiffrée différente acceptée",
+                            position
+                        );
+                    }
+                }
             }
         }
     }
