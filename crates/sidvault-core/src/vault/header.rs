@@ -52,6 +52,12 @@ pub struct Header {
     pub index_len: u64,
     /// Nombre d'enregistrements d'entrée qui suivent l'index.
     pub entry_count: u32,
+    /// Compteur de génération : incrémenté à chaque [`serialize`](crate::vault::UnlockedVault::serialize).
+    ///
+    /// N'importe quelle valeur `u32` est valide ; aucune borne n'est imposée
+    /// à la lecture. Voir [`Header::aad_index`] pour ce que ce compteur
+    /// apporte réellement, et ce qu'il n'apporte pas.
+    pub generation: u32,
     /// Keyslots, au moins un.
     pub keyslots: Vec<Keyslot>,
 }
@@ -66,8 +72,28 @@ impl Header {
     /// d'authentification, jamais un affaiblissement cryptographique. Cette
     /// exclusion est ce qui permet d'ajouter un keyslot sans réchiffrer le
     /// coffre (spec §4.2).
+    ///
+    /// Le compteur de génération (`generation`) en est délibérément exclu
+    /// lui aussi — voir [`Header::aad_index`] pour la raison.
     pub fn aad_core(&self) -> [u8; AAD_CORE_LEN] {
         aad_core_pour(&self.vault_id)
+    }
+
+    /// Données associées de l'opération AEAD de l'index : `AAD_CORE ‖ generation` (LE, 4 octets).
+    ///
+    /// L'index est déjà entièrement rescellé à chaque sauvegarde ; lier le
+    /// compteur de génération ici ne coûte donc rien. Le lier à `AAD_CORE`
+    /// à la place forcerait un rechiffrement de **chaque** corps d'entrée à
+    /// chaque sauvegarde, ce qui détruirait la stabilité binaire des
+    /// enregistrements d'entrée inchangés et transformerait une sauvegarde
+    /// en coût proportionnel à la taille totale du coffre plutôt qu'à ce qui
+    /// a réellement changé. C'est pourquoi l'AAD d'un corps d'entrée
+    /// ([`crate::vault::blob::entry_aad`]) reste `AAD_CORE ‖ id`, sans le
+    /// compteur de génération.
+    pub fn aad_index(&self) -> Vec<u8> {
+        let mut aad = self.aad_core().to_vec();
+        aad.extend_from_slice(&self.generation.to_le_bytes());
+        aad
     }
 
     /// Taille de l'en-tête encodé, keyslots compris.
@@ -104,7 +130,7 @@ impl Header {
         out[48..72].copy_from_slice(&self.index_nonce);
         out[72..80].copy_from_slice(&self.index_len.to_le_bytes());
         out[80..84].copy_from_slice(&self.entry_count.to_le_bytes());
-        // out[84..88] : réservé, nul.
+        out[84..88].copy_from_slice(&self.generation.to_le_bytes());
 
         for (i, slot) in self.keyslots.iter().enumerate() {
             let debut = HEADER_PREFIX_LEN + i * KEYSLOT_RECORD_LEN;
@@ -135,9 +161,9 @@ impl Header {
         if bytes[13] != 0 || bytes[14] != 0 || bytes[15] != 0 {
             return Err(Error::ReservedFieldSet);
         }
-        if bytes[84] != 0 || bytes[85] != 0 || bytes[86] != 0 || bytes[87] != 0 {
-            return Err(Error::ReservedFieldSet);
-        }
+        // Les octets 84..88 ne sont plus réservés depuis l'ajout du compteur
+        // de génération : ils portent désormais `generation`, décodé plus
+        // bas. N'importe quelle valeur `u32` y est valide.
 
         if keyslot_count == 0 {
             // Un coffre sans keyslot est définitivement inouvrable.
@@ -168,6 +194,8 @@ impl Header {
             return Err(Error::Malformed);
         }
 
+        let generation = u32::from_le_bytes(bytes[84..88].try_into().expect("4 octets"));
+
         let mut keyslots = Vec::with_capacity(keyslot_count);
         for i in 0..keyslot_count {
             let debut = HEADER_PREFIX_LEN + i * KEYSLOT_RECORD_LEN;
@@ -182,6 +210,7 @@ impl Header {
             index_nonce,
             index_len,
             entry_count,
+            generation,
             keyslots,
         })
     }
@@ -224,6 +253,7 @@ mod tests {
             index_nonce: [0x33; NONCE_LEN],
             index_len: 512,
             entry_count: 3,
+            generation: 0,
             keyslots: vec![slot],
         }
     }
@@ -287,7 +317,10 @@ mod tests {
 
     #[test]
     fn champs_reserves_non_nuls_rejetes() {
-        for position in [13usize, 14, 15, 84, 85, 86, 87] {
+        // Seuls les octets 13..16 restent réservés : 84..88 portent
+        // désormais le compteur de génération, dont n'importe quelle valeur
+        // est valide (voir `generation_fait_un_aller_retour...` ci-dessous).
+        for position in [13usize, 14, 15] {
             let mut octets = en_tete_exemple().encode();
             octets[position] = 1;
             assert_eq!(
@@ -296,6 +329,57 @@ mod tests {
                 "octet réservé {position} accepté"
             );
         }
+    }
+
+    /// Le compteur de génération fait un aller-retour à l'offset 84, en
+    /// little-endian. La valeur choisie n'est pas un palindrome d'octets
+    /// (`0D 0C 0B 0A` inversé donne `0A 0B 0C 0D`, différent) : une erreur de
+    /// boutisme dans `encode`/`decode` ferait échouer cette assertion.
+    #[test]
+    fn generation_fait_un_aller_retour_a_l_offset_84_en_little_endian() {
+        let mut h = en_tete_exemple();
+        h.generation = 0x0A0B_0C0D;
+        let octets = h.encode();
+
+        assert_eq!(
+            &octets[84..88],
+            &[0x0D, 0x0C, 0x0B, 0x0A],
+            "generation absente de l'offset 84, ou mauvais boutisme"
+        );
+        assert_eq!(Header::decode(&octets).unwrap().generation, 0x0A0B_0C0D);
+    }
+
+    /// N'importe quelle valeur `u32`, y compris 0 et `u32::MAX`, est acceptée
+    /// sans borne : aucune plage n'est imposée sur ce compteur.
+    #[test]
+    fn generation_n_a_aucune_borne() {
+        for valeur in [0u32, 1, u32::MAX, u32::MAX - 1] {
+            let mut h = en_tete_exemple();
+            h.generation = valeur;
+            assert_eq!(Header::decode(&h.encode()).unwrap().generation, valeur);
+        }
+    }
+
+    /// `AAD_CORE` ne dépend pas de la génération : c'est `aad_index` qui la
+    /// lie, pas `aad_core`. Sans cette distinction, un keyslot ou un corps
+    /// d'entrée devrait être rechiffré à chaque incrément de génération.
+    #[test]
+    fn aad_core_ignore_la_generation_mais_aad_index_en_depend() {
+        let mut h = en_tete_exemple();
+        h.generation = 1;
+        let aad_core_1 = h.aad_core();
+        let aad_index_1 = h.aad_index();
+
+        h.generation = 2;
+        let aad_core_2 = h.aad_core();
+        let aad_index_2 = h.aad_index();
+
+        assert_eq!(aad_core_1, aad_core_2, "aad_core dépend de la génération");
+        assert_ne!(
+            aad_index_1, aad_index_2,
+            "aad_index ne dépend pas de la génération"
+        );
+        assert_eq!(aad_index_1.len(), AAD_CORE_LEN + 4);
     }
 
     #[test]
@@ -357,6 +441,7 @@ mod tests {
         h.index_nonce = [0xA5; NONCE_LEN];
         h.index_len = 0x0102_0304_0506_0708;
         h.entry_count = 0x0A0B_0C0D;
+        h.generation = 0x1122_3344;
         let o = h.encode();
 
         assert_eq!(&o[..8], &MAGIC, "magic hors position 0");
@@ -390,7 +475,11 @@ mod tests {
             0x0A0B_0C0D,
             "entry_count hors position 80 ou mauvais boutisme"
         );
-        assert_eq!(&o[84..88], &[0u8; 4], "seconds octets réservés non nuls");
+        assert_eq!(
+            u32::from_le_bytes(o[84..88].try_into().unwrap()),
+            0x1122_3344,
+            "generation hors position 84 ou mauvais boutisme"
+        );
         assert_eq!(o.len(), HEADER_PREFIX_LEN + KEYSLOT_RECORD_LEN);
     }
 

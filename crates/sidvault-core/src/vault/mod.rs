@@ -81,6 +81,20 @@ impl LockedVault {
         self.header.keyslots.iter().map(|s| s.kind).collect()
     }
 
+    /// Compteur de génération porté par ce fichier.
+    ///
+    /// À comparer par l'appelant à un état monotone qu'il conserve
+    /// **en dehors** de ce fichier (spec §4.6) : une génération inférieure à
+    /// la dernière connue signale un retour en arrière (rollback), qu'il
+    /// soit accidentel (mauvaise sauvegarde restaurée) ou malveillant. Ce
+    /// compteur, seul, ne fournit **pas** cette détection — un attaquant
+    /// capable d'écrire le fichier réécrit aussi son compteur de génération.
+    /// Il rend la détection possible pour un tiers qui garde une trace
+    /// externe, il ne l'assure pas par lui-même.
+    pub fn generation(&self) -> u32 {
+        self.header.generation
+    }
+
     /// Indique si ce coffre contient un keyslot pour la machine donnée.
     ///
     /// C'est ce qui permet à l'agent de savoir s'il doit réclamer le
@@ -110,7 +124,7 @@ impl LockedVault {
 
         let metas = open_index(
             &vault_key,
-            &aad_core,
+            &self.header.aad_index(),
             &self.header.index_nonce,
             &self.index_ciphertext,
         )?;
@@ -202,6 +216,7 @@ impl UnlockedVault {
             index_nonce: random_nonce(rng),
             index_len: 0,
             entry_count: 0,
+            generation: 0,
             keyslots: vec![slot_mdp, slot_recup],
         };
 
@@ -219,6 +234,21 @@ impl UnlockedVault {
     /// Identifiant du coffre.
     pub fn vault_id(&self) -> &VaultId {
         &self.header.vault_id
+    }
+
+    /// Compteur de génération courant.
+    ///
+    /// Vaut `0` pour un coffre fraîchement créé et non encore sauvegardé ;
+    /// [`serialize`](Self::serialize) l'incrémente avant de sceller l'index,
+    /// donc un coffre créé puis sauvegardé une fois est à la génération `1`.
+    ///
+    /// À comparer par l'appelant à un état monotone qu'il conserve **en
+    /// dehors** de ce fichier (spec §4.6) : ce compteur rend un retour en
+    /// arrière détectable pour qui garde une telle trace externe, il ne le
+    /// détecte pas lui-même — un attaquant capable d'écrire le fichier
+    /// réécrit aussi son compteur de génération.
+    pub fn generation(&self) -> u32 {
+        self.header.generation
     }
 
     /// Métadonnées de toutes les entrées.
@@ -383,13 +413,24 @@ impl UnlockedVault {
     /// Un nonce d'index neuf est tiré à chaque appel : le contenu de
     /// l'index ayant pu changer, réutiliser le nonce briserait la sécurité
     /// du chiffrement par flot.
+    ///
+    /// Incrémente aussi le compteur de génération, par `saturating_add(1)`
+    /// avant de sceller l'index — jamais un compteur enveloppant à `0`, qui
+    /// ferait réapparaître silencieusement une génération déjà vue, et
+    /// jamais un échec de sauvegarde à saturation : à `u32::MAX`, le
+    /// compteur cesse simplement de progresser, et la détection de retour en
+    /// arrière qui en dépend se dégrade silencieusement à partir de ce
+    /// point. C'est très largement préférable à refuser à l'utilisateur la
+    /// sauvegarde de son propre coffre pour cette raison — 2^32
+    /// sauvegardes successives n'arriveront jamais en pratique.
     pub fn serialize(&mut self, rng: &mut impl Rng) -> Result<Vec<u8>> {
-        let aad_core = self.header.aad_core();
+        self.header.generation = self.header.generation.saturating_add(1);
+        let aad_index = self.header.aad_index();
 
         self.header.index_nonce = random_nonce(rng);
         let index = seal_index(
             &self.vault_key,
-            &aad_core,
+            &aad_index,
             &self.metas,
             &self.header.index_nonce,
         )?;
@@ -789,6 +830,98 @@ mod tests {
     }
 
     #[test]
+    fn une_creation_est_a_la_generation_zero_puis_incremente_a_chaque_sauvegarde() {
+        let mut rng = TestRng::new(25);
+        let (mut coffre, _) = nouveau(&mut rng);
+        assert_eq!(
+            coffre.generation(),
+            0,
+            "un coffre créé mais jamais sauvegardé"
+        );
+
+        let premier = coffre.serialize(&mut rng).unwrap();
+        assert_eq!(coffre.generation(), 1);
+        assert_eq!(LockedVault::parse(&premier).unwrap().generation(), 1);
+
+        let second = coffre.serialize(&mut rng).unwrap();
+        assert_eq!(coffre.generation(), 2);
+        assert_eq!(LockedVault::parse(&second).unwrap().generation(), 2);
+    }
+
+    /// La propriété de sécurité que ce compteur existe pour rendre
+    /// détectable : un fichier dont la génération inscrite dans l'en-tête a
+    /// été ramenée en arrière — par exemple par la restauration d'une
+    /// sauvegarde plus ancienne, ou par un attaquant — ne doit plus
+    /// s'authentifier, alors même que le reste du fichier (index, entrées)
+    /// est parfaitement cohérent avec lui-même. Sans lier `generation` à
+    /// l'AAD de l'index, ce test échouerait : décrémenter un simple champ
+    /// structurel n'aurait aucun effet sur le déchiffrement.
+    #[test]
+    fn decrementer_la_generation_dans_le_fichier_est_detecte() {
+        let mut rng = TestRng::new(26);
+        let (mut coffre, _) = nouveau(&mut rng);
+        coffre
+            .upsert(meta(&mut rng, "A"), &secret("x"), T0, &mut rng)
+            .unwrap();
+        let _ = coffre.serialize(&mut rng).unwrap(); // génération 1
+
+        coffre
+            .upsert(meta(&mut rng, "A"), &secret("y"), T0 + 1, &mut rng)
+            .unwrap();
+        let mut octets = coffre.serialize(&mut rng).unwrap(); // génération 2
+        assert_eq!(coffre.generation(), 2);
+
+        // Décrémente uniquement le compteur de génération, en place, offset
+        // 84 du préfixe d'en-tête, sans toucher à rien d'autre.
+        let actuelle = u32::from_le_bytes(octets[84..88].try_into().unwrap());
+        octets[84..88].copy_from_slice(&(actuelle - 1).to_le_bytes());
+
+        let resultat = LockedVault::parse(&octets).unwrap().unlock(&creds());
+        assert_eq!(
+            resultat.unwrap_err(),
+            Error::IntegrityFailure,
+            "une génération antérieure épinglée dans le fichier n'a pas été détectée"
+        );
+    }
+
+    /// L'asymétrie de l'AAD (§4.6) : l'index est lié à la génération, les
+    /// corps d'entrées ne le sont pas. Une sauvegarde qui n'incrémente que
+    /// la génération, sans toucher au contenu des entrées, doit produire des
+    /// enregistrements d'entrée strictement identiques, nonce compris. S'ils
+    /// avaient été rescellés, ne serait-ce qu'avec le même clair, leur nonce
+    /// aléatoire aurait changé et cette égalité échouerait : c'est ce qui
+    /// prouve qu'une sauvegarde reste en O(changé), pas O(tout le coffre).
+    #[test]
+    fn les_corps_d_entree_restent_identiques_a_travers_une_sauvegarde_qui_ne_fait_qu_incrementer_la_generation(
+    ) {
+        let mut rng = TestRng::new(27);
+        let (mut coffre, _) = nouveau(&mut rng);
+        coffre
+            .upsert(meta(&mut rng, "A"), &secret("x"), T0, &mut rng)
+            .unwrap();
+
+        let premier = coffre.serialize(&mut rng).unwrap();
+        let second = coffre.serialize(&mut rng).unwrap();
+        assert_ne!(
+            premier, second,
+            "la génération et le nonce d'index doivent faire changer le fichier"
+        );
+
+        let debut_1 = LockedVault::parse(&premier)
+            .unwrap()
+            .taille_avant_corps_pour_test();
+        let debut_2 = LockedVault::parse(&second)
+            .unwrap()
+            .taille_avant_corps_pour_test();
+
+        assert_eq!(
+            &premier[debut_1..],
+            &second[debut_2..],
+            "les corps d'entrée ont changé alors que seule la génération a été incrémentée"
+        );
+    }
+
+    #[test]
     fn un_corps_duplique_est_rejete() {
         // `collect` dans une `BTreeMap` déduplique en silence : sans
         // comparer le nombre de corps lus au nombre d'ids distincts, un
@@ -863,6 +996,7 @@ mod tests {
             index_nonce: random_nonce(&mut rng),
             index_len: (TAG_LEN - 1) as u64,
             entry_count: 0,
+            generation: 0,
             keyslots: vec![slot],
         };
         let mut octets = h.encode();
@@ -889,6 +1023,7 @@ mod tests {
             index_nonce: random_nonce(&mut rng),
             index_len: 0,
             entry_count: 1,
+            generation: 0,
             keyslots: vec![slot],
         };
         let mut octets = h.encode();
