@@ -1,0 +1,451 @@
+# SidVault — Spécification de conception
+
+**Date :** 2026-08-16
+**Statut :** validé, prêt pour le plan d'implémentation
+**Portée :** v1 complet
+
+---
+
+## 1. Contexte et objectifs
+
+SidVault est un gestionnaire de mots de passe pour Windows 11, sans serveur, avec intégration navigateur. Usage personnel dans un premier temps, publication en open source (GitHub) ensuite, pour un usage personnel par des tiers.
+
+L'objectif est un outil dont la sécurité repose entièrement sur des secrets détenus par l'utilisateur, jamais sur un tiers de confiance ni sur le secret du code.
+
+### Contraintes structurantes
+
+| Contrainte | Conséquence |
+|---|---|
+| Zéro serveur, zéro appel réseau | Pas de compte, pas d'auth distante, pas de sync native, pas de télémétrie |
+| Windows 11 + navigateur uniquement | Pas de macOS, Linux ni mobile en v1 |
+| Rust pour toute la logique | TypeScript uniquement pour l'extension, qui ne détient aucun secret |
+| Open source à terme | Sécurité par conception publique (Kerckhoffs), format documenté, builds reproductibles |
+| Coût zéro | Pas de certificat de signature de code payant |
+
+### Critère de réussite
+
+Le v1 est réussi quand l'utilisateur peut abandonner son gestionnaire actuel pour son usage quotidien : créer et retrouver ses identifiants, les voir remplis dans le navigateur en un geste, se voir proposer l'enregistrement des nouveaux comptes, et générer ses codes TOTP.
+
+---
+
+## 2. Modèle de menace
+
+Les défenses sont dimensionnées contre des attaquants précis. Ce qui n'est pas listé ici n'est pas un objectif du projet.
+
+### P1 — Vol ou perte de la machine (priorité haute)
+
+Un attaquant obtient le fichier coffre, ou l'ordinateur entier, et l'attaque hors ligne sans limite de temps.
+
+**Défenses :** Argon2id calibré, poivre de 256 bits (fichier-clé), chiffrement authentifié XChaCha20-Poly1305, keyslots liés au TPM pour les machines enrôlées.
+
+### P1 — Phishing et sites malveillants (priorité haute)
+
+Un site contrefait ou une iframe tierce tente de se faire livrer des identifiants par l'autofill.
+
+**Défenses :** décision d'origine prise côté agent et non côté extension, comparaison sur le domaine enregistrable via la Public Suffix List, HTTPS obligatoire, refus systématique des iframes d'origine tierce, aucun remplissage sans geste utilisateur.
+
+### P2 — Malware local (à traiter, non prioritaire en v1)
+
+Un infostealer ou un keylogger s'exécute sous le compte de l'utilisateur.
+
+**Défenses en v1 :** confinement des secrets dans un processus unique sans webview, déchiffrement des entrées à la demande, `VirtualLock`, verrouillage automatique agressif, `panic=abort` sans vidage mémoire, pipe restreint par ACL et par empreinte des binaires clients.
+
+**Explicitement reporté :** durcissement anti-débogage, protection contre l'injection de DLL, isolation par jeton restreint. L'architecture est conçue pour les accueillir sans réécriture.
+
+### Hors périmètre
+
+- **Coercition / accès forcé.** Pas de coffres cachés ni de déni plausible.
+- **Attaquant disposant des droits administrateur** sur une machine où le coffre est déverrouillé.
+- **Compromission matérielle** (implant, attaque par canal auxiliaire physique).
+
+### Principe fondateur
+
+> Tout mécanisme capable de récupérer le coffre sans le secret de l'utilisateur est, par définition, un mécanisme exploitable par un attaquant.
+
+Il n'existe donc aucune porte de récupération. La résilience à la perte passe exclusivement par la **redondance du secret** (kit de récupération hors ligne), jamais par un contournement.
+
+Corollaire appliqué : les questions secrètes sont **exclues du design**. Sans tiers de confiance pour arbitrer, elles ne peuvent être qu'un chemin de déchiffrement alternatif à faible entropie, qui deviendrait le maillon réellement attaqué.
+
+---
+
+## 3. Architecture retenue
+
+**Approche D — agent résident minimal, interface à la demande.**
+
+Le découpage suit la **durée de vie** des composants plutôt que leur fonction : ce qui réside en permanence est minimal et sans webview, ce qui est volumineux n'existe que pendant l'interaction.
+
+| Composant | Nature | Durée de vie | Empreinte cible |
+|---|---|---|---|
+| `sidvault-agent` | Rust, Win32 minimal | résident | ~5-10 Mo |
+| `sidvault-ui` | Tauri v2 (Rust + TS) | lancé à la demande | ~150 Mo, seulement ouvert |
+| `sidvault-proxy` | Rust pur | éphémère, lancé par le navigateur | ~2 Mo |
+| extension | TypeScript, Manifest V3 | vie du navigateur | négligeable |
+
+### Chaîne de communication
+
+```
+Extension (TS) ──native messaging──► sidvault-proxy ──named pipe──► sidvault-agent
+                                                                          │
+sidvault-ui (Tauri) ──────────────────named pipe──────────────────────────┤
+                                                                          ▼
+                                                                  coffre .svault
+```
+
+Le native messaging est le seul canal autorisé entre une extension et un binaire local. Le proxy est lancé par le navigateur et meurt avec lui : il ne peut structurellement pas détenir le coffre. Cette topologie n'est pas un choix mais une contrainte des navigateurs.
+
+### Propriétés obtenues
+
+- La clé de coffre n'existe que dans `sidvault-agent`. Une faille dans WebView2 n'expose que ce qui est affiché à l'écran à cet instant.
+- L'empreinte permanente est celle de l'agent seul, soit moins qu'un onglet vide.
+- L'autofill fonctionne sans que l'interface soit ouverte, ce qui correspond au cas d'usage quotidien.
+- L'architecture est déjà celle de la phase P2 : aucune migration à prévoir.
+
+### Découpage en crates
+
+```
+sidvault-core     crypto, format de fichier, modèle de données.
+                  Aucune I/O, aucun réseau, aucune notion de processus.
+sidvault-proto    types de messages IPC (serde). Linké par tous.
+sidvault-agent    processus résident. Linke core. Détient la clé de coffre.
+sidvault-ui       app Tauri. Client du pipe. Ne linke JAMAIS core.
+sidvault-proxy    relais native messaging. Client du pipe. Ne linke JAMAIS core.
+```
+
+L'interdiction faite à `sidvault-ui` et `sidvault-proxy` de dépendre de `sidvault-core` est une frontière appliquée par le compilateur, pas une convention.
+
+---
+
+## 4. Noyau crypto et format de coffre
+
+Section irréversible : une erreur ici se corrige par une migration de tous les coffres existants, pas par un correctif.
+
+### 4.1 Hiérarchie de clés
+
+```
+mot de passe maître ─┐
+                     ├─► Argon2id ──► clé maître ──┐
+fichier-clé (poivre) ┘                             │
+                                                   ├─► déchiffre la CLÉ DE COFFRE
+clé de récupération ──► HKDF-SHA256 ───────────────┤
+                                                   │
+mot de passe maître + secret TPM ──► Argon2id ─────┘
+
+                    CLÉ DE COFFRE (256 bits aléatoires, immuable)
+                              │
+                              ├─► chiffre l'index
+                              └─► chiffre chaque entrée individuellement
+```
+
+La clé de coffre est tirée aléatoirement à la création et ne change jamais. Elle est stockée chiffrée en plusieurs exemplaires, un par **keyslot**, sur le modèle de LUKS.
+
+### 4.2 Keyslots
+
+| Slot | Facteurs | Usage |
+|---|---|---|
+| 0 | mot de passe maître + fichier-clé | Obligatoire sur toute machine non enrôlée |
+| 1 | clé de récupération (kit papier) | Récupération |
+| 2..n | mot de passe maître + secret TPM d'une machine | Usage quotidien sur machine enrôlée |
+
+**Nature du fichier-clé.** Le fichier-clé est généré par SidVault à la création du coffre : 256 bits issus du CSPRNG système, stockés dans un fichier de taille fixe. Il n'est jamais dérivé du contenu d'un fichier fourni par l'utilisateur — un document arbitraire aurait une entropie inconnue et souvent faible. Sa taille fixe et connue permet sa reproduction intégrale en QR code sur le kit de récupération.
+
+**Propriété du keyslot 1, à énoncer explicitement.** La clé de récupération ouvre le coffre **à elle seule**, sans mot de passe maître ni fichier-clé — c'est sa raison d'être. Sa sécurité tient donc entièrement à ses 256 bits d'entropie et à son rangement physique hors ligne. Elle n'est jamais stockée sous forme numérique par l'application après sa génération.
+
+Conséquences :
+
+- Changer le mot de passe maître ne réchiffre que le keyslot 0, pas le coffre.
+- La clé de récupération est un secret aléatoire de 256 bits : elle n'affaiblit aucun autre keyslot.
+- Ajouter un facteur matériel (YubiKey) plus tard consiste à ajouter un keyslot, sans changer le format.
+
+### 4.3 Enrôlement de machine
+
+**Sur une machine inconnue**, aucun keyslot ne lui correspond. Le seul chemin d'entrée est le keyslot 0 : **mot de passe maître + fichier-clé**. Le fichier-clé est obligatoire pour tout premier accès sur une nouvelle machine ou un nouveau profil Windows.
+
+**Après un déverrouillage réussi**, l'application propose d'enrôler la machine. Elle crée un keyslot lié au TPM via Windows Hello (`KeyCredentialManager`) : clé non exportable, débloquée uniquement par biométrie ou PIN, protégée par l'anti-hammering matériel de la puce.
+
+**Au quotidien sur machine enrôlée** : mot de passe maître + Windows Hello. Le fichier-clé n'est plus requis.
+
+Le mot de passe maître reste exigé même sur machine enrôlée : sans lui, le vol de l'ordinateur suffirait à ouvrir le coffre, ce qui violerait P1.
+
+**Absence de TPM** (théoriquement impossible sous Windows 11, qui impose TPM 2.0) : repli automatique et signalé sur fichier-clé obligatoire à chaque déverrouillage. Jamais de dégradation silencieuse.
+
+### 4.4 Primitives
+
+| Rôle | Primitive | Justification |
+|---|---|---|
+| Dérivation | **Argon2id** | Résistance GPU/ASIC par coût mémoire |
+| Poivre | fichier-clé en paramètre `secret` d'Argon2 | Usage prévu par la spécification Argon2 |
+| Clé de récupération | **HKDF-SHA256** | Le secret est déjà à 256 bits d'entropie ; un KDF coûteux n'apporterait rien |
+| Chiffrement | **XChaCha20-Poly1305** | AEAD ; nonce de 192 bits rendant les nonces aléatoires sûrs ; temps constant sans dépendance à l'AES matériel |
+| Comparaisons | `subtle` | Temps constant |
+| Aléa | `getrandom` (→ `BCryptGenRandom`) | CSPRNG du système |
+
+**Calibrage Argon2id :** cible de ~1,5 s, mémoire maximisée en priorité (512 Mio à 1 Gio selon la RAM disponible), passes ajustées ensuite pour atteindre la cible. Mesuré à l'installation, inscrit dans l'en-tête du fichier. La mémoire est le paramètre qui pénalise réellement une attaque parallélisée.
+
+**Règle absolue : aucune primitive cryptographique écrite à la main.** Uniquement des crates RustCrypto largement déployées.
+
+### 4.5 Format de fichier `.svault`
+
+Fichier unique, binaire, versionné par un magic et un numéro de format.
+
+**En-tête — en clair, mais authentifié.**
+Magic, version de format, paramètres Argon2, sels, table des keyslots. En clair par nécessité (il faut le lire pour dériver la clé). Il sert de données associées (AAD) à toutes les opérations AEAD du fichier : toute modification de l'en-tête — par exemple pour affaiblir les paramètres Argon2 — rend le coffre illisible plutôt que vulnérable.
+
+**Index — chiffré en un bloc.**
+Identifiants, titres, URLs, tags, horodatages. Déchiffré intégralement au déverrouillage, ce qu'impose la recherche instantanée.
+
+**Corps des entrées — chiffrés individuellement.**
+Chaque mot de passe, note et secret TOTP possède son propre chiffrement et son propre nonce. Déchiffré **uniquement à la demande**, effacé immédiatement après usage.
+
+Cette granularité est la principale préparation à la phase P2 : même avec un agent déverrouillé et un vidage mémoire complet, l'attaquant ne récupère que les entrées récemment consultées.
+
+### 4.6 Intégrité et durabilité
+
+**Écritures atomiques :** fichier temporaire → `fsync` → renommage atomique. Une coupure en cours de sauvegarde ne peut pas détruire un coffre.
+
+**Sauvegardes automatiques :** à chaque écriture, rotation de 10 copies horodatées du fichier chiffré. Les copies sont aussi inexploitables que l'original sans le secret. Protection contre corruption, ransomware et suppression accidentelle.
+
+### 4.7 Traitement des secrets en mémoire
+
+Tous les secrets sont portés par des types `Zeroizing` / `Secret`, dont l'implémentation `Debug` affiche `[REDACTED]`. `VirtualLock` est appliqué aux pages contenant la clé maîtresse et la clé de coffre pour les tenir hors du fichier d'échange.
+
+**Limite assumée et documentée :** Rust ne garantit pas l'absence de copies résiduelles (déplacements, réallocations). Ces mesures réduisent la fenêtre d'exposition sans l'annuler. C'est précisément pourquoi le confinement dans l'agent et le déchiffrement à la demande comptent davantage que la zeroization elle-même.
+
+### 4.8 Kit de récupération
+
+Généré à la création du coffre et présenté à l'impression : clé de récupération de 256 bits en Base32 groupée (transcriptible à la main) et copie du fichier-clé en QR code. Destiné à un rangement physique hors ligne.
+
+C'est le seul mécanisme de survie à la perte du fichier-clé ou du mot de passe maître. L'application insiste sur sa génération lors de la création du coffre et refuse de considérer l'initialisation terminée avant confirmation explicite de l'utilisateur.
+
+---
+
+## 5. Protocole IPC
+
+### 5.1 Règle unique
+
+> L'agent ne renvoie jamais un secret que le client n'a pas explicitement réclamé, entrée par entrée.
+
+Il n'existe aucun message « donne-moi le coffre ». `ListEntries` retourne des métadonnées — jamais un mot de passe. Obtenir un secret exige un `RevealSecret { id, origine, raison }` nominatif et journalisé, soumis aux règles d'origine de la section 6 lorsqu'il provient du navigateur.
+
+Conséquence : compromettre entièrement l'interface ou le proxy ne livre pas le coffre, mais seulement la capacité de demander des entrées une par une — de façon bruyante, journalisée et interruptible par le verrouillage.
+
+### 5.2 Sécurisation du canal
+
+Named pipe `\\.\pipe\sidvault-<SID utilisateur>`, avec trois verrous :
+
+1. **ACL restreinte au SID de l'utilisateur courant.** Aucun autre compte de la machine ne peut ouvrir le pipe.
+2. **Vérification du binaire client.** À la connexion, l'agent récupère le PID du client, résout le chemin de son exécutable, vérifie qu'il se trouve sous `%ProgramFiles%\SidVault\` et que son empreinte SHA-256 correspond au manifeste écrit à l'installation. `%ProgramFiles%` n'étant accessible en écriture qu'aux administrateurs, un malware s'exécutant sous le compte utilisateur ne peut ni y déposer un faux client, ni altérer le manifeste.
+3. **Aucune opération sensible déclenchable par le pipe.** Déverrouillage, gestion des keyslots, export et modification de configuration n'existent que dans l'interface, sur action physique de l'utilisateur.
+
+La vérification par empreinte remplace la signature Authenticode : elle offre la même garantie contre le même attaquant, sans certificat, sans coût et sans expiration — condition nécessaire à une distribution open source où chaque utilisateur compile ou installe son propre binaire.
+
+### 5.3 Transport
+
+Messages `serde` sérialisés en **CBOR**, préfixés de leur longueur. CBOR plutôt que JSON parce que les secrets binaires n'ont pas à transiter en Base64 et qu'un parseur binaire strict offre une surface d'attaque moindre qu'un parseur JSON tolérant.
+
+Chaque requête porte un identifiant de corrélation. L'agent sert ses clients de façon concurrente : le proxy ne doit jamais attendre la fin d'une interaction dans l'interface.
+
+---
+
+## 6. Autofill et anti-phishing
+
+### 6.1 Principe
+
+L'extension ne détient aucun secret et n'effectue aucune opération cryptographique. Elle observe la page et détermine *quel champ* remplir. C'est **l'agent** qui décide *s'il a le droit* de répondre. La décision de sécurité vit dans le processus Rust, qui ne partage rien avec le navigateur.
+
+### 6.2 Règles d'origine
+
+Appliquées côté agent, sans exception :
+
+1. **Comparaison sur le domaine enregistrable (eTLD+1)** via la Public Suffix List. `login.example.co.uk` correspond à `example.co.uk`. Jamais de comparaison par sous-chaîne, qui ferait accepter `example.com.evil.net`.
+2. **HTTPS obligatoire.** Aucun remplissage sur HTTP, sauf exception ajoutée explicitement par l'utilisateur, entrée par entrée.
+3. **L'origine provient du navigateur, jamais de la page.** L'URL de décision est celle rapportée par l'API navigateur pour l'onglet, jamais une valeur transmise par le script de contenu.
+4. **Aucun remplissage dans une iframe d'origine tierce.** Si le formulaire de connexion se trouve dans une iframe cross-origin, SidVault refuse et affiche à l'utilisateur quelle origine réclame réellement ses identifiants.
+5. **Correspondance exacte ou silence.** Aucune suggestion approximative.
+
+Les homographes IDN (`xn--pypal-4ve.com` affiché comme `paypal.com`) sont traités gratuitement par ces règles, la comparaison opérant sur la forme punycode.
+
+### 6.3 Geste utilisateur obligatoire
+
+**SidVault ne remplit jamais un formulaire au chargement de la page.** Il signale sa présence par une icône dans le champ ; le remplissage n'a lieu qu'après un clic ou un raccourci clavier.
+
+Justification : le remplissage automatique permet à une page d'insérer un formulaire invisible, de le faire remplir par l'extension, puis d'en lire les valeurs en JavaScript, sans aucun signal visible. Cette attaque a touché plusieurs gestionnaires grand public. L'exigence d'un geste utilisateur la supprime entièrement.
+
+C'est le seul point du design où de la friction est délibérément acceptée.
+
+### 6.4 Détection des champs
+
+Par fiabilité décroissante : attributs `autocomplete` standard, types d'input, motifs sur `name`/`id`, analyse de proximité visuelle. Un `MutationObserver` couvre les formulaires injectés dynamiquement, la navigation des applications monopage et le Shadow DOM.
+
+**Réalité assumée :** cette partie ne sera jamais « terminée ». Connexions en deux étapes, champs masqués, formulaires reconstruits par des frameworks — c'est là que se concentrera l'essentiel de la maintenance. C'est la nature du problème, identique chez tous les gestionnaires.
+
+### 6.5 Proposition d'enregistrement
+
+Le script de contenu retient transitoirement les valeurs saisies et détecte la soumission : événement `submit`, et soumissions « molles » des applications monopage (disparition du champ mot de passe combinée à un changement de vue).
+
+Trois cas :
+
+| Situation | Comportement |
+|---|---|
+| Identifiant inconnu pour cette origine | Proposer la création |
+| Identifiant connu, mot de passe différent | Proposer la **mise à jour**, jamais un doublon |
+| Identifiant et mot de passe identiques | Silence total |
+
+Aucun enregistrement silencieux, dans aucun cas.
+
+### 6.6 TOTP
+
+Après un remplissage réussi, si l'entrée porte un secret TOTP, l'extension propose le code à six chiffres pour le champ suivant. **Le code est calculé dans l'agent** ; le secret TOTP n'entre jamais dans le navigateur.
+
+---
+
+## 7. Cycle de vie et verrouillage
+
+### 7.1 Surface graphique de l'agent
+
+L'agent possède une interface minimale en **Win32 pur, sans webview** : une icône de barre système et une **fenêtre de déverrouillage native**.
+
+Ce sont les deux seuls endroits où le mot de passe maître est saisi. Si la saisie avait lieu dans la fenêtre Tauri, le mot de passe maître transiterait par WebView2 et l'intérêt de toute l'architecture disparaîtrait. La fenêtre Tauri ne s'ouvre que sur un coffre déjà déverrouillé et ne voit jamais le mot de passe maître.
+
+### 7.2 États
+
+| État | Contenu de la mémoire de l'agent | Sortie |
+|---|---|---|
+| **Verrouillé** | rien | machine enrôlée : mot de passe maître + Windows Hello (keyslot 2..n). Machine non enrôlée : mot de passe maître + fichier-clé (keyslot 0) |
+| **Déverrouillé** | clé de coffre en mémoire verrouillée | — |
+| **Verrouillé-session** | copie de la clé scellée par le TPM | Windows Hello seul |
+
+L'état verrouillé-session offre une propriété utile : un malware qui vide la mémoire de l'agent n'obtient qu'un blob que seule la présence physique de l'utilisateur peut desceller.
+
+### 7.3 Déclencheurs de verrouillage
+
+- Inactivité (défaut 10 minutes, réglable) via `GetLastInputInfo`
+- Verrouillage de la station de travail et fermeture de session (événements WTS)
+- Verrouillage manuel depuis la barre système
+- **Mise en veille et veille prolongée**
+
+Ce dernier point est critique : `VirtualLock` protège du fichier d'échange, mais la veille prolongée écrit l'intégralité de la RAM sur disque quoi qu'il arrive. L'agent s'abonne aux notifications d'alimentation Windows et se verrouille **avant** la suspension.
+
+### 7.4 Presse-papiers
+
+Effacement automatique après 20 secondes. Les données copiées sont marquées avec les formats `ExcludeClipboardContentFromMonitorProcessing` et `CanIncludeInClipboardHistory=0`, sans quoi l'historique du presse-papiers de Windows — et sa synchronisation cloud si elle est active — archiverait les mots de passe en clair.
+
+### 7.5 Démarrage, mise à jour, désinstallation
+
+L'agent démarre à l'ouverture de session via une **tâche planifiée au niveau utilisateur** (aucun droit administrateur requis, contrairement à une clé de registre `Run`), et démarre **verrouillé**.
+
+La fenêtre Tauri est lancée à la demande depuis l'icône de barre système ou un raccourci global ; son processus se termine à la fermeture de la fenêtre.
+
+**Aucune mise à jour automatique**, l'engagement de zéro appel réseau étant absolu. Mises à jour manuelles ou par winget.
+
+La désinstallation ne supprime **jamais** le fichier coffre ni ses sauvegardes.
+
+---
+
+## 8. Gestion d'erreurs
+
+**Aucun secret dans un journal.** Garanti par les types, non par la vigilance : les types secrets implémentent `Debug` en `[REDACTED]`.
+
+**Aucun vidage mémoire.** L'agent compile en `panic=abort` et s'exclut de Windows Error Reporting — un fichier de dump contiendrait la clé de coffre en clair. Les paniques provoquées par un message IPC malformé sont interceptées à la frontière : le client fautif perd sa connexion, le coffre reste debout.
+
+**Coffre corrompu.** L'échec d'authentification AEAD est distingué d'un mauvais mot de passe (contexte local, aucun oracle exploitable). En cas de corruption avérée, l'application propose la restauration depuis les sauvegardes horodatées.
+
+**Tentatives échouées.** Temporisation exponentielle, persistée sur disque pour survivre à un redémarrage. Pas de blocage définitif : sans serveur, un verrouillage permanent ne ferait que priver l'utilisateur de ses propres mots de passe.
+
+**Messages destinés à des humains.** Le projet étant public : « Le fichier coffre a été modifié ou endommagé depuis la dernière ouverture », et non un code d'erreur système.
+
+---
+
+## 9. Stratégie de test
+
+Développement en TDD : test avant code.
+
+**Vecteurs de référence.** Argon2id, XChaCha20-Poly1305, HKDF-SHA256 et TOTP testés contre les vecteurs officiels de leurs RFC. L'objet n'est pas de douter des crates mais de vérifier qu'elles sont *appelées* correctement, là où se logent l'essentiel des bugs cryptographiques réels.
+
+**Tests par propriétés** (`proptest`) sur `sidvault-core` :
+- tout coffre chiffré puis déchiffré redonne l'original ;
+- toute modification d'un octet du fichier est détectée ;
+- un changement de mot de passe maître préserve intégralement le contenu ;
+- l'ajout et la révocation de keyslots n'altèrent pas les autres.
+
+**Fuzzing du parseur** (`cargo-fuzz`). Le fichier coffre peut avoir été trafiqué : son parseur doit traiter n'importe quelle suite d'octets sans panique ni débordement.
+
+**Corpus de compatibilité de format.** Des fichiers coffre de référence par version du format, versionnés dans le dépôt, qui doivent toujours s'ouvrir. Protection contre le pire bug possible du projet : une mise à jour rendant les coffres illisibles.
+
+**Table de décision anti-phishing.** Suite de tests la plus précieuse du projet : un tableau exhaustif de cas d'origine avec la décision attendue. Chaque règle de la section 6.2 y devient une ou plusieurs lignes — sous-domaines, suffixes publics, homographes punycode, ports, schémas, iframes tierces, `example.com.evil.net`.
+
+**Intégration IPC.** Tests de bout en bout sur un vrai named pipe, incluant les cas de rejet (binaire non conforme, message malformé, requête de secret sans origine valide).
+
+**Extension.** Corpus de pages de test et pilotage Playwright pour la détection de champs et la proposition d'enregistrement.
+
+**Chaîne d'approvisionnement.** `cargo-audit` et `cargo-deny` en intégration continue, `Cargo.lock` versionné, nombre de dépendances tenu au minimum, revue explicite de toute nouvelle dépendance. Pour un gestionnaire de mots de passe, une crate compromise est une menace au moins aussi crédible qu'une faille du code propre au projet.
+
+---
+
+## 10. Périmètre
+
+### v1 — inclus
+
+- Coffre chiffré : création, déverrouillage, verrouillage, changement de mot de passe maître
+- Keyslots : fichier-clé, clé de récupération, enrôlement de machine par TPM
+- Kit de récupération imprimable
+- Entrées de type identifiant et note sécurisée
+- Secrets TOTP et génération de codes
+- Générateur de mots de passe et de phrases de passe
+- Recherche, dossiers, tags
+- Sauvegardes automatiques avec rotation
+- Extension Chromium (Chrome et Edge, extension unique) : autofill sur geste, proposition d'enregistrement, remplissage TOTP. **Firefox est une cible secondaire** : le code de l'extension est partagé, mais l'enregistrement du manifeste de native messaging et quelques API diffèrent. Portage validé après que la cible Chromium soit stable, dans le v1 si le temps le permet, en v1.1 sinon.
+- Verrouillage automatique et gestion du presse-papiers
+
+### v1.1 — priorité immédiate après le v1
+
+- **Import depuis d'autres gestionnaires** (Bitwarden, 1Password, KeePass, Proton Pass, Chrome). Sans lui, la migration se fait entrée par entrée, ce qui en pratique empêche l'abandon effectif de l'outil précédent. Écarté du v1 à la demande de l'utilisateur, mais identifié comme le premier manque à combler.
+
+### Ultérieur
+
+- Cartes bancaires et identités, avec autofill des formulaires de paiement
+- Second facteur matériel (YubiKey) en keyslot supplémentaire
+- Durcissement P2 : agent en processus à jeton restreint, protections anti-injection
+- Passkeys / WebAuthn
+- Autres plateformes
+
+### Explicitement exclu
+
+- Synchronisation native, compte utilisateur, backend
+- Tout appel réseau, y compris télémétrie, vérification de mise à jour et récupération de favicons
+- Coffres cachés et déni plausible
+- Questions secrètes ou tout autre chemin de récupération sans secret
+
+---
+
+## 11. Séquencement d'implémentation
+
+Le v1 couvre cinq composants et dépasse la taille d'un plan d'implémentation unique. Il se découpe en cinq jalons, chacun donnant lieu à son propre plan et à son propre cycle de développement. Chaque jalon est fonctionnel et testable seul.
+
+| Jalon | Contenu | Critère de fin |
+|---|---|---|
+| **J1 — `sidvault-core`** | Crypto, keyslots, format de fichier, modèle de données, générateur, TOTP | Un coffre se crée, se chiffre, se déchiffre et se modifie via des tests. Fuzzing et vecteurs de référence au vert. |
+| **J2 — `sidvault-agent`** | Processus résident, machine à états de verrouillage, named pipe, sauvegardes, fenêtre de déverrouillage Win32, barre système | L'agent démarre à l'ouverture de session, se déverrouille, se verrouille sur tous les déclencheurs, et répond au pipe. |
+| **J3 — `sidvault-ui`** | Interface Tauri : liste, recherche, création et édition, générateur, TOTP, kit de récupération, enrôlement de machine | Le coffre est pleinement utilisable sans navigateur. |
+| **J4 — `sidvault-proxy` + extension** | Native messaging, règles d'origine, détection de champs, autofill sur geste | L'autofill fonctionne sur un corpus de sites réels. La table anti-phishing est au vert. |
+| **J5 — proposition d'enregistrement et distribution** | Détection de soumission, création et mise à jour d'entrées, installeur, manifeste d'empreintes | Installation propre sur une machine vierge, cycle complet de bout en bout. |
+
+L'ordre est contraint par les dépendances : J1 est requis par tout le reste, J2 par J3 et J4, J4 par J5. J1 est le seul jalon dont une erreur serait coûteuse à corriger après coup, ce qui justifie l'effort de test qui lui est consacré.
+
+---
+
+## 12. Engagements liés à l'open source
+
+- **Zéro appel réseau, vérifiable en quelques minutes par un auditeur.** C'est ce qui rend la promesse crédible.
+- **Format de fichier documenté publiquement**, accompagné d'un script de déchiffrement de référence autonome. Personne ne doit dépendre du binaire du projet pour récupérer ses propres mots de passe.
+- **Builds reproductibles**, permettant de vérifier que le binaire publié correspond au code publié.
+- **Sécurité par conception publique.** Rien dans ce design ne repose sur le secret du code.
+
+---
+
+## 13. Décisions restant à prendre
+
+Ces points n'ont aucun effet sur l'architecture et seront tranchés au moment de la publication :
+
+- **Licence.** GPLv3 recommandée (comme KeePassXC et Bitwarden), afin qu'aucun fork propriétaire modifié ne puisse être redistribué sans son code source.
+- **Distribution.** SmartScreen affichera un avertissement tant que le binaire n'a pas acquis de réputation. Contournements possibles ultérieurement : publication via winget, ou Azure Trusted Signing (~10 $/mois, accessible aux particuliers).
+- **Langue du dépôt.** La présente spécification est en français. Une publication internationale supposera une traduction du README, de la documentation de format et des messages d'interface.

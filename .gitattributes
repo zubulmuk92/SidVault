@@ -1,0 +1,8 @@
+# Normalize line endings: LF in the repository, native in the working tree.
+* text=auto eol=lf
+
+# Binary assets and test fixtures must never be normalized.
+*.png binary
+*.ico binary
+*.pdf binary
+*.svault binary

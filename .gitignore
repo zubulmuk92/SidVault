@@ -1,0 +1,35 @@
+# Rust
+/target/
+**/*.rs.bk
+*.pdb
+
+# Tauri
+/crates/sidvault-ui/target/
+/crates/sidvault-ui/gen/
+
+# Node / frontend
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# Fuzzing
+fuzz/target/
+fuzz/corpus/
+fuzz/artifacts/
+
+# IDE
+.vscode/
+.idea/
+*.iml
+
+# Windows
+Thumbs.db
+Desktop.ini
+
+# Secrets and user data — must never be committed
+*.svault
+*.svault.bak
+*.keyfile
+recovery-kit*.pdf
+recovery-kit*.png
