@@ -9,6 +9,8 @@ pub mod header;
 
 use std::collections::BTreeMap;
 
+use zeroize::Zeroize;
+
 use crate::crypto::aead::{random_nonce, TAG_LEN};
 use crate::crypto::kdf::Argon2Params;
 use crate::error::{Error, Result};
@@ -148,6 +150,23 @@ impl core::fmt::Debug for UnlockedVault {
     }
 }
 
+impl Drop for UnlockedVault {
+    /// Efface l'index déchiffré à la destruction.
+    ///
+    /// `open_index` efface déjà son tampon CBOR transitoire, mais le
+    /// résultat désérialisé — titre, URLs, nom d'utilisateur, dossier et
+    /// étiquettes de chaque entrée — vit ensuite dans `metas` tant que le
+    /// coffre reste déverrouillé. Sans cet effacement explicite, l'état
+    /// « Verrouillé » de la spec (§7.2), censé ne détenir « rien », laisse
+    /// en réalité l'index complet sur le tas, libéré mais non recouvert.
+    /// `vault_key` s'efface déjà seul (`ZeroizeOnDrop`), et `records` ne
+    /// contient que du texte chiffré : rien d'autre n'a besoin d'effacement
+    /// ici.
+    fn drop(&mut self) {
+        self.metas.zeroize();
+    }
+}
+
 impl UnlockedVault {
     /// Crée un coffre vide.
     ///
@@ -247,6 +266,14 @@ impl UnlockedVault {
     ///
     /// N'affecte ni l'index ni les corps d'entrées : l'AAD des données ne
     /// dépend pas des keyslots (spec §4.2).
+    ///
+    /// Refuse un second keyslot `PasswordKeyfile` ou `Recovery` : ce sont
+    /// des facteurs singuliers, dont la rotation a chacune sa propre
+    /// méthode dédiée (`change_master_password` ; le renouvellement de la
+    /// clé de récupération est différé au jalon suivant). En laisser
+    /// survivre un second — l'ancien, potentiellement compromis — à côté du
+    /// nouveau viderait la rotation de son intérêt. Les slots `Machine`
+    /// restent librement ajoutables : chaque machine enrôlée a le sien.
     pub fn add_keyslot(
         &mut self,
         credentials: &Credentials,
@@ -257,6 +284,12 @@ impl UnlockedVault {
         if self.header.keyslots.len() >= MAX_KEYSLOTS {
             return Err(Error::TooManyKeyslots);
         }
+        let kind = credentials.kind();
+        if matches!(kind, KeyslotKind::PasswordKeyfile | KeyslotKind::Recovery)
+            && self.header.keyslots.iter().any(|s| s.kind == kind)
+        {
+            return Err(Error::DuplicateKeyslotKind);
+        }
         let slot = Keyslot::create(
             credentials, &self.vault_key, argon2, label_id, &self.header.aad_core(), rng,
         )?;
@@ -264,11 +297,31 @@ impl UnlockedVault {
         Ok(())
     }
 
-    /// Retire un keyslot, sauf s'il est le dernier.
+    /// Retire un keyslot.
+    ///
+    /// Refuse toute suppression hors bornes ([`Error::NoSuchKeyslot`]), et
+    /// toute suppression qui laisserait le coffre sans aucun keyslot
+    /// `PasswordKeyfile` ni `Recovery` restant ([`Error::WouldStrandVault`]).
+    /// Sur une machine non enrôlée, seul `PasswordKeyfile` ouvre le coffre
+    /// (spec §4.3) ; sans lui ni la clé de récupération (spec §2), un
+    /// coffre qui ne conserverait plus que des slots `Machine` mourrait
+    /// avec la carte mère, par construction, sans porte de secours.
     pub fn remove_keyslot(&mut self, position: usize) -> Result<()> {
-        if position >= self.header.keyslots.len() || self.header.keyslots.len() <= 1 {
-            return Err(Error::Malformed);
+        if position >= self.header.keyslots.len() {
+            return Err(Error::NoSuchKeyslot);
         }
+
+        let survivrait = |kind: KeyslotKind| {
+            self.header
+                .keyslots
+                .iter()
+                .enumerate()
+                .any(|(i, s)| i != position && s.kind == kind)
+        };
+        if !survivrait(KeyslotKind::PasswordKeyfile) && !survivrait(KeyslotKind::Recovery) {
+            return Err(Error::WouldStrandVault);
+        }
+
         self.header.keyslots.remove(position);
         Ok(())
     }
@@ -475,17 +528,22 @@ mod tests {
 
     #[test]
     fn le_changement_de_mot_de_passe_neutralise_tout_ancien_slot() {
-        // `add_keyslot` accepte des `Credentials::PasswordKeyfile` : un
-        // coffre peut donc porter plusieurs slots de ce type. Le changement
-        // de mot de passe doit tous les neutraliser, pas seulement le
-        // premier trouvé.
+        // `add_keyslot` refuse désormais un second slot `PasswordKeyfile`
+        // (voir `ajouter_un_second_slot_mot_de_passe_est_refuse`) : ce n'est
+        // donc plus la voie publique par laquelle un tel doublon peut
+        // apparaître. Mais un fichier produit par une version antérieure de
+        // ce format — avant cette restriction — pourrait encore en porter
+        // un ; on construit ce cas directement sur le champ privé du header
+        // pour vérifier que `change_master_password` continue de tous les
+        // neutraliser, pas seulement le premier trouvé.
         let mut rng = TestRng::new(16);
         let (mut coffre, _) = nouveau(&mut rng);
         let second: &[u8] = b"un deuxieme mot de passe maitre";
-        coffre.add_keyslot(
+        let slot_second = Keyslot::create(
             &Credentials::PasswordKeyfile { password: second, keyfile: KEYFILE },
-            params(), 0, &mut rng,
+            &coffre.vault_key, params(), 0, &coffre.header.aad_core(), &mut rng,
         ).unwrap();
+        coffre.header.keyslots.push(slot_second);
 
         coffre.change_master_password(b"le nouveau mot de passe", KEYFILE, params(), &mut rng)
             .unwrap();
@@ -537,9 +595,63 @@ mod tests {
     fn retirer_le_dernier_keyslot_est_refuse() {
         let mut rng = TestRng::new(9);
         let (mut coffre, _) = nouveau(&mut rng);
+        // Retire la récupération : le mot de passe + fichier-clé suffit
+        // encore, ce retrait est donc légitime.
         coffre.remove_keyslot(1).unwrap();
-        assert_eq!(coffre.remove_keyslot(0).unwrap_err(), Error::Malformed);
-        assert_eq!(coffre.remove_keyslot(5).unwrap_err(), Error::Malformed);
+        // Il ne reste que le slot mot de passe + fichier-clé : le retirer
+        // stranderait le coffre, pas juste une position hors bornes.
+        assert_eq!(coffre.remove_keyslot(0).unwrap_err(), Error::WouldStrandVault);
+        assert_eq!(coffre.remove_keyslot(5).unwrap_err(), Error::NoSuchKeyslot);
+    }
+
+    #[test]
+    fn retirer_le_dernier_mot_de_passe_ou_recuperation_est_refuse_meme_avec_un_slot_machine() {
+        // Un coffre qui ne conserverait que des slots `Machine` est
+        // inouvrable sur une machine non enrôlée (spec §4.3) et non
+        // récupérable via le kit papier (spec §2) : c'est un coffre mort,
+        // pas un cas d'usage légitime.
+        let mut rng = TestRng::new(22);
+        let (mut coffre, _) = nouveau(&mut rng);
+        let machine = Credentials::Machine { password: MDP, machine_secret: &[0xAB; 32] };
+        coffre.add_keyslot(&machine, params(), 1, &mut rng).unwrap();
+        // Ordre des slots : [PasswordKeyfile, Recovery, Machine].
+        coffre.remove_keyslot(1).unwrap(); // Recovery : le mot de passe suffit encore.
+        assert_eq!(
+            coffre.remove_keyslot(0).unwrap_err(),
+            Error::WouldStrandVault,
+            "il ne resterait qu'un slot Machine"
+        );
+    }
+
+    #[test]
+    fn ajouter_un_second_slot_mot_de_passe_est_refuse() {
+        // `change_master_password` est la voie dédiée à la rotation ; un
+        // second slot `PasswordKeyfile` ajouté à côté du premier laisserait
+        // un ancien mot de passe potentiellement compromis encore valide.
+        let mut rng = TestRng::new(23);
+        let (mut coffre, _) = nouveau(&mut rng);
+        let second =
+            Credentials::PasswordKeyfile { password: b"un second mot de passe maitre", keyfile: KEYFILE };
+        assert_eq!(
+            coffre.add_keyslot(&second, params(), 0, &mut rng).unwrap_err(),
+            Error::DuplicateKeyslotKind
+        );
+    }
+
+    #[test]
+    fn ajouter_un_second_slot_de_recuperation_est_refuse() {
+        // Un second kit de récupération laisserait le premier — celui que
+        // l'utilisateur régénère précisément parce qu'il a peut-être fuité —
+        // pleinement valide.
+        let mut rng = TestRng::new(24);
+        let (mut coffre, _) = nouveau(&mut rng);
+        let cle = generate_recovery_key(&mut rng);
+        assert_eq!(
+            coffre
+                .add_keyslot(&Credentials::Recovery { key: &cle }, params(), 0, &mut rng)
+                .unwrap_err(),
+            Error::DuplicateKeyslotKind
+        );
     }
 
     #[test]

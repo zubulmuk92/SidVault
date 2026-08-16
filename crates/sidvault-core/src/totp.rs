@@ -7,6 +7,7 @@ use data_encoding::BASE32_NOPAD;
 use hmac::{Hmac, Mac};
 use sha1::Sha1;
 use sha2::{Sha256, Sha512};
+use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::model::{TotpAlgorithm, TotpConfig};
@@ -90,18 +91,22 @@ pub fn seconds_remaining(config: &TotpConfig, unix_seconds: i64) -> Result<u32> 
 ///
 /// Tolère les minuscules, les espaces, les tirets `-` et le remplissage
 /// `=`, que les émetteurs présentent de façon très variable.
-pub fn decode_base32_secret(saisie: &str) -> Result<Vec<u8>> {
-    let normalise: String = saisie
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != '=' && *c != '-')
-        .map(|c| c.to_ascii_uppercase())
-        .collect();
+pub fn decode_base32_secret(saisie: &str) -> Result<Zeroizing<Vec<u8>>> {
+    // Forme Base32 du même secret que la sortie : à effacer au même titre.
+    let normalise: Zeroizing<String> = Zeroizing::new(
+        saisie
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '=' && *c != '-')
+            .map(|c| c.to_ascii_uppercase())
+            .collect(),
+    );
 
     if normalise.is_empty() {
         return Err(Error::InvalidGeneratorParams);
     }
     BASE32_NOPAD
         .decode(normalise.as_bytes())
+        .map(Zeroizing::new)
         .map_err(|_| Error::InvalidGeneratorParams)
 }
 
@@ -129,7 +134,14 @@ pub fn parse_otpauth_uri(uri: &str) -> Result<(String, TotpConfig)> {
     for paire in requete.split('&') {
         let (cle, valeur) = paire.split_once('=').ok_or(Error::InvalidGeneratorParams)?;
         match cle.to_ascii_lowercase().as_str() {
-            "secret" => secret = Some(decode_base32_secret(valeur)?),
+            "secret" => {
+                // `TotpConfig.secret` est un `Vec<u8>` ordinaire (déjà
+                // `ZeroizeOnDrop` via `TotpConfig`) : on sort le contenu du
+                // tampon `Zeroizing` sans le copier, par échange avec un
+                // vecteur vide, pour ne pas laisser traîner de doublon en clair.
+                let mut decode = decode_base32_secret(valeur)?;
+                secret = Some(std::mem::take(&mut *decode));
+            }
             "digits" => {
                 digits = valeur.parse().map_err(|_| Error::InvalidGeneratorParams)?;
             }
@@ -261,12 +273,12 @@ mod tests {
     fn decodage_base32_du_secret() {
         // "12345678901234567890" en Base32.
         assert_eq!(
-            decode_base32_secret("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").unwrap(),
+            *decode_base32_secret("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").unwrap(),
             b"12345678901234567890".to_vec()
         );
         // Tolérance : minuscules, espaces, remplissage.
         assert_eq!(
-            decode_base32_secret("gezd gnbv gy3t qojq gezd gnbv gy3t qojq").unwrap(),
+            *decode_base32_secret("gezd gnbv gy3t qojq gezd gnbv gy3t qojq").unwrap(),
             b"12345678901234567890".to_vec()
         );
         assert!(decode_base32_secret("").is_err());

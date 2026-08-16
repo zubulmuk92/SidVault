@@ -8,6 +8,8 @@
 //! c'est ainsi que l'EFF la publie. C'est pourquoi le séparateur par défaut
 //! n'est pas `-` (voir [`PassphrasePolicy::separator`]).
 
+use zeroize::Zeroizing;
+
 use crate::error::{Error, Result};
 use crate::rng::{random_below, Rng};
 
@@ -62,7 +64,7 @@ pub fn passphrase_entropy_bits(policy: &PassphrasePolicy) -> f64 {
 }
 
 /// Tire une phrase de passe respectant la politique.
-pub fn generate_passphrase(policy: &PassphrasePolicy, rng: &mut impl Rng) -> Result<String> {
+pub fn generate_passphrase(policy: &PassphrasePolicy, rng: &mut impl Rng) -> Result<Zeroizing<String>> {
     if policy.word_count == 0 || policy.word_count > MOTS_MAX {
         return Err(Error::InvalidGeneratorParams);
     }
@@ -71,7 +73,7 @@ pub fn generate_passphrase(policy: &PassphrasePolicy, rng: &mut impl Rng) -> Res
         return Err(Error::InvalidGeneratorParams);
     }
 
-    let mut sortie = String::new();
+    let mut sortie = Zeroizing::new(String::new());
     for i in 0..policy.word_count {
         if i > 0 {
             sortie.push(policy.separator);
@@ -123,16 +125,23 @@ mod tests {
         for nombre in [4usize, 6, 8, 12] {
             let p = PassphrasePolicy { word_count: nombre, ..Default::default() };
             let phrase = generate_passphrase(&p, &mut rng).unwrap();
-            assert_eq!(phrase.split('.').count(), nombre, "obtenu : {phrase}");
+            assert_eq!(phrase.split('.').count(), nombre, "obtenu : {}", *phrase);
         }
     }
 
     #[test]
     fn separateur_respecte() {
+        // Séparateur volontairement distinct du défaut (`.`) : sans cela, ce
+        // test passerait même si le champ `separator` était ignoré.
         let mut rng = TestRng::new(2);
-        let p = PassphrasePolicy { separator: '.', word_count: 5, ..Default::default() };
+        let p = PassphrasePolicy { separator: ':', word_count: 5, ..Default::default() };
         let phrase = generate_passphrase(&p, &mut rng).unwrap();
-        assert_eq!(phrase.split('.').count(), 5, "obtenu : {phrase}");
+        assert_eq!(phrase.split(':').count(), 5, "obtenu : {}", *phrase);
+        assert!(
+            !phrase.contains('.'),
+            "le séparateur par défaut '.' apparaît alors que ':' était demandé : {}",
+            *phrase
+        );
     }
 
     #[test]
@@ -146,9 +155,9 @@ mod tests {
             for mot in phrase.split('.') {
                 let nu = mot.trim_end_matches(|c: char| c.is_ascii_digit());
                 let premier = nu.chars().next().unwrap();
-                assert!(premier.is_ascii_uppercase(), "non capitalisé : {phrase}");
+                assert!(premier.is_ascii_uppercase(), "non capitalisé : {}", *phrase);
             }
-            assert!(phrase.ends_with(|c: char| c.is_ascii_digit()), "sans chiffre : {phrase}");
+            assert!(phrase.ends_with(|c: char| c.is_ascii_digit()), "sans chiffre : {}", *phrase);
         }
     }
 

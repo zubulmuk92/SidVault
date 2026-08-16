@@ -53,6 +53,27 @@ pub enum Error {
     /// Paramètre de génération incohérent (longueur nulle, jeu de caractères vide…).
     #[error("paramètres de génération invalides")]
     InvalidGeneratorParams,
+
+    /// Aucun keyslot n'existe à la position demandée.
+    #[error("aucun keyslot n'existe à cette position")]
+    NoSuchKeyslot,
+
+    /// Retirer ce keyslot laisserait le coffre sans aucun moyen d'ouverture
+    /// depuis une machine non enrôlée ni via le kit de récupération.
+    #[error(
+        "retirer ce keyslot ne laisserait plus aucun moyen d'ouvrir le coffre depuis une autre \
+         machine ni de le récupérer : conservez au moins un mot de passe + fichier-clé ou une \
+         clé de récupération avant de continuer"
+    )]
+    WouldStrandVault,
+
+    /// Un keyslot mot de passe + fichier-clé ou de récupération existe déjà :
+    /// ces types ne peuvent être présents qu'une seule fois à la fois.
+    #[error(
+        "un keyslot de ce type existe déjà dans ce coffre ; utilisez le renouvellement dédié \
+         plutôt que d'en ajouter un second"
+    )]
+    DuplicateKeyslotKind,
 }
 
 /// Alias de résultat de la crate.

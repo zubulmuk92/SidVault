@@ -1,5 +1,7 @@
 //! Générateur de mots de passe aléatoires.
 
+use zeroize::{Zeroize, Zeroizing};
+
 use crate::error::{Error, Result};
 use crate::rng::{random_below, Rng};
 
@@ -82,7 +84,7 @@ pub fn entropy_bits(policy: &PasswordPolicy) -> f64 {
 ///
 /// Garantit au moins un caractère de chaque classe activée, puis mélange
 /// l'ensemble pour qu'aucune position ne soit prévisible.
-pub fn generate_password(policy: &PasswordPolicy, rng: &mut impl Rng) -> Result<String> {
+pub fn generate_password(policy: &PasswordPolicy, rng: &mut impl Rng) -> Result<Zeroizing<String>> {
     let classes = policy.classes();
     if classes.is_empty()
         || policy.length == 0
@@ -111,7 +113,11 @@ pub fn generate_password(policy: &PasswordPolicy, rng: &mut impl Rng) -> Result<
         sortie.swap(i, j);
     }
 
-    Ok(sortie.into_iter().collect())
+    let mot_de_passe = Zeroizing::new(sortie.iter().collect::<String>());
+    // Ce tampon intermédiaire porte le mot de passe en clair au même titre
+    // que la sortie : `Vec<char>` n'offre aucune garantie d'effacement.
+    sortie.zeroize();
+    Ok(mot_de_passe)
 }
 
 #[cfg(test)]
@@ -134,10 +140,10 @@ mod tests {
         let p = PasswordPolicy { length: 8, ..Default::default() };
         for _ in 0..500 {
             let m = generate_password(&p, &mut rng).unwrap();
-            assert!(m.chars().any(|c| c.is_ascii_lowercase()), "pas de minuscule : {m}");
-            assert!(m.chars().any(|c| c.is_ascii_uppercase()), "pas de majuscule : {m}");
-            assert!(m.chars().any(|c| c.is_ascii_digit()), "pas de chiffre : {m}");
-            assert!(m.chars().any(|c| SYMBOLES.contains(c)), "pas de symbole : {m}");
+            assert!(m.chars().any(|c| c.is_ascii_lowercase()), "pas de minuscule : {}", *m);
+            assert!(m.chars().any(|c| c.is_ascii_uppercase()), "pas de majuscule : {}", *m);
+            assert!(m.chars().any(|c| c.is_ascii_digit()), "pas de chiffre : {}", *m);
+            assert!(m.chars().any(|c| SYMBOLES.contains(c)), "pas de symbole : {}", *m);
         }
     }
 
@@ -150,7 +156,7 @@ mod tests {
         };
         for _ in 0..200 {
             let m = generate_password(&p, &mut rng).unwrap();
-            assert!(m.chars().all(|c| c.is_ascii_lowercase()), "classe interdite : {m}");
+            assert!(m.chars().all(|c| c.is_ascii_lowercase()), "classe interdite : {}", *m);
         }
     }
 
@@ -161,7 +167,7 @@ mod tests {
         for _ in 0..200 {
             let m = generate_password(&p, &mut rng).unwrap();
             for c in AMBIGUS.chars() {
-                assert!(!m.contains(c), "caractère ambigu {c} dans {m}");
+                assert!(!m.contains(c), "caractère ambigu {c} dans {}", *m);
             }
         }
     }
@@ -221,7 +227,8 @@ mod tests {
     fn entropie_coherente() {
         let p = PasswordPolicy { length: 20, ..Default::default() };
         let bits = entropy_bits(&p);
-        // 26 + 26 + 10 + 29 symboles = 91 caractères, soit ~6,5 bits chacun.
+        // 26 + 26 + 10 + 28 symboles = 90 caractères, soit ~6,49 bits chacun ;
+        // 20 × log2(90) ≈ 129,8 bits.
         assert!(bits > 125.0 && bits < 135.0, "entropie obtenue : {bits}");
         assert_eq!(entropy_bits(&PasswordPolicy { length: 0, ..Default::default() }), 0.0);
     }

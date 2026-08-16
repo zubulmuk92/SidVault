@@ -106,7 +106,7 @@ impl Credentials<'_> {
 }
 
 /// Une enveloppe de la clé de coffre.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Keyslot {
     /// Méthode de déverrouillage.
     pub kind: KeyslotKind,
@@ -120,6 +120,24 @@ pub struct Keyslot {
     pub wrapped: [u8; WRAPPED_LEN],
     /// Identifiant de machine pour un slot `Machine`, zéro sinon.
     pub label_id: u64,
+}
+
+impl core::fmt::Debug for Keyslot {
+    /// Masque `salt`, `nonce` et `wrapped` : un `LockedVault` peut se
+    /// retrouver dans un journal, et ces trois champs sont tout ce qu'il
+    /// faut, hors ligne, pour attaquer ce keyslot précis (spec §8).
+    /// `kind`, `argon2` et `label_id` restent lisibles : ils ne sont pas
+    /// sensibles et servent au diagnostic.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Keyslot")
+            .field("kind", &self.kind)
+            .field("argon2", &self.argon2)
+            .field("label_id", &self.label_id)
+            .field("salt", &"[REDACTED]")
+            .field("nonce", &"[REDACTED]")
+            .field("wrapped", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl Keyslot {
@@ -494,6 +512,29 @@ mod tests {
         record[12..16].copy_from_slice(&1u32.to_le_bytes());
         record[120] = 1;
         assert_eq!(Keyslot::from_record(&record), Err(Error::Malformed));
+    }
+
+    /// `LockedVault` dérive `Debug` et peut atterrir dans un journal : un
+    /// `Keyslot` ne doit jamais y révéler son sel, son nonce ou sa clé de
+    /// coffre enveloppée, faute de quoi le journal livre à lui seul la
+    /// moitié sécurité-critique du fichier coffre.
+    #[test]
+    fn debug_de_keyslot_ne_revele_pas_ses_octets() {
+        let mut rng = TestRng::new(21);
+        let vault_key = random_key(&mut rng);
+        let creds = Credentials::PasswordKeyfile { password: b"mdp", keyfile: &[7u8; 32] };
+        let slot = Keyslot::create(&creds, &vault_key, params(), 0, AAD, &mut rng).unwrap();
+
+        let rendu = format!("{slot:?}");
+        assert!(rendu.contains("REDACTED"), "rendu : {rendu}");
+
+        let hex = |octets: &[u8]| octets.iter().map(|o| format!("{o:02x}")).collect::<String>();
+        assert!(
+            !rendu.contains(&hex(&slot.wrapped)),
+            "la clé de coffre enveloppée a fuité dans Debug : {rendu}"
+        );
+        assert!(!rendu.contains(&hex(&slot.salt)), "le sel a fuité dans Debug : {rendu}");
+        assert!(!rendu.contains(&hex(&slot.nonce)), "le nonce a fuité dans Debug : {rendu}");
     }
 
     #[test]

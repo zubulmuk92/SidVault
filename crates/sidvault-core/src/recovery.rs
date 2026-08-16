@@ -5,6 +5,7 @@
 
 use data_encoding::BASE32_NOPAD;
 use sha2::{Digest, Sha256};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{Error, Result};
 use crate::rng::{random_array, Rng};
@@ -33,19 +34,21 @@ fn empreinte(key: &RecoveryKey) -> [u8; CHECKSUM_LEN] {
 }
 
 /// Encode la clé pour impression : 8 groupes de 7 caractères séparés par des tirets.
-pub fn encode_recovery_key(key: &RecoveryKey) -> String {
-    let mut charge = Vec::with_capacity(32 + CHECKSUM_LEN);
+pub fn encode_recovery_key(key: &RecoveryKey) -> Zeroizing<String> {
+    let mut charge: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::with_capacity(32 + CHECKSUM_LEN));
     charge.extend_from_slice(key.expose());
     charge.extend_from_slice(&empreinte(key));
 
-    let brut = BASE32_NOPAD.encode(&charge);
+    let brut: Zeroizing<String> = Zeroizing::new(BASE32_NOPAD.encode(&charge));
     debug_assert_eq!(brut.len(), CARACTERES);
 
-    brut.as_bytes()
-        .chunks(TAILLE_GROUPE)
-        .map(|c| core::str::from_utf8(c).expect("Base32 est de l'ASCII"))
-        .collect::<Vec<_>>()
-        .join("-")
+    Zeroizing::new(
+        brut.as_bytes()
+            .chunks(TAILLE_GROUPE)
+            .map(|c| core::str::from_utf8(c).expect("Base32 est de l'ASCII"))
+            .collect::<Vec<_>>()
+            .join("-"),
+    )
 }
 
 /// Analyse une clé recopiée à la main.
@@ -54,19 +57,23 @@ pub fn encode_recovery_key(key: &RecoveryKey) -> String {
 /// saisie dont l'empreinte ne correspond pas — une faute de frappe est
 /// signalée plutôt que de produire silencieusement une clé fausse.
 pub fn parse_recovery_key(saisie: &str) -> Result<RecoveryKey> {
-    let normalise: String = saisie
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != '-')
-        .map(|c| c.to_ascii_uppercase())
-        .collect();
+    let normalise: Zeroizing<String> = Zeroizing::new(
+        saisie
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '-')
+            .map(|c| c.to_ascii_uppercase())
+            .collect(),
+    );
 
     if normalise.len() != CARACTERES {
         return Err(Error::MalformedRecoveryKey);
     }
 
-    let charge = BASE32_NOPAD
-        .decode(normalise.as_bytes())
-        .map_err(|_| Error::MalformedRecoveryKey)?;
+    let charge: Zeroizing<Vec<u8>> = Zeroizing::new(
+        BASE32_NOPAD
+            .decode(normalise.as_bytes())
+            .map_err(|_| Error::MalformedRecoveryKey)?,
+    );
 
     if charge.len() != 32 + CHECKSUM_LEN {
         return Err(Error::MalformedRecoveryKey);
@@ -75,6 +82,9 @@ pub fn parse_recovery_key(saisie: &str) -> Result<RecoveryKey> {
     let mut octets = [0u8; 32];
     octets.copy_from_slice(&charge[..32]);
     let key = RecoveryKey::new(octets);
+    // Effacé après construction de `key` : la clé doit être bâtie à partir
+    // d'octets encore vivants, pas d'un tampon déjà remis à zéro.
+    octets.zeroize();
 
     if empreinte(&key) != charge[32..] {
         return Err(Error::MalformedRecoveryKey);
@@ -92,8 +102,8 @@ mod tests {
         let k = generate_recovery_key(&mut TestRng::new(1));
         let s = encode_recovery_key(&k);
         let groupes: Vec<&str> = s.split('-').collect();
-        assert_eq!(groupes.len(), 8, "obtenu : {s}");
-        assert!(groupes.iter().all(|g| g.len() == 7), "obtenu : {s}");
+        assert_eq!(groupes.len(), 8, "obtenu : {}", *s);
+        assert!(groupes.iter().all(|g| g.len() == 7), "obtenu : {}", *s);
         assert_eq!(s.len(), 8 * 7 + 7);
     }
 
@@ -102,7 +112,11 @@ mod tests {
         let k = generate_recovery_key(&mut TestRng::new(2));
         let s = encode_recovery_key(&k);
         for c in s.chars().filter(|c| *c != '-') {
-            assert!(c.is_ascii_uppercase() || ('2'..='7').contains(&c), "caractère {c} dans {s}");
+            assert!(
+                c.is_ascii_uppercase() || ('2'..='7').contains(&c),
+                "caractère {c} dans {}",
+                *s
+            );
         }
     }
 
@@ -122,7 +136,7 @@ mod tests {
             canonique.to_lowercase(),
             canonique.replace('-', ""),
             canonique.replace('-', " "),
-            format!("  {canonique}  "),
+            format!("  {}  ", *canonique),
             canonique.replace('-', " - "),
         ] {
             assert_eq!(parse_recovery_key(&variante).unwrap(), k, "variante : {variante}");

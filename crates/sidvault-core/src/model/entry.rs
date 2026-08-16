@@ -1,6 +1,7 @@
 //! Entrées du coffre : métadonnées indexées et corps secret.
 
 use serde::{Deserialize, Serialize};
+use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 pub use super::ids::{EntryId, VaultId};
@@ -19,11 +20,13 @@ pub enum EntryKind {
 /// L'index est déchiffré en bloc à l'ouverture du coffre, la recherche
 /// instantanée l'exigeant. Ces champs sont donc en mémoire dès le
 /// déverrouillage — aucun secret ne doit y figurer.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize)]
 pub struct EntryMeta {
     /// Identifiant stable de l'entrée.
+    #[zeroize(skip)]
     pub id: EntryId,
     /// Nature de l'entrée.
+    #[zeroize(skip)]
     pub kind: EntryKind,
     /// Titre affiché.
     pub title: String,
@@ -37,8 +40,10 @@ pub struct EntryMeta {
     /// Étiquettes libres.
     pub tags: Vec<String>,
     /// Date de création, en millisecondes Unix, fournie par l'appelant.
+    #[zeroize(skip)]
     pub created_at: i64,
     /// Date de dernière modification, en millisecondes Unix.
+    #[zeroize(skip)]
     pub updated_at: i64,
 }
 
@@ -54,7 +59,7 @@ pub enum TotpAlgorithm {
 }
 
 /// Paramètres d'un générateur TOTP.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct TotpConfig {
     /// Secret partagé, déjà décodé depuis sa représentation Base32.
     pub secret: Vec<u8>,
@@ -80,8 +85,23 @@ impl core::fmt::Debug for TotpConfig {
     }
 }
 
+/// Compare deux `TotpConfig` en temps constant sur le secret.
+///
+/// Le secret TOTP est comparé au moins une fois par remplissage réussi
+/// (spec §6.5) : une comparaison à court-circuit trahirait progressivement
+/// son contenu par le temps de réponse, comme pour `SecretBytes`/`SecretVec`
+/// (voir `secret.rs`).
+impl PartialEq for TotpConfig {
+    fn eq(&self, other: &Self) -> bool {
+        bool::from(self.secret.ct_eq(&other.secret))
+            && self.digits == other.digits
+            && self.period_secs == other.period_secs
+            && self.algorithm == other.algorithm
+    }
+}
+
 /// Corps secret d'une entrée : chiffré individuellement, déchiffré à la demande.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct EntrySecret {
     /// Mot de passe, pour une entrée de type `Login`.
     pub password: Option<String>,
@@ -98,6 +118,36 @@ impl core::fmt::Debug for EntrySecret {
             .field("note", &self.note.as_ref().map(|_| "[REDACTED]"))
             .field("totp", &self.totp)
             .finish()
+    }
+}
+
+/// Compare deux champs optionnels secrets : présence d'abord, contenu en
+/// temps constant ensuite.
+///
+/// La présence (`Some`/`None`) est comparée normalement — ce n'est pas un
+/// secret de contenu — mais deux valeurs présentes ne doivent jamais être
+/// départagées par un court-circuit sur le premier octet différent.
+fn option_secret_eq(a: &Option<String>, b: &Option<String>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => bool::from(x.as_bytes().ct_eq(y.as_bytes())),
+        _ => false,
+    }
+}
+
+/// Spec §6.5 : l'agent compare un mot de passe soumis au mot de passe
+/// stocké pour décider entre « proposer une mise à jour » et « rester
+/// silencieux ». Une comparaison à court-circuit trahirait ce secret par le
+/// temps de réponse, comme pour `SecretBytes`/`SecretVec` (voir `secret.rs`).
+impl PartialEq for EntrySecret {
+    fn eq(&self, other: &Self) -> bool {
+        option_secret_eq(&self.password, &other.password)
+            && option_secret_eq(&self.note, &other.note)
+            && match (&self.totp, &other.totp) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a == b,
+                _ => false,
+            }
     }
 }
 
@@ -186,6 +236,34 @@ mod tests {
         let vid = VaultId::generate(&mut rng);
         assert_eq!(VaultId::from_bytes(*vid.as_bytes()), vid);
         assert_eq!(vid.as_bytes().len(), 32);
+    }
+
+    /// La comparaison en temps constant ne doit rien perdre en justesse :
+    /// une différence de contenu, de présence (`Some`/`None`) ou de secret
+    /// TOTP doit toujours être détectée.
+    #[test]
+    fn egalite_du_secret_reste_correcte_en_temps_constant() {
+        let (_, a) = exemple();
+        let (_, b) = exemple();
+        assert_eq!(a, b, "deux secrets identiques doivent rester égaux");
+
+        let mut mdp_different = a.clone();
+        mdp_different.password = Some("un-autre-mot-de-passe".to_owned());
+        assert_ne!(mdp_different, b, "un mot de passe différent doit être détecté");
+
+        let mut absent = a.clone();
+        absent.password = None;
+        assert_ne!(absent, b, "présence différente (Some vs None) doit être détectée");
+
+        let mut totp_different = a.clone();
+        if let Some(totp) = &mut totp_different.totp {
+            totp.secret = b"un secret totp entierement different".to_vec();
+        }
+        assert_ne!(totp_different, b, "un secret TOTP différent doit être détecté");
+
+        let mut sans_totp = a.clone();
+        sans_totp.totp = None;
+        assert_ne!(sans_totp, b, "absence de TOTP doit être détectée");
     }
 
     #[test]

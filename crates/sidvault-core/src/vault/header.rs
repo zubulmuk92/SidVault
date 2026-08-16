@@ -76,7 +76,24 @@ impl Header {
     }
 
     /// Sérialise l'en-tête.
+    ///
+    /// # Panics
+    ///
+    /// Panique si `self.keyslots.len() > MAX_KEYSLOTS`. C'est une erreur de
+    /// programmation sur des données que la crate a elle-même construites —
+    /// jamais une entrée à faire échouer proprement : sans ce garde-fou,
+    /// `self.keyslots.len() as u8` (position 12) et `encoded_len() as u16`
+    /// (position 10) tronqueraient silencieusement le nombre réel de
+    /// keyslots, et `decode` accepterait ensuite l'en-tête tronqué comme
+    /// s'il était cohérent. `assert!` plutôt que `debug_assert!` : un build
+    /// release ne doit pas pouvoir corrompre un coffre en silence.
     pub fn encode(&self) -> Vec<u8> {
+        assert!(
+            self.keyslots.len() <= MAX_KEYSLOTS,
+            "en-tête construit avec {} keyslots, au-delà du maximum admis ({MAX_KEYSLOTS}) : \
+             erreur de programmation dans le code appelant, pas une donnée à valider",
+            self.keyslots.len()
+        );
         let mut out = vec![0u8; self.encoded_len()];
         out[..8].copy_from_slice(&MAGIC);
         out[8..10].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
@@ -349,6 +366,18 @@ mod tests {
         );
         assert_eq!(&o[84..88], &[0u8; 4], "seconds octets réservés non nuls");
         assert_eq!(o.len(), HEADER_PREFIX_LEN + KEYSLOT_RECORD_LEN);
+    }
+
+    /// `encode` doit paniquer plutôt que produire un en-tête dont
+    /// `keyslot_count` (position 12, un `u8`) ou `header_len` (position 10,
+    /// un `u16`) mentirait silencieusement sur le nombre réel de keyslots.
+    #[test]
+    #[should_panic(expected = "keyslots")]
+    fn encoder_plus_que_le_maximum_de_keyslots_panique() {
+        let mut h = en_tete_exemple();
+        let modele = h.keyslots[0].clone();
+        h.keyslots = vec![modele; MAX_KEYSLOTS + 1];
+        let _ = h.encode();
     }
 
     #[test]
