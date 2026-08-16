@@ -66,6 +66,12 @@ impl LockedVault {
         Ok(Self { header, index_ciphertext, records })
     }
 
+    /// Nombre d'octets précédant le premier enregistrement d'entrée.
+    #[cfg(test)]
+    pub(crate) fn taille_avant_corps_pour_test(&self) -> usize {
+        self.header.encoded_len() + self.header.index_len as usize
+    }
+
     /// Types de keyslots présents, dans l'ordre du fichier.
     pub fn keyslot_kinds(&self) -> Vec<KeyslotKind> {
         self.header.keyslots.iter().map(|s| s.kind).collect()
@@ -105,11 +111,18 @@ impl LockedVault {
             &self.index_ciphertext,
         )?;
 
+        let nb_records = self.records.len();
         let records: BTreeMap<EntryId, EntryRecord> =
             self.records.into_iter().map(|r| (r.id, r)).collect();
 
-        // L'index et les corps doivent décrire exactement le même ensemble.
-        if records.len() != metas.len() || metas.iter().any(|m| !records.contains_key(&m.id)) {
+        // `collect` dans une BTreeMap déduplique en silence : sans cette
+        // comparaison, un fichier portant deux fois le même corps passerait
+        // le contrôle de cohérence en n'en gardant qu'un. L'index et les
+        // corps doivent décrire exactement le même ensemble, sans doublon.
+        if nb_records != records.len()
+            || records.len() != metas.len()
+            || metas.iter().any(|m| !records.contains_key(&m.id))
+        {
             return Err(Error::Malformed);
         }
 
@@ -263,7 +276,10 @@ impl UnlockedVault {
     /// Remplace le keyslot mot de passe + fichier-clé.
     ///
     /// Ne réécrit que 128 octets : la clé de coffre, elle, ne change jamais
-    /// (spec §4.2).
+    /// (spec §4.2). Tout autre slot `PasswordKeyfile` — l'API publique
+    /// permet d'en créer plusieurs via `add_keyslot` — est supprimé : le
+    /// laisser survivre permettrait à l'ancien mot de passe d'ouvrir encore
+    /// le coffre après le changement.
     pub fn change_master_password(
         &mut self,
         password: &[u8],
@@ -283,6 +299,13 @@ impl UnlockedVault {
             &self.vault_key, argon2, 0, &self.header.aad_core(), rng,
         )?;
         self.header.keyslots[position] = nouveau;
+
+        let mut i = 0usize;
+        self.header.keyslots.retain(|s| {
+            let garder = i == position || s.kind != KeyslotKind::PasswordKeyfile;
+            i += 1;
+            garder
+        });
         Ok(())
     }
 
@@ -299,6 +322,14 @@ impl UnlockedVault {
 
         self.header.index_len = index.len() as u64;
         self.header.entry_count = self.metas.len() as u32;
+
+        // Échouer à l'écriture plutôt que produire un fichier que `parse`
+        // refusera : le second cas ferait perdre le coffre en silence.
+        if self.header.index_len > header::MAX_INDEX_LEN
+            || self.header.entry_count > header::MAX_ENTRY_COUNT
+        {
+            return Err(Error::Malformed);
+        }
 
         let mut out = self.header.encode();
         out.extend_from_slice(&index);
@@ -443,6 +474,37 @@ mod tests {
     }
 
     #[test]
+    fn le_changement_de_mot_de_passe_neutralise_tout_ancien_slot() {
+        // `add_keyslot` accepte des `Credentials::PasswordKeyfile` : un
+        // coffre peut donc porter plusieurs slots de ce type. Le changement
+        // de mot de passe doit tous les neutraliser, pas seulement le
+        // premier trouvé.
+        let mut rng = TestRng::new(16);
+        let (mut coffre, _) = nouveau(&mut rng);
+        let second: &[u8] = b"un deuxieme mot de passe maitre";
+        coffre.add_keyslot(
+            &Credentials::PasswordKeyfile { password: second, keyfile: KEYFILE },
+            params(), 0, &mut rng,
+        ).unwrap();
+
+        coffre.change_master_password(b"le nouveau mot de passe", KEYFILE, params(), &mut rng)
+            .unwrap();
+        let octets = coffre.serialize(&mut rng).unwrap();
+        let verrouille = LockedVault::parse(&octets).unwrap();
+
+        assert!(verrouille.clone().unlock(&creds()).is_err(), "l'ancien mot de passe ouvre encore");
+        assert!(
+            verrouille.clone()
+                .unlock(&Credentials::PasswordKeyfile { password: second, keyfile: KEYFILE })
+                .is_err(),
+            "le second ancien mot de passe ouvre encore"
+        );
+        assert!(verrouille
+            .unlock(&Credentials::PasswordKeyfile { password: b"le nouveau mot de passe", keyfile: KEYFILE })
+            .is_ok());
+    }
+
+    #[test]
     fn suppression_d_entree() {
         let mut rng = TestRng::new(7);
         let (mut coffre, _) = nouveau(&mut rng);
@@ -508,6 +570,34 @@ mod tests {
         altere[16] ^= 0x01;
         let resultat = LockedVault::parse(&altere).and_then(|v| v.unlock(&creds()));
         assert!(resultat.is_err(), "identifiant de coffre falsifié et pourtant accepté");
+    }
+
+    #[test]
+    fn un_corps_duplique_est_rejete() {
+        // `collect` dans une `BTreeMap` déduplique en silence : sans
+        // comparer le nombre de corps lus au nombre d'ids distincts, un
+        // fichier portant deux fois le même enregistrement passerait le
+        // contrôle de cohérence.
+        let mut rng = TestRng::new(17);
+        let (mut coffre, _) = nouveau(&mut rng);
+        coffre.upsert(meta(&mut rng, "A"), &secret("x"), T0, &mut rng).unwrap();
+        let octets = coffre.serialize(&mut rng).unwrap();
+
+        // Le fichier contient un seul enregistrement, après l'en-tête et
+        // l'index. On le recopie et on annonce deux entrées.
+        let debut_corps = LockedVault::parse(&octets).unwrap().taille_avant_corps_pour_test();
+        let corps = octets[debut_corps..].to_vec();
+
+        let mut altere = octets.clone();
+        altere.extend_from_slice(&corps);
+        // entry_count est un u32 LE à l'offset 80 de l'en-tête.
+        altere[80..84].copy_from_slice(&2u32.to_le_bytes());
+
+        assert_eq!(
+            LockedVault::parse(&altere).and_then(|v| v.unlock(&creds())).unwrap_err(),
+            Error::Malformed,
+            "un corps dupliqué passe le contrôle de cohérence"
+        );
     }
 
     #[test]
