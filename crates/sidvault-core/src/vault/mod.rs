@@ -83,14 +83,15 @@ impl LockedVault {
 
     /// Compteur de génération porté par ce fichier.
     ///
-    /// À comparer par l'appelant à un état monotone qu'il conserve
-    /// **en dehors** de ce fichier (spec §4.6) : une génération inférieure à
-    /// la dernière connue signale un retour en arrière (rollback), qu'il
-    /// soit accidentel (mauvaise sauvegarde restaurée) ou malveillant. Ce
-    /// compteur, seul, ne fournit **pas** cette détection — un attaquant
-    /// capable d'écrire le fichier réécrit aussi son compteur de génération.
-    /// Il rend la détection possible pour un tiers qui garde une trace
-    /// externe, il ne l'assure pas par lui-même.
+    /// À comparer par l'appelant à un état qu'il conserve **en dehors** de
+    /// ce fichier (spec §4.6) : une génération inférieure à la dernière
+    /// connue signale un retour en arrière (rollback) accidentel — une
+    /// mauvaise sauvegarde restaurée — ou un malware local peu sophistiqué
+    /// qui l'ignore. Ce compteur **n'est pas une défense** contre un
+    /// attaquant local déterminé, qui réécrit son compteur de génération en
+    /// même temps que le reste du fichier : voir `docs/design.md` §4.6 pour
+    /// le détail de pourquoi aucun état externe résistant à cet attaquant
+    /// n'est disponible à un processus utilisateur sur Windows 11.
     pub fn generation(&self) -> u32 {
         self.header.generation
     }
@@ -242,11 +243,13 @@ impl UnlockedVault {
     /// [`serialize`](Self::serialize) l'incrémente avant de sceller l'index,
     /// donc un coffre créé puis sauvegardé une fois est à la génération `1`.
     ///
-    /// À comparer par l'appelant à un état monotone qu'il conserve **en
-    /// dehors** de ce fichier (spec §4.6) : ce compteur rend un retour en
-    /// arrière détectable pour qui garde une telle trace externe, il ne le
-    /// détecte pas lui-même — un attaquant capable d'écrire le fichier
-    /// réécrit aussi son compteur de génération.
+    /// À comparer par l'appelant à un état qu'il conserve **en dehors** de
+    /// ce fichier (spec §4.6) : ce compteur détecte un retour en arrière
+    /// accidentel — une mauvaise sauvegarde restaurée — ou un malware local
+    /// peu sophistiqué qui l'ignore. Ce n'est **pas** une défense contre un
+    /// attaquant local déterminé, qui réécrit son compteur de génération en
+    /// même temps que le reste du fichier : voir `docs/design.md` §4.6 pour
+    /// le détail.
     pub fn generation(&self) -> u32 {
         self.header.generation
     }
