@@ -6,13 +6,18 @@
 
 use crate::secret::Key;
 
-/// Source d'octets aléatoires de qualité cryptographique.
+/// Source d'octets aléatoires.
+///
+/// Le contrat se limite à remplir un tampon d'octets aléatoires ; il
+/// n'implique aucune garantie de qualité cryptographique. Cette garantie,
+/// quand elle existe, est documentée par l'implémentation concernée (voir
+/// [`OsRng`]).
 pub trait Rng {
     /// Remplit `dest` d'octets aléatoires.
     fn fill_bytes(&mut self, dest: &mut [u8]);
 }
 
-/// Générateur du système d'exploitation.
+/// Générateur du système d'exploitation, de qualité cryptographique.
 pub struct OsRng;
 
 impl Rng for OsRng {
@@ -25,9 +30,10 @@ impl Rng for OsRng {
 
 /// Générateur déterministe réservé aux tests et au fuzzing.
 ///
-/// Il s'agit d'un ChaCha8 réduit à un compteur : suffisant pour produire
-/// des suites reproductibles et bien réparties, sans prétention
-/// cryptographique. Ne jamais l'utiliser en production.
+/// Il s'agit d'un SplitMix64, un simple mélangeur de bits sans revue
+/// cryptographique : suffisant pour produire des suites reproductibles et
+/// bien réparties dans des tests, sans aucune prétention cryptographique.
+/// Ne jamais l'utiliser en production.
 pub struct TestRng {
     state: u64,
 }
@@ -78,11 +84,14 @@ pub fn random_key(rng: &mut impl Rng) -> Key {
 /// Panique si `bound` vaut zéro.
 pub fn random_below(rng: &mut impl Rng, bound: u32) -> u32 {
     assert!(bound > 0, "borne nulle");
-    // Rejet des valeurs qui rendraient le modulo non uniforme.
-    let zone = u32::MAX - (u32::MAX % bound) - (bound - 1);
+    // On écarte les valeurs basses qui rendraient le modulo non uniforme.
+    // `bound.wrapping_neg()` vaut 2^32 - bound, dont le reste modulo `bound`
+    // est 2^32 mod bound : exactement le nombre de valeurs à rejeter pour que
+    // l'ensemble accepté soit un multiple exact de `bound`.
+    let seuil = bound.wrapping_neg() % bound;
     loop {
         let v = u32::from_le_bytes(random_array::<4>(rng));
-        if v <= zone {
+        if v >= seuil {
             return v % bound;
         }
     }
@@ -142,5 +151,21 @@ mod tests {
     fn random_key_n_est_pas_nulle() {
         let k = random_key(&mut OsRng);
         assert_ne!(k.expose(), &[0u8; 32]);
+    }
+
+    #[test]
+    fn le_seuil_de_rejet_laisse_un_multiple_exact_de_la_borne() {
+        // L'ensemble accepté est [seuil, u32::MAX], soit 2^32 - seuil valeurs.
+        // Pour que `% bound` soit uniforme, ce cardinal doit être un multiple
+        // exact de `bound`.
+        for bound in [1u32, 2, 3, 5, 6, 7, 10, 26, 62, 91, 7776, 0xFFFF, u32::MAX] {
+            let seuil = bound.wrapping_neg() % bound;
+            let cardinal = (1u64 << 32) - seuil as u64;
+            assert_eq!(
+                cardinal % bound as u64,
+                0,
+                "borne {bound} : {cardinal} valeurs acceptées, non multiple de {bound}"
+            );
+        }
     }
 }
