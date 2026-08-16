@@ -201,6 +201,12 @@ Imprimer, quel que soit le processus qui déclenche l'impression, passe par le s
 
 C'est un risque réel et structurel, documenté ici avec la même honnêteté que le document liant documente les limites du compteur de génération. Une atténuation partielle existe — désactiver la conservation du document sur la file — mais elle réduit la fenêtre d'exposition sans l'éliminer, le spouleur restant un composant du système et non de l'application. L'API exacte reste à identifier (§14.7).
 
+### 8.4 Fermeture du chemin de création par CLI — critère de fin
+
+`docs/j2a-spec.md` §6.5 autorise `sidvault init` à créer un coffre en J2a, faute de surface native, avec la clé de récupération affichée une seule fois dans un terminal — jamais le kit imprimé de la présente section. Ce chemin a été accepté comme un compromis temporaire, pas comme une seconde méthode de création permanente : une fois le kit natif décrit en §8.1–8.2 disponible, il devient le seul endroit du projet où une clé de récupération peut encore fuiter par une surface que l'application ne maîtrise pas — défilement de terminal, fichier d'historique, tampon de multiplexeur, enregistrement d'écran (`docs/j2a-spec.md` §6.5).
+
+**Le critère de fin de J2b inclut donc, sans exception, le retrait ou le verrouillage explicite de la création de coffre par le CLI.** Concrètement : soit `CreateVault`/`ConfirmVaultCreation` cessent d'être acceptés depuis un client CLI une fois l'interface native disponible, soit la commande `sidvault init` exige un indicateur explicite (par exemple `--dev-only`) qui documente sans ambiguïté qu'aucun kit ne sera jamais généré pour le coffre ainsi créé. Le choix exact entre les deux se tranche à l'implémentation ; ce qui n'est pas négociable est qu'un des deux soit fait avant de considérer J2b terminé. Un compromis livré sans condition de retrait devient permanent — c'est précisément ce que cette exigence empêche.
+
 ---
 
 ## 9. Hygiène du presse-papiers
