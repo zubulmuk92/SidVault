@@ -139,7 +139,11 @@ mod tests {
             format!("  {}  ", *canonique),
             canonique.replace('-', " - "),
         ] {
-            assert_eq!(parse_recovery_key(&variante).unwrap(), k, "variante : {variante}");
+            assert_eq!(
+                parse_recovery_key(&variante).unwrap(),
+                k,
+                "variante : {variante}"
+            );
         }
     }
 
@@ -150,7 +154,11 @@ mod tests {
         let mut caracteres: Vec<char> = s.chars().collect();
         // Substitue le premier caractère alphanumérique par un autre.
         let position = caracteres.iter().position(|c| *c != '-').unwrap();
-        caracteres[position] = if caracteres[position] == 'A' { 'B' } else { 'A' };
+        caracteres[position] = if caracteres[position] == 'A' {
+            'B'
+        } else {
+            'A'
+        };
         let altere: String = caracteres.into_iter().collect();
         assert_eq!(
             parse_recovery_key(&altere),

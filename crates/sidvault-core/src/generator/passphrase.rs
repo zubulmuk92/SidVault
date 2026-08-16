@@ -26,7 +26,13 @@ static WORDLIST_BRUTE: &str = include_str!("wordlist.txt");
 pub fn wordlist() -> &'static [&'static str] {
     use std::sync::OnceLock;
     static LISTE: OnceLock<Vec<&'static str>> = OnceLock::new();
-    LISTE.get_or_init(|| WORDLIST_BRUTE.lines().map(str::trim).filter(|l| !l.is_empty()).collect())
+    LISTE.get_or_init(|| {
+        WORDLIST_BRUTE
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect()
+    })
 }
 
 /// Règles de génération d'une phrase de passe.
@@ -50,7 +56,12 @@ pub struct PassphrasePolicy {
 
 impl Default for PassphrasePolicy {
     fn default() -> Self {
-        Self { word_count: 6, separator: '.', capitalize: false, append_digit: false }
+        Self {
+            word_count: 6,
+            separator: '.',
+            capitalize: false,
+            append_digit: false,
+        }
     }
 }
 
@@ -64,7 +75,10 @@ pub fn passphrase_entropy_bits(policy: &PassphrasePolicy) -> f64 {
 }
 
 /// Tire une phrase de passe respectant la politique.
-pub fn generate_passphrase(policy: &PassphrasePolicy, rng: &mut impl Rng) -> Result<Zeroizing<String>> {
+pub fn generate_passphrase(
+    policy: &PassphrasePolicy,
+    rng: &mut impl Rng,
+) -> Result<Zeroizing<String>> {
     if policy.word_count == 0 || policy.word_count > MOTS_MAX {
         return Err(Error::InvalidGeneratorParams);
     }
@@ -123,7 +137,10 @@ mod tests {
     fn nombre_de_mots_respecte() {
         let mut rng = TestRng::new(1);
         for nombre in [4usize, 6, 8, 12] {
-            let p = PassphrasePolicy { word_count: nombre, ..Default::default() };
+            let p = PassphrasePolicy {
+                word_count: nombre,
+                ..Default::default()
+            };
             let phrase = generate_passphrase(&p, &mut rng).unwrap();
             assert_eq!(phrase.split('.').count(), nombre, "obtenu : {}", *phrase);
         }
@@ -134,7 +151,11 @@ mod tests {
         // Séparateur volontairement distinct du défaut (`.`) : sans cela, ce
         // test passerait même si le champ `separator` était ignoré.
         let mut rng = TestRng::new(2);
-        let p = PassphrasePolicy { separator: ':', word_count: 5, ..Default::default() };
+        let p = PassphrasePolicy {
+            separator: ':',
+            word_count: 5,
+            ..Default::default()
+        };
         let phrase = generate_passphrase(&p, &mut rng).unwrap();
         assert_eq!(phrase.split(':').count(), 5, "obtenu : {}", *phrase);
         assert!(
@@ -148,7 +169,10 @@ mod tests {
     fn capitalisation_et_chiffre() {
         let mut rng = OsRng;
         let p = PassphrasePolicy {
-            word_count: 5, separator: '.', capitalize: true, append_digit: true,
+            word_count: 5,
+            separator: '.',
+            capitalize: true,
+            append_digit: true,
         };
         for _ in 0..100 {
             let phrase = generate_passphrase(&p, &mut rng).unwrap();
@@ -157,7 +181,11 @@ mod tests {
                 let premier = nu.chars().next().unwrap();
                 assert!(premier.is_ascii_uppercase(), "non capitalisé : {}", *phrase);
             }
-            assert!(phrase.ends_with(|c: char| c.is_ascii_digit()), "sans chiffre : {}", *phrase);
+            assert!(
+                phrase.ends_with(|c: char| c.is_ascii_digit()),
+                "sans chiffre : {}",
+                *phrase
+            );
         }
     }
 
@@ -175,22 +203,35 @@ mod tests {
     fn tous_les_mots_sont_atteignables() {
         // Vérifie l'absence de biais grossier sur les bornes de la liste.
         let mut rng = OsRng;
-        let p = PassphrasePolicy { word_count: 12, ..Default::default() };
+        let p = PassphrasePolicy {
+            word_count: 12,
+            ..Default::default()
+        };
         let mut vus = std::collections::HashSet::new();
         for _ in 0..5_000 {
             for mot in generate_passphrase(&p, &mut rng).unwrap().split('.') {
                 vus.insert(mot.to_owned());
             }
         }
-        assert!(vus.len() > 6_000, "seulement {} mots distincts tirés", vus.len());
+        assert!(
+            vus.len() > 6_000,
+            "seulement {} mots distincts tirés",
+            vus.len()
+        );
     }
 
     #[test]
     fn politiques_invalides_rejetees() {
         let mut rng = TestRng::new(3);
         for mauvaise in [
-            PassphrasePolicy { word_count: 0, ..Default::default() },
-            PassphrasePolicy { word_count: 129, ..Default::default() },
+            PassphrasePolicy {
+                word_count: 0,
+                ..Default::default()
+            },
+            PassphrasePolicy {
+                word_count: 129,
+                ..Default::default()
+            },
         ] {
             assert_eq!(
                 generate_passphrase(&mauvaise, &mut rng),
@@ -203,7 +244,10 @@ mod tests {
     #[test]
     fn entropie_de_129_bits_pour_dix_mots() {
         // log2(7776) ≈ 12,925 bits par mot.
-        let p = PassphrasePolicy { word_count: 10, ..Default::default() };
+        let p = PassphrasePolicy {
+            word_count: 10,
+            ..Default::default()
+        };
         let bits = passphrase_entropy_bits(&p);
         assert!(bits > 129.0 && bits < 129.5, "entropie obtenue : {bits}");
     }

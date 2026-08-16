@@ -65,7 +65,11 @@ impl LockedVault {
         let index_ciphertext = bytes[debut_index..fin_index].to_vec();
         let records = EntryRecord::decode_all(&bytes[fin_index..], header.entry_count)?;
 
-        Ok(Self { header, index_ciphertext, records })
+        Ok(Self {
+            header,
+            index_ciphertext,
+            records,
+        })
     }
 
     /// Nombre d'octets précédant le premier enregistrement d'entrée.
@@ -128,7 +132,12 @@ impl LockedVault {
             return Err(Error::Malformed);
         }
 
-        Ok(UnlockedVault { vault_key, header: self.header, metas, records })
+        Ok(UnlockedVault {
+            vault_key,
+            header: self.header,
+            metas,
+            records,
+        })
     }
 }
 
@@ -190,13 +199,21 @@ impl UnlockedVault {
 
         let slot_mdp = Keyslot::create(
             &Credentials::PasswordKeyfile { password, keyfile },
-            &vault_key, argon2, 0, &aad_core, rng,
+            &vault_key,
+            argon2,
+            0,
+            &aad_core,
+            rng,
         )?;
 
         let recuperation = generate_recovery_key(rng);
         let slot_recup = Keyslot::create(
             &Credentials::Recovery { key: &recuperation },
-            &vault_key, argon2, 0, &aad_core, rng,
+            &vault_key,
+            argon2,
+            0,
+            &aad_core,
+            rng,
         )?;
 
         let header = Header {
@@ -208,7 +225,12 @@ impl UnlockedVault {
         };
 
         Ok((
-            Self { vault_key, header, metas: Vec::new(), records: BTreeMap::new() },
+            Self {
+                vault_key,
+                header,
+                metas: Vec::new(),
+                records: BTreeMap::new(),
+            },
             recuperation,
         ))
     }
@@ -242,7 +264,11 @@ impl UnlockedVault {
     ) -> Result<()> {
         meta.updated_at = now_ms;
         let record = EntryRecord::seal(
-            meta.id, secret, &self.vault_key, &self.header.aad_core(), rng,
+            meta.id,
+            secret,
+            &self.vault_key,
+            &self.header.aad_core(),
+            rng,
         )?;
 
         match self.metas.iter_mut().find(|m| m.id == meta.id) {
@@ -291,7 +317,12 @@ impl UnlockedVault {
             return Err(Error::DuplicateKeyslotKind);
         }
         let slot = Keyslot::create(
-            credentials, &self.vault_key, argon2, label_id, &self.header.aad_core(), rng,
+            credentials,
+            &self.vault_key,
+            argon2,
+            label_id,
+            &self.header.aad_core(),
+            rng,
         )?;
         self.header.keyslots.push(slot);
         Ok(())
@@ -349,7 +380,11 @@ impl UnlockedVault {
 
         let nouveau = Keyslot::create(
             &Credentials::PasswordKeyfile { password, keyfile },
-            &self.vault_key, argon2, 0, &self.header.aad_core(), rng,
+            &self.vault_key,
+            argon2,
+            0,
+            &self.header.aad_core(),
+            rng,
         )?;
         self.header.keyslots[position] = nouveau;
 
@@ -371,7 +406,12 @@ impl UnlockedVault {
         let aad_core = self.header.aad_core();
 
         self.header.index_nonce = random_nonce(rng);
-        let index = seal_index(&self.vault_key, &aad_core, &self.metas, &self.header.index_nonce)?;
+        let index = seal_index(
+            &self.vault_key,
+            &aad_core,
+            &self.metas,
+            &self.header.index_nonce,
+        )?;
 
         self.header.index_len = index.len() as u64;
         self.header.entry_count = self.metas.len() as u32;
@@ -407,11 +447,18 @@ mod tests {
     const T0: i64 = 1_700_000_000_000;
 
     fn params() -> Argon2Params {
-        Argon2Params { m_kib: 8192, t: 1, p: 1 }
+        Argon2Params {
+            m_kib: 8192,
+            t: 1,
+            p: 1,
+        }
     }
 
     fn creds() -> Credentials<'static> {
-        Credentials::PasswordKeyfile { password: MDP, keyfile: KEYFILE }
+        Credentials::PasswordKeyfile {
+            password: MDP,
+            keyfile: KEYFILE,
+        }
     }
 
     fn nouveau(rng: &mut TestRng) -> (UnlockedVault, RecoveryKey) {
@@ -433,7 +480,11 @@ mod tests {
     }
 
     fn secret(mdp: &str) -> EntrySecret {
-        EntrySecret { password: Some(mdp.to_owned()), note: None, totp: None }
+        EntrySecret {
+            password: Some(mdp.to_owned()),
+            note: None,
+            totp: None,
+        }
     }
 
     #[test]
@@ -452,10 +503,15 @@ mod tests {
         let (mut coffre, _) = nouveau(&mut rng);
         let m = meta(&mut rng, "Banque");
         let id = m.id;
-        coffre.upsert(m, &secret("correct-cheval"), T0, &mut rng).unwrap();
+        coffre
+            .upsert(m, &secret("correct-cheval"), T0, &mut rng)
+            .unwrap();
 
         let octets = coffre.serialize(&mut rng).unwrap();
-        let relu = LockedVault::parse(&octets).unwrap().unlock(&creds()).unwrap();
+        let relu = LockedVault::parse(&octets)
+            .unwrap()
+            .unlock(&creds())
+            .unwrap();
 
         assert_eq!(relu.list().len(), 1);
         assert_eq!(relu.list()[0].title, "Banque");
@@ -468,7 +524,9 @@ mod tests {
         let (mut coffre, recuperation) = nouveau(&mut rng);
         let m = meta(&mut rng, "Courriel");
         let id = m.id;
-        coffre.upsert(m, &secret("mdp-courriel"), T0, &mut rng).unwrap();
+        coffre
+            .upsert(m, &secret("mdp-courriel"), T0, &mut rng)
+            .unwrap();
         let octets = coffre.serialize(&mut rng).unwrap();
 
         let relu = LockedVault::parse(&octets)
@@ -485,16 +543,27 @@ mod tests {
         let octets = coffre.serialize(&mut rng).unwrap();
         let verrouille = LockedVault::parse(&octets).unwrap();
 
-        let mauvais = Credentials::PasswordKeyfile { password: b"faux", keyfile: KEYFILE };
-        assert_eq!(verrouille.unlock(&mauvais).unwrap_err(), Error::NoMatchingKeyslot);
+        let mauvais = Credentials::PasswordKeyfile {
+            password: b"faux",
+            keyfile: KEYFILE,
+        };
+        assert_eq!(
+            verrouille.unlock(&mauvais).unwrap_err(),
+            Error::NoMatchingKeyslot
+        );
     }
 
     #[test]
     fn enrolement_de_machine_puis_ouverture() {
         let mut rng = TestRng::new(5);
         let (mut coffre, _) = nouveau(&mut rng);
-        let machine = Credentials::Machine { password: MDP, machine_secret: &[0xAB; 32] };
-        coffre.add_keyslot(&machine, params(), 1234, &mut rng).unwrap();
+        let machine = Credentials::Machine {
+            password: MDP,
+            machine_secret: &[0xAB; 32],
+        };
+        coffre
+            .add_keyslot(&machine, params(), 1234, &mut rng)
+            .unwrap();
 
         let octets = coffre.serialize(&mut rng).unwrap();
         let verrouille = LockedVault::parse(&octets).unwrap();
@@ -511,12 +580,16 @@ mod tests {
         let id = m.id;
         coffre.upsert(m, &secret("inchange"), T0, &mut rng).unwrap();
 
-        coffre.change_master_password(b"nouveau mot de passe maitre", KEYFILE, params(), &mut rng)
+        coffre
+            .change_master_password(b"nouveau mot de passe maitre", KEYFILE, params(), &mut rng)
             .unwrap();
         let octets = coffre.serialize(&mut rng).unwrap();
         let verrouille = LockedVault::parse(&octets).unwrap();
 
-        assert_eq!(verrouille.clone().unlock(&creds()).unwrap_err(), Error::NoMatchingKeyslot);
+        assert_eq!(
+            verrouille.clone().unlock(&creds()).unwrap_err(),
+            Error::NoMatchingKeyslot
+        );
         let relu = verrouille
             .unlock(&Credentials::PasswordKeyfile {
                 password: b"nouveau mot de passe maitre",
@@ -540,25 +613,44 @@ mod tests {
         let (mut coffre, _) = nouveau(&mut rng);
         let second: &[u8] = b"un deuxieme mot de passe maitre";
         let slot_second = Keyslot::create(
-            &Credentials::PasswordKeyfile { password: second, keyfile: KEYFILE },
-            &coffre.vault_key, params(), 0, &coffre.header.aad_core(), &mut rng,
-        ).unwrap();
+            &Credentials::PasswordKeyfile {
+                password: second,
+                keyfile: KEYFILE,
+            },
+            &coffre.vault_key,
+            params(),
+            0,
+            &coffre.header.aad_core(),
+            &mut rng,
+        )
+        .unwrap();
         coffre.header.keyslots.push(slot_second);
 
-        coffre.change_master_password(b"le nouveau mot de passe", KEYFILE, params(), &mut rng)
+        coffre
+            .change_master_password(b"le nouveau mot de passe", KEYFILE, params(), &mut rng)
             .unwrap();
         let octets = coffre.serialize(&mut rng).unwrap();
         let verrouille = LockedVault::parse(&octets).unwrap();
 
-        assert!(verrouille.clone().unlock(&creds()).is_err(), "l'ancien mot de passe ouvre encore");
         assert!(
-            verrouille.clone()
-                .unlock(&Credentials::PasswordKeyfile { password: second, keyfile: KEYFILE })
+            verrouille.clone().unlock(&creds()).is_err(),
+            "l'ancien mot de passe ouvre encore"
+        );
+        assert!(
+            verrouille
+                .clone()
+                .unlock(&Credentials::PasswordKeyfile {
+                    password: second,
+                    keyfile: KEYFILE
+                })
                 .is_err(),
             "le second ancien mot de passe ouvre encore"
         );
         assert!(verrouille
-            .unlock(&Credentials::PasswordKeyfile { password: b"le nouveau mot de passe", keyfile: KEYFILE })
+            .unlock(&Credentials::PasswordKeyfile {
+                password: b"le nouveau mot de passe",
+                keyfile: KEYFILE
+            })
             .is_ok());
     }
 
@@ -583,8 +675,12 @@ mod tests {
         let (mut coffre, _) = nouveau(&mut rng);
         let m = meta(&mut rng, "Site");
         let id = m.id;
-        coffre.upsert(m.clone(), &secret("ancien"), T0, &mut rng).unwrap();
-        coffre.upsert(m, &secret("nouveau"), T0 + 1000, &mut rng).unwrap();
+        coffre
+            .upsert(m.clone(), &secret("ancien"), T0, &mut rng)
+            .unwrap();
+        coffre
+            .upsert(m, &secret("nouveau"), T0 + 1000, &mut rng)
+            .unwrap();
 
         assert_eq!(coffre.list().len(), 1, "un doublon a été créé");
         assert_eq!(coffre.list()[0].updated_at, T0 + 1000);
@@ -600,7 +696,10 @@ mod tests {
         coffre.remove_keyslot(1).unwrap();
         // Il ne reste que le slot mot de passe + fichier-clé : le retirer
         // stranderait le coffre, pas juste une position hors bornes.
-        assert_eq!(coffre.remove_keyslot(0).unwrap_err(), Error::WouldStrandVault);
+        assert_eq!(
+            coffre.remove_keyslot(0).unwrap_err(),
+            Error::WouldStrandVault
+        );
         assert_eq!(coffre.remove_keyslot(5).unwrap_err(), Error::NoSuchKeyslot);
     }
 
@@ -612,7 +711,10 @@ mod tests {
         // pas un cas d'usage légitime.
         let mut rng = TestRng::new(22);
         let (mut coffre, _) = nouveau(&mut rng);
-        let machine = Credentials::Machine { password: MDP, machine_secret: &[0xAB; 32] };
+        let machine = Credentials::Machine {
+            password: MDP,
+            machine_secret: &[0xAB; 32],
+        };
         coffre.add_keyslot(&machine, params(), 1, &mut rng).unwrap();
         // Ordre des slots : [PasswordKeyfile, Recovery, Machine].
         coffre.remove_keyslot(1).unwrap(); // Recovery : le mot de passe suffit encore.
@@ -630,10 +732,14 @@ mod tests {
         // un ancien mot de passe potentiellement compromis encore valide.
         let mut rng = TestRng::new(23);
         let (mut coffre, _) = nouveau(&mut rng);
-        let second =
-            Credentials::PasswordKeyfile { password: b"un second mot de passe maitre", keyfile: KEYFILE };
+        let second = Credentials::PasswordKeyfile {
+            password: b"un second mot de passe maitre",
+            keyfile: KEYFILE,
+        };
         assert_eq!(
-            coffre.add_keyslot(&second, params(), 0, &mut rng).unwrap_err(),
+            coffre
+                .add_keyslot(&second, params(), 0, &mut rng)
+                .unwrap_err(),
             Error::DuplicateKeyslotKind
         );
     }
@@ -660,28 +766,45 @@ mod tests {
         // keyslots, donc l'index et les entrées restent inchangés.
         let mut rng = TestRng::new(10);
         let (mut coffre, _) = nouveau(&mut rng);
-        coffre.upsert(meta(&mut rng, "A"), &secret("x"), T0, &mut rng).unwrap();
+        coffre
+            .upsert(meta(&mut rng, "A"), &secret("x"), T0, &mut rng)
+            .unwrap();
         let avant = coffre.records.clone();
 
-        coffre.add_keyslot(
-            &Credentials::Machine { password: MDP, machine_secret: &[1u8; 32] },
-            params(), 7, &mut rng,
-        ).unwrap();
-        assert_eq!(coffre.records, avant, "les corps d'entrées ont été réécrits");
+        coffre
+            .add_keyslot(
+                &Credentials::Machine {
+                    password: MDP,
+                    machine_secret: &[1u8; 32],
+                },
+                params(),
+                7,
+                &mut rng,
+            )
+            .unwrap();
+        assert_eq!(
+            coffre.records, avant,
+            "les corps d'entrées ont été réécrits"
+        );
     }
 
     #[test]
     fn un_fichier_altere_est_detecte() {
         let mut rng = TestRng::new(11);
         let (mut coffre, _) = nouveau(&mut rng);
-        coffre.upsert(meta(&mut rng, "A"), &secret("x"), T0, &mut rng).unwrap();
+        coffre
+            .upsert(meta(&mut rng, "A"), &secret("x"), T0, &mut rng)
+            .unwrap();
         let octets = coffre.serialize(&mut rng).unwrap();
 
         // Altération d'un octet de l'identifiant de coffre : tout doit casser.
         let mut altere = octets.clone();
         altere[16] ^= 0x01;
         let resultat = LockedVault::parse(&altere).and_then(|v| v.unlock(&creds()));
-        assert!(resultat.is_err(), "identifiant de coffre falsifié et pourtant accepté");
+        assert!(
+            resultat.is_err(),
+            "identifiant de coffre falsifié et pourtant accepté"
+        );
     }
 
     #[test]
@@ -692,12 +815,16 @@ mod tests {
         // contrôle de cohérence.
         let mut rng = TestRng::new(17);
         let (mut coffre, _) = nouveau(&mut rng);
-        coffre.upsert(meta(&mut rng, "A"), &secret("x"), T0, &mut rng).unwrap();
+        coffre
+            .upsert(meta(&mut rng, "A"), &secret("x"), T0, &mut rng)
+            .unwrap();
         let octets = coffre.serialize(&mut rng).unwrap();
 
         // Le fichier contient un seul enregistrement, après l'en-tête et
         // l'index. On le recopie et on annonce deux entrées.
-        let debut_corps = LockedVault::parse(&octets).unwrap().taille_avant_corps_pour_test();
+        let debut_corps = LockedVault::parse(&octets)
+            .unwrap()
+            .taille_avant_corps_pour_test();
         let corps = octets[debut_corps..].to_vec();
 
         let mut altere = octets.clone();
@@ -706,7 +833,9 @@ mod tests {
         altere[80..84].copy_from_slice(&2u32.to_le_bytes());
 
         assert_eq!(
-            LockedVault::parse(&altere).and_then(|v| v.unlock(&creds())).unwrap_err(),
+            LockedVault::parse(&altere)
+                .and_then(|v| v.unlock(&creds()))
+                .unwrap_err(),
             Error::Malformed,
             "un corps dupliqué passe le contrôle de cohérence"
         );
@@ -725,7 +854,9 @@ mod tests {
     fn troncature_rejetee_sans_paniquer() {
         let mut rng = TestRng::new(13);
         let (mut coffre, _) = nouveau(&mut rng);
-        coffre.upsert(meta(&mut rng, "A"), &secret("x"), T0, &mut rng).unwrap();
+        coffre
+            .upsert(meta(&mut rng, "A"), &secret("x"), T0, &mut rng)
+            .unwrap();
         let octets = coffre.serialize(&mut rng).unwrap();
         for longueur in 0..octets.len() {
             assert!(
@@ -783,8 +914,13 @@ mod tests {
         // Un enregistrement d'entrée valide, pour que seule la nouvelle
         // règle (et non un simple manque d'octets) rejette ce fichier.
         let entree = EntryRecord::seal(
-            EntryId::generate(&mut rng), &secret("x"), &vault_key, &aad_core, &mut rng,
-        ).unwrap();
+            EntryId::generate(&mut rng),
+            &secret("x"),
+            &vault_key,
+            &aad_core,
+            &mut rng,
+        )
+        .unwrap();
         octets.extend_from_slice(&entree.encode());
 
         assert_eq!(LockedVault::parse(&octets).unwrap_err(), Error::Malformed);

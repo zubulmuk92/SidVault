@@ -200,12 +200,24 @@ mod tests {
         let vault_key = random_key(&mut rng);
         let vault_id = VaultId::generate(&mut rng);
         let aad_core = aad_core_pour(&vault_id);
-        let params = Argon2Params { m_kib: 8192, t: 1, p: 1 };
+        let params = Argon2Params {
+            m_kib: 8192,
+            t: 1,
+            p: 1,
+        };
 
         let slot = Keyslot::create(
-            &Credentials::PasswordKeyfile { password: b"mdp", keyfile: &[7u8; 32] },
-            &vault_key, params, 0, &aad_core, &mut rng,
-        ).unwrap();
+            &Credentials::PasswordKeyfile {
+                password: b"mdp",
+                keyfile: &[7u8; 32],
+            },
+            &vault_key,
+            params,
+            0,
+            &aad_core,
+            &mut rng,
+        )
+        .unwrap();
 
         Header {
             vault_id,
@@ -348,11 +360,25 @@ mod tests {
         let o = h.encode();
 
         assert_eq!(&o[..8], &MAGIC, "magic hors position 0");
-        assert_eq!(u16::from_le_bytes(o[8..10].try_into().unwrap()), FORMAT_VERSION);
-        assert_eq!(u16::from_le_bytes(o[10..12].try_into().unwrap()) as usize, h.encoded_len());
-        assert_eq!(o[12] as usize, h.keyslots.len(), "keyslot_count hors position 12");
+        assert_eq!(
+            u16::from_le_bytes(o[8..10].try_into().unwrap()),
+            FORMAT_VERSION
+        );
+        assert_eq!(
+            u16::from_le_bytes(o[10..12].try_into().unwrap()) as usize,
+            h.encoded_len()
+        );
+        assert_eq!(
+            o[12] as usize,
+            h.keyslots.len(),
+            "keyslot_count hors position 12"
+        );
         assert_eq!(&o[13..16], &[0u8; 3], "premiers octets réservés non nuls");
-        assert_eq!(&o[16..48], h.vault_id.as_bytes(), "vault_id hors position 16");
+        assert_eq!(
+            &o[16..48],
+            h.vault_id.as_bytes(),
+            "vault_id hors position 16"
+        );
         assert_eq!(&o[48..72], &h.index_nonce, "index_nonce hors position 48");
         assert_eq!(
             u64::from_le_bytes(o[72..80].try_into().unwrap()),

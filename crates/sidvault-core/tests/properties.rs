@@ -17,11 +17,18 @@ const T0: i64 = 1_700_000_000_000;
 
 /// Paramètres minimaux : ces tests vérifient des invariants, pas un coût.
 fn params() -> Argon2Params {
-    Argon2Params { m_kib: 8192, t: 1, p: 1 }
+    Argon2Params {
+        m_kib: 8192,
+        t: 1,
+        p: 1,
+    }
 }
 
 fn creds() -> Credentials<'static> {
-    Credentials::PasswordKeyfile { password: MDP, keyfile: KEYFILE }
+    Credentials::PasswordKeyfile {
+        password: MDP,
+        keyfile: KEYFILE,
+    }
 }
 
 /// Construit un coffre contenant les entrées décrites, et le sérialise.

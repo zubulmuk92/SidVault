@@ -113,11 +113,18 @@ pub fn calibrate(
         .saturating_mul(1024)
         .clamp(M_KIB_MIN, M_KIB_PLAFOND_CALIBRATION);
 
-    let mut retenu = Argon2Params { m_kib: M_KIB_MIN, t: T_MIN, p: 4 };
+    let mut retenu = Argon2Params {
+        m_kib: M_KIB_MIN,
+        t: T_MIN,
+        p: 4,
+    };
 
     // Phase 1 — doubler la mémoire tant que l'on reste sous la cible.
     while retenu.m_kib < plafond {
-        let suivant = Argon2Params { m_kib: retenu.m_kib.saturating_mul(2).min(plafond), ..retenu };
+        let suivant = Argon2Params {
+            m_kib: retenu.m_kib.saturating_mul(2).min(plafond),
+            ..retenu
+        };
         if measure(&suivant) > target_ms {
             break;
         }
@@ -126,7 +133,10 @@ pub fn calibrate(
 
     // Phase 2 — le budget mémoire est épuisé : ajouter des passes.
     while retenu.t < T_MAX {
-        let suivant = Argon2Params { t: retenu.t + 1, ..retenu };
+        let suivant = Argon2Params {
+            t: retenu.t + 1,
+            ..retenu
+        };
         if measure(&suivant) > target_ms {
             break;
         }
@@ -145,7 +155,11 @@ mod tests {
     /// Paramètres volontairement minuscules : ces tests vérifient un
     /// paramétrage, pas une résistance.
     fn rapides() -> Argon2Params {
-        Argon2Params { m_kib: 8192, t: 1, p: 1 }
+        Argon2Params {
+            m_kib: 8192,
+            t: 1,
+            p: 1,
+        }
     }
 
     #[test]
@@ -198,19 +212,46 @@ mod tests {
     fn le_sel_et_le_mot_de_passe_sont_pris_en_compte() {
         let p = rapides();
         let base = derive_master_key(b"mdp", &[1u8; 32], None, &p).unwrap();
-        assert_ne!(base, derive_master_key(b"mdp", &[2u8; 32], None, &p).unwrap());
-        assert_ne!(base, derive_master_key(b"autre", &[1u8; 32], None, &p).unwrap());
+        assert_ne!(
+            base,
+            derive_master_key(b"mdp", &[2u8; 32], None, &p).unwrap()
+        );
+        assert_ne!(
+            base,
+            derive_master_key(b"autre", &[1u8; 32], None, &p).unwrap()
+        );
     }
 
     #[test]
     fn les_parametres_sont_honores() {
         let base = derive_master_key(b"mdp", &[1u8; 32], None, &rapides()).unwrap();
-        let m = Argon2Params { m_kib: 16384, t: 1, p: 1 };
-        let t = Argon2Params { m_kib: 8192, t: 2, p: 1 };
-        let par = Argon2Params { m_kib: 8192, t: 1, p: 2 };
-        assert_ne!(base, derive_master_key(b"mdp", &[1u8; 32], None, &m).unwrap());
-        assert_ne!(base, derive_master_key(b"mdp", &[1u8; 32], None, &t).unwrap());
-        assert_ne!(base, derive_master_key(b"mdp", &[1u8; 32], None, &par).unwrap());
+        let m = Argon2Params {
+            m_kib: 16384,
+            t: 1,
+            p: 1,
+        };
+        let t = Argon2Params {
+            m_kib: 8192,
+            t: 2,
+            p: 1,
+        };
+        let par = Argon2Params {
+            m_kib: 8192,
+            t: 1,
+            p: 2,
+        };
+        assert_ne!(
+            base,
+            derive_master_key(b"mdp", &[1u8; 32], None, &m).unwrap()
+        );
+        assert_ne!(
+            base,
+            derive_master_key(b"mdp", &[1u8; 32], None, &t).unwrap()
+        );
+        assert_ne!(
+            base,
+            derive_master_key(b"mdp", &[1u8; 32], None, &par).unwrap()
+        );
     }
 
     /// Vérifie que l'on utilise bien Argon2**id** en version 0x13, et pas
@@ -242,14 +283,42 @@ mod tests {
     #[test]
     fn parametres_hors_bornes_rejetes() {
         for mauvais in [
-            Argon2Params { m_kib: 1024, t: 1, p: 1 },
-            Argon2Params { m_kib: 8_388_608, t: 1, p: 1 },
-            Argon2Params { m_kib: 8192, t: 0, p: 1 },
-            Argon2Params { m_kib: 8192, t: 17, p: 1 },
-            Argon2Params { m_kib: 8192, t: 1, p: 0 },
-            Argon2Params { m_kib: 8192, t: 1, p: 17 },
+            Argon2Params {
+                m_kib: 1024,
+                t: 1,
+                p: 1,
+            },
+            Argon2Params {
+                m_kib: 8_388_608,
+                t: 1,
+                p: 1,
+            },
+            Argon2Params {
+                m_kib: 8192,
+                t: 0,
+                p: 1,
+            },
+            Argon2Params {
+                m_kib: 8192,
+                t: 17,
+                p: 1,
+            },
+            Argon2Params {
+                m_kib: 8192,
+                t: 1,
+                p: 0,
+            },
+            Argon2Params {
+                m_kib: 8192,
+                t: 1,
+                p: 17,
+            },
         ] {
-            assert_eq!(mauvais.validate(), Err(Error::InvalidKdfParams), "{mauvais:?}");
+            assert_eq!(
+                mauvais.validate(),
+                Err(Error::InvalidKdfParams),
+                "{mauvais:?}"
+            );
             assert_eq!(
                 derive_master_key(b"mdp", &[1u8; 32], None, &mauvais),
                 Err(Error::InvalidKdfParams),

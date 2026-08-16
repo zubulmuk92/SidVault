@@ -36,14 +36,12 @@ fn hmac_de(algorithme: TotpAlgorithm, cle: &[u8], message: &[u8]) -> Vec<u8> {
             mac.finalize().into_bytes().to_vec()
         }
         TotpAlgorithm::Sha256 => {
-            let mut mac =
-                Hmac::<Sha256>::new_from_slice(cle).expect("HMAC accepte toute longueur");
+            let mut mac = Hmac::<Sha256>::new_from_slice(cle).expect("HMAC accepte toute longueur");
             mac.update(message);
             mac.finalize().into_bytes().to_vec()
         }
         TotpAlgorithm::Sha512 => {
-            let mut mac =
-                Hmac::<Sha512>::new_from_slice(cle).expect("HMAC accepte toute longueur");
+            let mut mac = Hmac::<Sha512>::new_from_slice(cle).expect("HMAC accepte toute longueur");
             mac.update(message);
             mac.finalize().into_bytes().to_vec()
         }
@@ -66,12 +64,18 @@ pub fn totp_code(config: &TotpConfig, unix_seconds: i64) -> Result<String> {
 
     // Troncature dynamique, RFC 4226 §5.3.
     let decalage = (condense[condense.len() - 1] & 0x0F) as usize;
-    let binaire =
-        u32::from_be_bytes(condense[decalage..decalage + 4].try_into().expect("4 octets"))
-            & 0x7FFF_FFFF;
+    let binaire = u32::from_be_bytes(
+        condense[decalage..decalage + 4]
+            .try_into()
+            .expect("4 octets"),
+    ) & 0x7FFF_FFFF;
 
     let modulo = 10u32.pow(config.digits as u32);
-    Ok(format!("{:0width$}", binaire % modulo, width = config.digits as usize))
+    Ok(format!(
+        "{:0width$}",
+        binaire % modulo,
+        width = config.digits as usize
+    ))
 }
 
 /// Nombre de secondes restant avant l'expiration du code courant.
@@ -122,9 +126,7 @@ pub fn parse_otpauth_uri(uri: &str) -> Result<(String, TotpConfig)> {
         .strip_prefix("otpauth://totp/")
         .ok_or(Error::InvalidGeneratorParams)?;
 
-    let (etiquette_brute, requete) = reste
-        .split_once('?')
-        .ok_or(Error::InvalidGeneratorParams)?;
+    let (etiquette_brute, requete) = reste.split_once('?').ok_or(Error::InvalidGeneratorParams)?;
 
     let mut secret = None;
     let mut digits = 6u8;
@@ -241,11 +243,19 @@ mod tests {
             // `Drop` (via `ZeroizeOnDrop`), et Rust interdit de déplacer un
             // champ non-`Copy` hors d'un type `Drop` par syntaxe de mise à
             // jour fonctionnelle.
-            let c = TotpConfig { algorithm: algo, secret: base.secret.clone(), ..base.clone() };
+            let c = TotpConfig {
+                algorithm: algo,
+                secret: base.secret.clone(),
+                ..base.clone()
+            };
             let code = totp_code(&c, 59).unwrap();
             assert_eq!(code.len(), 6);
             assert!(code.chars().all(|c| c.is_ascii_digit()), "code : {code}");
-            assert_ne!(code, totp_code(&base, 59).unwrap(), "{algo:?} coïncide avec SHA-1");
+            assert_ne!(
+                code,
+                totp_code(&base, 59).unwrap(),
+                "{algo:?} coïncide avec SHA-1"
+            );
         }
     }
 
@@ -255,12 +265,30 @@ mod tests {
         // la remarque de `les_autres_algorithmes_produisent_des_codes_valides_et_differents`.
         let base = config_rfc(6);
         for mauvaise in [
-            TotpConfig { digits: 5, secret: base.secret.clone(), ..base.clone() },
-            TotpConfig { digits: 9, secret: base.secret.clone(), ..base.clone() },
-            TotpConfig { period_secs: 0, secret: base.secret.clone(), ..base.clone() },
-            TotpConfig { secret: vec![], ..base.clone() },
+            TotpConfig {
+                digits: 5,
+                secret: base.secret.clone(),
+                ..base.clone()
+            },
+            TotpConfig {
+                digits: 9,
+                secret: base.secret.clone(),
+                ..base.clone()
+            },
+            TotpConfig {
+                period_secs: 0,
+                secret: base.secret.clone(),
+                ..base.clone()
+            },
+            TotpConfig {
+                secret: vec![],
+                ..base.clone()
+            },
         ] {
-            assert!(totp_code(&mauvaise, 59).is_err(), "acceptée à tort : {mauvaise:?}");
+            assert!(
+                totp_code(&mauvaise, 59).is_err(),
+                "acceptée à tort : {mauvaise:?}"
+            );
         }
     }
 
@@ -301,9 +329,9 @@ mod tests {
 
     #[test]
     fn analyse_d_uri_avec_valeurs_par_defaut() {
-        let (_, c) = parse_otpauth_uri(
-            "otpauth://totp/Site?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
-        ).unwrap();
+        let (_, c) =
+            parse_otpauth_uri("otpauth://totp/Site?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+                .unwrap();
         assert_eq!(c.digits, 6);
         assert_eq!(c.period_secs, 30);
         assert_eq!(c.algorithm, TotpAlgorithm::Sha1);
@@ -319,7 +347,10 @@ mod tests {
             "otpauth://totp/Site?secret=!!!!",
             "otpauth://totp/Site?secret=GEZDGNBVGY3TQOJQ&digits=99",
         ] {
-            assert!(parse_otpauth_uri(mauvaise).is_err(), "acceptée à tort : {mauvaise}");
+            assert!(
+                parse_otpauth_uri(mauvaise).is_err(),
+                "acceptée à tort : {mauvaise}"
+            );
         }
     }
 }

@@ -34,7 +34,10 @@ mod tests {
 
     /// Décode une chaîne hexadécimale de test.
     fn hex(s: &str) -> Vec<u8> {
-        assert!(s.len().is_multiple_of(2), "chaîne hexadécimale de longueur impaire");
+        assert!(
+            s.len().is_multiple_of(2),
+            "chaîne hexadécimale de longueur impaire"
+        );
         (0..s.len())
             .step_by(2)
             .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hexadécimal invalide"))
@@ -103,7 +106,10 @@ mod tests {
         let k_b1 = derive_from_recovery_key(&b, &sel1).unwrap();
         let k_a2 = derive_from_recovery_key(&a, &sel2).unwrap();
 
-        assert_ne!(k_a1, k_b1, "la clé de récupération n'est pas prise en compte");
+        assert_ne!(
+            k_a1, k_b1,
+            "la clé de récupération n'est pas prise en compte"
+        );
         assert_ne!(k_a1, k_a2, "le sel n'est pas pris en compte");
     }
 

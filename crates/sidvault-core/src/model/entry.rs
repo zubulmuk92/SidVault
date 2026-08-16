@@ -205,8 +205,14 @@ mod tests {
         let (_, secret) = exemple();
         let rendu = format!("{secret:?}");
         assert!(rendu.contains("REDACTED"), "rendu : {rendu}");
-        assert!(!rendu.contains("cheval"), "le mot de passe a fuité : {rendu}");
-        assert!(!rendu.contains("1234567890"), "le secret TOTP a fuité : {rendu}");
+        assert!(
+            !rendu.contains("cheval"),
+            "le mot de passe a fuité : {rendu}"
+        );
+        assert!(
+            !rendu.contains("1234567890"),
+            "le secret TOTP a fuité : {rendu}"
+        );
     }
 
     #[test]
@@ -249,17 +255,26 @@ mod tests {
 
         let mut mdp_different = a.clone();
         mdp_different.password = Some("un-autre-mot-de-passe".to_owned());
-        assert_ne!(mdp_different, b, "un mot de passe différent doit être détecté");
+        assert_ne!(
+            mdp_different, b,
+            "un mot de passe différent doit être détecté"
+        );
 
         let mut absent = a.clone();
         absent.password = None;
-        assert_ne!(absent, b, "présence différente (Some vs None) doit être détectée");
+        assert_ne!(
+            absent, b,
+            "présence différente (Some vs None) doit être détectée"
+        );
 
         let mut totp_different = a.clone();
         if let Some(totp) = &mut totp_different.totp {
             totp.secret = b"un secret totp entierement different".to_vec();
         }
-        assert_ne!(totp_different, b, "un secret TOTP différent doit être détecté");
+        assert_ne!(
+            totp_different, b,
+            "un secret TOTP différent doit être détecté"
+        );
 
         let mut sans_totp = a.clone();
         sans_totp.totp = None;

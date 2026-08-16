@@ -129,21 +129,46 @@ mod tests {
     fn longueur_respectee() {
         let mut rng = TestRng::new(1);
         for longueur in [8usize, 16, 20, 64, 128] {
-            let p = PasswordPolicy { length: longueur, ..Default::default() };
-            assert_eq!(generate_password(&p, &mut rng).unwrap().chars().count(), longueur);
+            let p = PasswordPolicy {
+                length: longueur,
+                ..Default::default()
+            };
+            assert_eq!(
+                generate_password(&p, &mut rng).unwrap().chars().count(),
+                longueur
+            );
         }
     }
 
     #[test]
     fn toutes_les_classes_activees_sont_presentes() {
         let mut rng = OsRng;
-        let p = PasswordPolicy { length: 8, ..Default::default() };
+        let p = PasswordPolicy {
+            length: 8,
+            ..Default::default()
+        };
         for _ in 0..500 {
             let m = generate_password(&p, &mut rng).unwrap();
-            assert!(m.chars().any(|c| c.is_ascii_lowercase()), "pas de minuscule : {}", *m);
-            assert!(m.chars().any(|c| c.is_ascii_uppercase()), "pas de majuscule : {}", *m);
-            assert!(m.chars().any(|c| c.is_ascii_digit()), "pas de chiffre : {}", *m);
-            assert!(m.chars().any(|c| SYMBOLES.contains(c)), "pas de symbole : {}", *m);
+            assert!(
+                m.chars().any(|c| c.is_ascii_lowercase()),
+                "pas de minuscule : {}",
+                *m
+            );
+            assert!(
+                m.chars().any(|c| c.is_ascii_uppercase()),
+                "pas de majuscule : {}",
+                *m
+            );
+            assert!(
+                m.chars().any(|c| c.is_ascii_digit()),
+                "pas de chiffre : {}",
+                *m
+            );
+            assert!(
+                m.chars().any(|c| SYMBOLES.contains(c)),
+                "pas de symbole : {}",
+                *m
+            );
         }
     }
 
@@ -151,19 +176,31 @@ mod tests {
     fn seules_les_classes_activees_apparaissent() {
         let mut rng = OsRng;
         let p = PasswordPolicy {
-            length: 32, lowercase: true, uppercase: false,
-            digits: false, symbols: false, exclude_ambiguous: false,
+            length: 32,
+            lowercase: true,
+            uppercase: false,
+            digits: false,
+            symbols: false,
+            exclude_ambiguous: false,
         };
         for _ in 0..200 {
             let m = generate_password(&p, &mut rng).unwrap();
-            assert!(m.chars().all(|c| c.is_ascii_lowercase()), "classe interdite : {}", *m);
+            assert!(
+                m.chars().all(|c| c.is_ascii_lowercase()),
+                "classe interdite : {}",
+                *m
+            );
         }
     }
 
     #[test]
     fn exclusion_des_caracteres_ambigus() {
         let mut rng = OsRng;
-        let p = PasswordPolicy { length: 64, exclude_ambiguous: true, ..Default::default() };
+        let p = PasswordPolicy {
+            length: 64,
+            exclude_ambiguous: true,
+            ..Default::default()
+        };
         for _ in 0..200 {
             let m = generate_password(&p, &mut rng).unwrap();
             for c in AMBIGUS.chars() {
@@ -176,7 +213,10 @@ mod tests {
     #[test]
     fn la_premiere_position_n_est_pas_toujours_de_la_meme_classe() {
         let mut rng = OsRng;
-        let p = PasswordPolicy { length: 8, ..Default::default() };
+        let p = PasswordPolicy {
+            length: 8,
+            ..Default::default()
+        };
         let mut classes = std::collections::HashSet::new();
         for _ in 0..500 {
             let m = generate_password(&p, &mut rng).unwrap();
@@ -188,7 +228,11 @@ mod tests {
                 _ => 3,
             });
         }
-        assert_eq!(classes.len(), 4, "le mélange final est absent ou insuffisant");
+        assert_eq!(
+            classes.len(),
+            4,
+            "le mélange final est absent ou insuffisant"
+        );
     }
 
     #[test]
@@ -205,31 +249,65 @@ mod tests {
         let mut rng = TestRng::new(2);
         // Aucune classe activée.
         let aucune = PasswordPolicy {
-            length: 16, lowercase: false, uppercase: false,
-            digits: false, symbols: false, exclude_ambiguous: false,
+            length: 16,
+            lowercase: false,
+            uppercase: false,
+            digits: false,
+            symbols: false,
+            exclude_ambiguous: false,
         };
-        assert_eq!(generate_password(&aucune, &mut rng), Err(Error::InvalidGeneratorParams));
+        assert_eq!(
+            generate_password(&aucune, &mut rng),
+            Err(Error::InvalidGeneratorParams)
+        );
 
         // Longueur nulle.
-        let vide = PasswordPolicy { length: 0, ..Default::default() };
-        assert_eq!(generate_password(&vide, &mut rng), Err(Error::InvalidGeneratorParams));
+        let vide = PasswordPolicy {
+            length: 0,
+            ..Default::default()
+        };
+        assert_eq!(
+            generate_password(&vide, &mut rng),
+            Err(Error::InvalidGeneratorParams)
+        );
 
         // Longueur inférieure au nombre de classes exigées.
-        let trop_court = PasswordPolicy { length: 3, ..Default::default() };
-        assert_eq!(generate_password(&trop_court, &mut rng), Err(Error::InvalidGeneratorParams));
+        let trop_court = PasswordPolicy {
+            length: 3,
+            ..Default::default()
+        };
+        assert_eq!(
+            generate_password(&trop_court, &mut rng),
+            Err(Error::InvalidGeneratorParams)
+        );
 
         // Longueur démesurée.
-        let enorme = PasswordPolicy { length: 100_000, ..Default::default() };
-        assert_eq!(generate_password(&enorme, &mut rng), Err(Error::InvalidGeneratorParams));
+        let enorme = PasswordPolicy {
+            length: 100_000,
+            ..Default::default()
+        };
+        assert_eq!(
+            generate_password(&enorme, &mut rng),
+            Err(Error::InvalidGeneratorParams)
+        );
     }
 
     #[test]
     fn entropie_coherente() {
-        let p = PasswordPolicy { length: 20, ..Default::default() };
+        let p = PasswordPolicy {
+            length: 20,
+            ..Default::default()
+        };
         let bits = entropy_bits(&p);
         // 26 + 26 + 10 + 28 symboles = 90 caractères, soit ~6,49 bits chacun ;
         // 20 × log2(90) ≈ 129,8 bits.
         assert!(bits > 125.0 && bits < 135.0, "entropie obtenue : {bits}");
-        assert_eq!(entropy_bits(&PasswordPolicy { length: 0, ..Default::default() }), 0.0);
+        assert_eq!(
+            entropy_bits(&PasswordPolicy {
+                length: 0,
+                ..Default::default()
+            }),
+            0.0
+        );
     }
 }

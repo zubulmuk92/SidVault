@@ -10,19 +10,19 @@
 #![deny(clippy::all)]
 #![warn(missing_docs)]
 
+pub mod crypto;
 pub mod error;
 pub mod generator;
 pub mod keyslot;
 pub mod model;
-pub mod crypto;
+pub mod recovery;
+pub mod rng;
 pub mod secret;
 pub mod totp;
 pub mod vault;
-pub mod rng;
-pub mod recovery;
 
 pub use error::{Error, Result};
-pub use secret::{Key, SecretBytes, SecretVec};
 pub use keyslot::{Credentials, KeyslotKind};
 pub use recovery::{encode_recovery_key, parse_recovery_key, RecoveryKey};
+pub use secret::{Key, SecretBytes, SecretVec};
 pub use vault::{LockedVault, UnlockedVault};

@@ -17,11 +17,18 @@ const KEYFILE: &[u8] = &[0x11; 32];
 const T0: i64 = 1_700_000_000_000;
 
 fn params() -> Argon2Params {
-    Argon2Params { m_kib: 8192, t: 1, p: 1 }
+    Argon2Params {
+        m_kib: 8192,
+        t: 1,
+        p: 1,
+    }
 }
 
 fn creds() -> Credentials<'static> {
-    Credentials::PasswordKeyfile { password: MDP, keyfile: KEYFILE }
+    Credentials::PasswordKeyfile {
+        password: MDP,
+        keyfile: KEYFILE,
+    }
 }
 
 fn dossier() -> PathBuf {
@@ -40,32 +47,49 @@ fn construire_complet() -> Vec<u8> {
     let mut rng = TestRng::new(201);
     let (mut coffre, _) = UnlockedVault::create(MDP, KEYFILE, params(), T0, &mut rng).unwrap();
 
-    coffre.add_keyslot(
-        &Credentials::Machine { password: MDP, machine_secret: &[0xAB; 32] },
-        params(), 4242, &mut rng,
-    ).unwrap();
+    coffre
+        .add_keyslot(
+            &Credentials::Machine {
+                password: MDP,
+                machine_secret: &[0xAB; 32],
+            },
+            params(),
+            4242,
+            &mut rng,
+        )
+        .unwrap();
 
     let identifiant = EntryMeta {
         id: EntryId::from_bytes([1u8; 16]),
         kind: EntryKind::Login,
         title: "Banque — accents, émojis 🔐".to_owned(),
-        urls: vec!["https://banque.example".to_owned(), "https://m.banque.example".to_owned()],
+        urls: vec![
+            "https://banque.example".to_owned(),
+            "https://m.banque.example".to_owned(),
+        ],
         username: Some("chris".to_owned()),
         folder: Some("Finance".to_owned()),
         tags: vec!["important".to_owned(), "2fa".to_owned()],
         created_at: T0,
         updated_at: T0 + 5_000,
     };
-    coffre.upsert(identifiant, &EntrySecret {
-        password: Some("correct-cheval-batterie-agrafe".to_owned()),
-        note: None,
-        totp: Some(TotpConfig {
-            secret: b"12345678901234567890".to_vec(),
-            digits: 6,
-            period_secs: 30,
-            algorithm: TotpAlgorithm::Sha1,
-        }),
-    }, T0 + 5_000, &mut rng).unwrap();
+    coffre
+        .upsert(
+            identifiant,
+            &EntrySecret {
+                password: Some("correct-cheval-batterie-agrafe".to_owned()),
+                note: None,
+                totp: Some(TotpConfig {
+                    secret: b"12345678901234567890".to_vec(),
+                    digits: 6,
+                    period_secs: 30,
+                    algorithm: TotpAlgorithm::Sha1,
+                }),
+            },
+            T0 + 5_000,
+            &mut rng,
+        )
+        .unwrap();
 
     let note = EntryMeta {
         id: EntryId::from_bytes([2u8; 16]),
@@ -78,11 +102,18 @@ fn construire_complet() -> Vec<u8> {
         created_at: T0,
         updated_at: T0,
     };
-    coffre.upsert(note, &EntrySecret {
-        password: None,
-        note: Some("ligne 1\nligne 2\tavec tabulation".to_owned()),
-        totp: None,
-    }, T0, &mut rng).unwrap();
+    coffre
+        .upsert(
+            note,
+            &EntrySecret {
+                password: None,
+                note: Some("ligne 1\nligne 2\tavec tabulation".to_owned()),
+                totp: None,
+            },
+            T0,
+            &mut rng,
+        )
+        .unwrap();
 
     coffre.serialize(&mut rng).unwrap()
 }
@@ -114,7 +145,10 @@ fn le_corpus_v1_reste_lisible() {
         if nom == "v1_complet.svault" {
             assert_eq!(coffre.list().len(), 2, "corpus {nom}");
             let secret = coffre.reveal(&EntryId::from_bytes([1u8; 16])).unwrap();
-            assert_eq!(secret.password.as_deref(), Some("correct-cheval-batterie-agrafe"));
+            assert_eq!(
+                secret.password.as_deref(),
+                Some("correct-cheval-batterie-agrafe")
+            );
             assert!(secret.totp.is_some());
         } else {
             assert!(coffre.list().is_empty(), "corpus {nom}");

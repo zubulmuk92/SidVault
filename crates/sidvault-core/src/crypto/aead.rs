@@ -28,7 +28,13 @@ pub fn random_nonce(rng: &mut impl Rng) -> [u8; NONCE_LEN] {
 pub fn seal(key: &Key, nonce: &[u8; NONCE_LEN], aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>> {
     let cipher = XChaCha20Poly1305::new(key.expose().into());
     cipher
-        .encrypt(XNonce::from_slice(nonce), Payload { msg: plaintext, aad })
+        .encrypt(
+            XNonce::from_slice(nonce),
+            Payload {
+                msg: plaintext,
+                aad,
+            },
+        )
         .map_err(|_| Error::IntegrityFailure)
 }
 
@@ -40,7 +46,13 @@ pub fn seal(key: &Key, nonce: &[u8; NONCE_LEN], aad: &[u8], plaintext: &[u8]) ->
 pub fn open(key: &Key, nonce: &[u8; NONCE_LEN], aad: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>> {
     let cipher = XChaCha20Poly1305::new(key.expose().into());
     cipher
-        .decrypt(XNonce::from_slice(nonce), Payload { msg: ciphertext, aad })
+        .decrypt(
+            XNonce::from_slice(nonce),
+            Payload {
+                msg: ciphertext,
+                aad,
+            },
+        )
         .map_err(|_| Error::IntegrityFailure)
 }
 
@@ -53,7 +65,12 @@ mod tests {
         let mut rng = TestRng::new(1);
         let key = random_key(&mut rng);
         let nonce = random_nonce(&mut rng);
-        (key, nonce, b"en-tete-associee".to_vec(), b"mot de passe tres secret".to_vec())
+        (
+            key,
+            nonce,
+            b"en-tete-associee".to_vec(),
+            b"mot de passe tres secret".to_vec(),
+        )
     }
 
     #[test]
@@ -70,7 +87,10 @@ mod tests {
         let (key, nonce, aad, clair) = fixture();
         let mut chiffre = seal(&key, &nonce, &aad, &clair).unwrap();
         chiffre[0] ^= 0x01;
-        assert_eq!(open(&key, &nonce, &aad, &chiffre), Err(Error::IntegrityFailure));
+        assert_eq!(
+            open(&key, &nonce, &aad, &chiffre),
+            Err(Error::IntegrityFailure)
+        );
     }
 
     #[test]
@@ -79,7 +99,10 @@ mod tests {
         let mut chiffre = seal(&key, &nonce, &aad, &clair).unwrap();
         let dernier = chiffre.len() - 1;
         chiffre[dernier] ^= 0x01;
-        assert_eq!(open(&key, &nonce, &aad, &chiffre), Err(Error::IntegrityFailure));
+        assert_eq!(
+            open(&key, &nonce, &aad, &chiffre),
+            Err(Error::IntegrityFailure)
+        );
     }
 
     #[test]
@@ -98,7 +121,10 @@ mod tests {
         let (key, nonce, aad, clair) = fixture();
         let chiffre = seal(&key, &nonce, &aad, &clair).unwrap();
         let autre = random_key(&mut TestRng::new(99));
-        assert_eq!(open(&autre, &nonce, &aad, &chiffre), Err(Error::IntegrityFailure));
+        assert_eq!(
+            open(&autre, &nonce, &aad, &chiffre),
+            Err(Error::IntegrityFailure)
+        );
     }
 
     #[test]
@@ -107,7 +133,10 @@ mod tests {
         let chiffre = seal(&key, &nonce, &aad, &clair).unwrap();
         let mut autre = nonce;
         autre[0] ^= 0xFF;
-        assert_eq!(open(&key, &autre, &aad, &chiffre), Err(Error::IntegrityFailure));
+        assert_eq!(
+            open(&key, &autre, &aad, &chiffre),
+            Err(Error::IntegrityFailure)
+        );
     }
 
     #[test]
@@ -124,7 +153,10 @@ mod tests {
     #[test]
     fn texte_chiffre_trop_court_est_rejete() {
         let (key, nonce, aad, _) = fixture();
-        assert_eq!(open(&key, &nonce, &aad, &[0u8; 4]), Err(Error::IntegrityFailure));
+        assert_eq!(
+            open(&key, &nonce, &aad, &[0u8; 4]),
+            Err(Error::IntegrityFailure)
+        );
         assert_eq!(open(&key, &nonce, &aad, &[]), Err(Error::IntegrityFailure));
     }
 
@@ -133,6 +165,9 @@ mod tests {
         let (key, nonce, aad, _) = fixture();
         let chiffre = seal(&key, &nonce, &aad, &[]).unwrap();
         assert_eq!(chiffre.len(), TAG_LEN);
-        assert_eq!(open(&key, &nonce, &aad, &chiffre).unwrap(), Vec::<u8>::new());
+        assert_eq!(
+            open(&key, &nonce, &aad, &chiffre).unwrap(),
+            Vec::<u8>::new()
+        );
     }
 }

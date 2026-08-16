@@ -87,12 +87,21 @@ impl EntryRecord {
         // si la sérialisation échoue avant même le chiffrement.
         clair.zeroize();
 
-        Ok(Self { id, nonce, ciphertext: chiffre? })
+        Ok(Self {
+            id,
+            nonce,
+            ciphertext: chiffre?,
+        })
     }
 
     /// Déchiffre le corps secret d'une entrée.
     pub fn open(&self, key: &Key, aad_core: &[u8]) -> Result<EntrySecret> {
-        let mut clair = open(key, &self.nonce, &entry_aad(aad_core, &self.id), &self.ciphertext)?;
+        let mut clair = open(
+            key,
+            &self.nonce,
+            &entry_aad(aad_core, &self.id),
+            &self.ciphertext,
+        )?;
         let resultat = ciborium::from_reader(&clair[..]).map_err(|_| Error::Serialization);
         clair.zeroize();
         resultat
@@ -129,7 +138,9 @@ impl EntryRecord {
 
             let debut_len = position + 16 + NONCE_LEN;
             let len = u32::from_le_bytes(
-                bytes[debut_len..debut_len + 4].try_into().expect("4 octets"),
+                bytes[debut_len..debut_len + 4]
+                    .try_into()
+                    .expect("4 octets"),
             );
 
             if len > MAX_ENTRY_CIPHERTEXT_LEN || (len as usize) < TAG_LEN {
@@ -220,7 +231,10 @@ mod tests {
         let nonce = random_nonce(&mut rng);
         let mut chiffre = seal_index(&key, AAD, &[meta(&mut rng, "X")], &nonce).unwrap();
         chiffre[0] ^= 0x01;
-        assert_eq!(open_index(&key, AAD, &nonce, &chiffre), Err(Error::IntegrityFailure));
+        assert_eq!(
+            open_index(&key, AAD, &nonce, &chiffre),
+            Err(Error::IntegrityFailure)
+        );
     }
 
     #[test]
@@ -246,7 +260,11 @@ mod tests {
         let a = EntryRecord::seal(id_a, &secret("mdp-a"), &key, AAD, &mut rng).unwrap();
 
         // On prétend que le corps de A appartient à B.
-        let usurpe = EntryRecord { id: id_b, nonce: a.nonce, ciphertext: a.ciphertext.clone() };
+        let usurpe = EntryRecord {
+            id: id_b,
+            nonce: a.nonce,
+            ciphertext: a.ciphertext.clone(),
+        };
         assert_eq!(
             usurpe.open(&key, AAD),
             Err(Error::IntegrityFailure),
@@ -277,7 +295,9 @@ mod tests {
         let mut rng = TestRng::new(7);
         let key = random_key(&mut rng);
         let id = EntryId::generate(&mut rng);
-        let octets = EntryRecord::seal(id, &secret("x"), &key, AAD, &mut rng).unwrap().encode();
+        let octets = EntryRecord::seal(id, &secret("x"), &key, AAD, &mut rng)
+            .unwrap()
+            .encode();
 
         assert_eq!(EntryRecord::decode_all(&octets, 2), Err(Error::Malformed));
         assert_eq!(EntryRecord::decode_all(&octets, 0), Err(Error::Malformed));
@@ -288,7 +308,9 @@ mod tests {
         let mut rng = TestRng::new(8);
         let key = random_key(&mut rng);
         let id = EntryId::generate(&mut rng);
-        let octets = EntryRecord::seal(id, &secret("x"), &key, AAD, &mut rng).unwrap().encode();
+        let octets = EntryRecord::seal(id, &secret("x"), &key, AAD, &mut rng)
+            .unwrap()
+            .encode();
         for longueur in 0..octets.len() {
             assert!(
                 EntryRecord::decode_all(&octets[..longueur], 1).is_err(),

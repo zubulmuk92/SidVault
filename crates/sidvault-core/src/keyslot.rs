@@ -164,7 +164,10 @@ impl Keyslot {
                 let params = self.argon2.ok_or(Error::Malformed)?;
                 derive_master_key(password, &self.salt, Some(keyfile), &params)
             }
-            Credentials::Machine { password, machine_secret } => {
+            Credentials::Machine {
+                password,
+                machine_secret,
+            } => {
                 let params = self.argon2.ok_or(Error::Malformed)?;
                 derive_master_key(password, &self.salt, Some(machine_secret), &params)
             }
@@ -190,7 +193,11 @@ impl Keyslot {
             salt: random_array::<32>(rng),
             nonce: random_nonce(rng),
             wrapped: [0u8; WRAPPED_LEN],
-            label_id: if kind == KeyslotKind::Machine { label_id } else { 0 },
+            label_id: if kind == KeyslotKind::Machine {
+                label_id
+            } else {
+                0
+            },
         };
 
         let wrapping = slot.derive_wrapping_key(credentials)?;
@@ -251,7 +258,8 @@ impl Keyslot {
             return Err(Error::ReservedFieldSet);
         }
 
-        let lire_u32 = |a: usize| u32::from_le_bytes(record[a..a + 4].try_into().expect("4 octets"));
+        let lire_u32 =
+            |a: usize| u32::from_le_bytes(record[a..a + 4].try_into().expect("4 octets"));
         let m_kib = lire_u32(4);
         let t = lire_u32(8);
         let p = lire_u32(12);
@@ -281,7 +289,14 @@ impl Keyslot {
             return Err(Error::Malformed);
         }
 
-        Ok(Self { kind, argon2, salt, nonce, wrapped, label_id })
+        Ok(Self {
+            kind,
+            argon2,
+            salt,
+            nonce,
+            wrapped,
+            label_id,
+        })
     }
 }
 
@@ -294,14 +309,21 @@ mod tests {
     const AAD: &[u8] = b"aad-core-de-test-42-octets-simules-ici----";
 
     fn params() -> Argon2Params {
-        Argon2Params { m_kib: 8192, t: 1, p: 1 }
+        Argon2Params {
+            m_kib: 8192,
+            t: 1,
+            p: 1,
+        }
     }
 
     #[test]
     fn aller_retour_mot_de_passe_et_fichier_cle() {
         let mut rng = TestRng::new(1);
         let vault_key = random_key(&mut rng);
-        let creds = Credentials::PasswordKeyfile { password: b"mdp", keyfile: &[7u8; 32] };
+        let creds = Credentials::PasswordKeyfile {
+            password: b"mdp",
+            keyfile: &[7u8; 32],
+        };
 
         let slot = Keyslot::create(&creds, &vault_key, params(), 0, AAD, &mut rng).unwrap();
         assert_eq!(slot.kind, KeyslotKind::PasswordKeyfile);
@@ -317,7 +339,10 @@ mod tests {
 
         let slot = Keyslot::create(&creds, &vault_key, params(), 0, AAD, &mut rng).unwrap();
         assert_eq!(slot.kind, KeyslotKind::Recovery);
-        assert!(slot.argon2.is_none(), "un slot de récupération n'a pas de paramètres Argon2");
+        assert!(
+            slot.argon2.is_none(),
+            "un slot de récupération n'a pas de paramètres Argon2"
+        );
         assert_eq!(slot.unwrap_vault_key(&creds, AAD).unwrap(), vault_key);
     }
 
@@ -325,7 +350,10 @@ mod tests {
     fn aller_retour_machine() {
         let mut rng = TestRng::new(3);
         let vault_key = random_key(&mut rng);
-        let creds = Credentials::Machine { password: b"mdp", machine_secret: &[0xAB; 32] };
+        let creds = Credentials::Machine {
+            password: b"mdp",
+            machine_secret: &[0xAB; 32],
+        };
 
         let slot = Keyslot::create(&creds, &vault_key, params(), 77, AAD, &mut rng).unwrap();
         assert_eq!(slot.kind, KeyslotKind::Machine);
@@ -337,10 +365,16 @@ mod tests {
     fn le_fichier_cle_est_indispensable() {
         let mut rng = TestRng::new(4);
         let vault_key = random_key(&mut rng);
-        let bon = Credentials::PasswordKeyfile { password: b"mdp", keyfile: &[7u8; 32] };
+        let bon = Credentials::PasswordKeyfile {
+            password: b"mdp",
+            keyfile: &[7u8; 32],
+        };
         let slot = Keyslot::create(&bon, &vault_key, params(), 0, AAD, &mut rng).unwrap();
 
-        let mauvais = Credentials::PasswordKeyfile { password: b"mdp", keyfile: &[8u8; 32] };
+        let mauvais = Credentials::PasswordKeyfile {
+            password: b"mdp",
+            keyfile: &[8u8; 32],
+        };
         assert_eq!(
             slot.unwrap_vault_key(&mauvais, AAD),
             Err(Error::IntegrityFailure),
@@ -352,21 +386,36 @@ mod tests {
     fn le_mot_de_passe_est_indispensable() {
         let mut rng = TestRng::new(5);
         let vault_key = random_key(&mut rng);
-        let bon = Credentials::PasswordKeyfile { password: b"mdp", keyfile: &[7u8; 32] };
+        let bon = Credentials::PasswordKeyfile {
+            password: b"mdp",
+            keyfile: &[7u8; 32],
+        };
         let slot = Keyslot::create(&bon, &vault_key, params(), 0, AAD, &mut rng).unwrap();
 
-        let mauvais = Credentials::PasswordKeyfile { password: b"autre", keyfile: &[7u8; 32] };
-        assert_eq!(slot.unwrap_vault_key(&mauvais, AAD), Err(Error::IntegrityFailure));
+        let mauvais = Credentials::PasswordKeyfile {
+            password: b"autre",
+            keyfile: &[7u8; 32],
+        };
+        assert_eq!(
+            slot.unwrap_vault_key(&mauvais, AAD),
+            Err(Error::IntegrityFailure)
+        );
     }
 
     #[test]
     fn le_secret_machine_est_indispensable() {
         let mut rng = TestRng::new(6);
         let vault_key = random_key(&mut rng);
-        let bon = Credentials::Machine { password: b"mdp", machine_secret: &[0xAB; 32] };
+        let bon = Credentials::Machine {
+            password: b"mdp",
+            machine_secret: &[0xAB; 32],
+        };
         let slot = Keyslot::create(&bon, &vault_key, params(), 1, AAD, &mut rng).unwrap();
 
-        let autre_machine = Credentials::Machine { password: b"mdp", machine_secret: &[0xCD; 32] };
+        let autre_machine = Credentials::Machine {
+            password: b"mdp",
+            machine_secret: &[0xCD; 32],
+        };
         assert_eq!(
             slot.unwrap_vault_key(&autre_machine, AAD),
             Err(Error::IntegrityFailure),
@@ -381,9 +430,17 @@ mod tests {
         let cle = generate_recovery_key(&mut rng);
 
         let slot_mdp = Keyslot::create(
-            &Credentials::PasswordKeyfile { password: b"mdp", keyfile: &[7u8; 32] },
-            &vault_key, params(), 0, AAD, &mut rng,
-        ).unwrap();
+            &Credentials::PasswordKeyfile {
+                password: b"mdp",
+                keyfile: &[7u8; 32],
+            },
+            &vault_key,
+            params(),
+            0,
+            AAD,
+            &mut rng,
+        )
+        .unwrap();
 
         assert_eq!(
             slot_mdp.unwrap_vault_key(&Credentials::Recovery { key: &cle }, AAD),
@@ -397,12 +454,30 @@ mod tests {
     fn affaiblir_les_parametres_argon2_casse_le_slot() {
         let mut rng = TestRng::new(8);
         let vault_key = random_key(&mut rng);
-        let creds = Credentials::PasswordKeyfile { password: b"mdp", keyfile: &[7u8; 32] };
-        let slot = Keyslot::create(&creds, &vault_key, Argon2Params { m_kib: 16384, t: 2, p: 1 },
-                                   0, AAD, &mut rng).unwrap();
+        let creds = Credentials::PasswordKeyfile {
+            password: b"mdp",
+            keyfile: &[7u8; 32],
+        };
+        let slot = Keyslot::create(
+            &creds,
+            &vault_key,
+            Argon2Params {
+                m_kib: 16384,
+                t: 2,
+                p: 1,
+            },
+            0,
+            AAD,
+            &mut rng,
+        )
+        .unwrap();
 
         let mut affaibli = slot.clone();
-        affaibli.argon2 = Some(Argon2Params { m_kib: 8192, t: 1, p: 1 });
+        affaibli.argon2 = Some(Argon2Params {
+            m_kib: 8192,
+            t: 1,
+            p: 1,
+        });
         assert_eq!(
             affaibli.unwrap_vault_key(&creds, AAD),
             Err(Error::IntegrityFailure),
@@ -414,19 +489,28 @@ mod tests {
     fn modifier_le_sel_casse_le_slot() {
         let mut rng = TestRng::new(9);
         let vault_key = random_key(&mut rng);
-        let creds = Credentials::PasswordKeyfile { password: b"mdp", keyfile: &[7u8; 32] };
+        let creds = Credentials::PasswordKeyfile {
+            password: b"mdp",
+            keyfile: &[7u8; 32],
+        };
         let slot = Keyslot::create(&creds, &vault_key, params(), 0, AAD, &mut rng).unwrap();
 
         let mut altere = slot.clone();
         altere.salt[0] ^= 0x01;
-        assert_eq!(altere.unwrap_vault_key(&creds, AAD), Err(Error::IntegrityFailure));
+        assert_eq!(
+            altere.unwrap_vault_key(&creds, AAD),
+            Err(Error::IntegrityFailure)
+        );
     }
 
     #[test]
     fn un_aad_core_different_casse_le_slot() {
         let mut rng = TestRng::new(10);
         let vault_key = random_key(&mut rng);
-        let creds = Credentials::PasswordKeyfile { password: b"mdp", keyfile: &[7u8; 32] };
+        let creds = Credentials::PasswordKeyfile {
+            password: b"mdp",
+            keyfile: &[7u8; 32],
+        };
         let slot = Keyslot::create(&creds, &vault_key, params(), 0, AAD, &mut rng).unwrap();
 
         assert_eq!(
@@ -440,7 +524,10 @@ mod tests {
     fn deux_slots_du_meme_facteur_ont_des_sels_distincts() {
         let mut rng = TestRng::new(11);
         let vault_key = random_key(&mut rng);
-        let creds = Credentials::PasswordKeyfile { password: b"mdp", keyfile: &[7u8; 32] };
+        let creds = Credentials::PasswordKeyfile {
+            password: b"mdp",
+            keyfile: &[7u8; 32],
+        };
         let a = Keyslot::create(&creds, &vault_key, params(), 0, AAD, &mut rng).unwrap();
         let b = Keyslot::create(&creds, &vault_key, params(), 0, AAD, &mut rng).unwrap();
         assert_ne!(a.salt, b.salt);
@@ -453,8 +540,14 @@ mod tests {
         let mut rng = TestRng::new(12);
         let vault_key = random_key(&mut rng);
         for creds in [
-            Credentials::PasswordKeyfile { password: b"mdp", keyfile: &[7u8; 32] },
-            Credentials::Machine { password: b"mdp", machine_secret: &[0xAB; 32] },
+            Credentials::PasswordKeyfile {
+                password: b"mdp",
+                keyfile: &[7u8; 32],
+            },
+            Credentials::Machine {
+                password: b"mdp",
+                machine_secret: &[0xAB; 32],
+            },
         ] {
             let slot = Keyslot::create(&creds, &vault_key, params(), 5, AAD, &mut rng).unwrap();
             let record = slot.to_record();
@@ -468,13 +561,23 @@ mod tests {
         let mut rng = TestRng::new(13);
         let vault_key = random_key(&mut rng);
         let cle = generate_recovery_key(&mut rng);
-        let slot = Keyslot::create(&Credentials::Recovery { key: &cle }, &vault_key,
-                                   params(), 0, AAD, &mut rng).unwrap();
+        let slot = Keyslot::create(
+            &Credentials::Recovery { key: &cle },
+            &vault_key,
+            params(),
+            0,
+            AAD,
+            &mut rng,
+        )
+        .unwrap();
         let relu = Keyslot::from_record(&slot.to_record()).unwrap();
         assert_eq!(relu, slot);
         assert!(relu.argon2.is_none());
-        assert_eq!(relu.unwrap_vault_key(&Credentials::Recovery { key: &cle }, AAD).unwrap(),
-                   vault_key);
+        assert_eq!(
+            relu.unwrap_vault_key(&Credentials::Recovery { key: &cle }, AAD)
+                .unwrap(),
+            vault_key
+        );
     }
 
     #[test]
@@ -522,35 +625,71 @@ mod tests {
     fn debug_de_keyslot_ne_revele_pas_ses_octets() {
         let mut rng = TestRng::new(21);
         let vault_key = random_key(&mut rng);
-        let creds = Credentials::PasswordKeyfile { password: b"mdp", keyfile: &[7u8; 32] };
+        let creds = Credentials::PasswordKeyfile {
+            password: b"mdp",
+            keyfile: &[7u8; 32],
+        };
         let slot = Keyslot::create(&creds, &vault_key, params(), 0, AAD, &mut rng).unwrap();
 
         let rendu = format!("{slot:?}");
         assert!(rendu.contains("REDACTED"), "rendu : {rendu}");
 
-        let hex = |octets: &[u8]| octets.iter().map(|o| format!("{o:02x}")).collect::<String>();
+        let hex = |octets: &[u8]| {
+            octets
+                .iter()
+                .map(|o| format!("{o:02x}"))
+                .collect::<String>()
+        };
         assert!(
             !rendu.contains(&hex(&slot.wrapped)),
             "la clé de coffre enveloppée a fuité dans Debug : {rendu}"
         );
-        assert!(!rendu.contains(&hex(&slot.salt)), "le sel a fuité dans Debug : {rendu}");
-        assert!(!rendu.contains(&hex(&slot.nonce)), "le nonce a fuité dans Debug : {rendu}");
+        assert!(
+            !rendu.contains(&hex(&slot.salt)),
+            "le sel a fuité dans Debug : {rendu}"
+        );
+        assert!(
+            !rendu.contains(&hex(&slot.nonce)),
+            "le nonce a fuité dans Debug : {rendu}"
+        );
     }
 
     #[test]
     fn la_disposition_binaire_est_figee() {
         let mut rng = TestRng::new(20);
         let vault_key = random_key(&mut rng);
-        let creds = Credentials::Machine { password: b"mdp", machine_secret: &[0xAB; 32] };
-        let slot = Keyslot::create(&creds, &vault_key, params(), 0x0102_0304_0506_0708,
-                                   AAD, &mut rng).unwrap();
+        let creds = Credentials::Machine {
+            password: b"mdp",
+            machine_secret: &[0xAB; 32],
+        };
+        let slot = Keyslot::create(
+            &creds,
+            &vault_key,
+            params(),
+            0x0102_0304_0506_0708,
+            AAD,
+            &mut rng,
+        )
+        .unwrap();
         let r = slot.to_record();
 
         assert_eq!(r[0], KeyslotKind::Machine.as_u8(), "kind hors position 0");
         assert_eq!(&r[1..4], &[0u8; 3], "octets réservés non nuls");
-        assert_eq!(u32::from_le_bytes(r[4..8].try_into().unwrap()), 8192, "m_kib hors position 4");
-        assert_eq!(u32::from_le_bytes(r[8..12].try_into().unwrap()), 1, "t hors position 8");
-        assert_eq!(u32::from_le_bytes(r[12..16].try_into().unwrap()), 1, "p hors position 12");
+        assert_eq!(
+            u32::from_le_bytes(r[4..8].try_into().unwrap()),
+            8192,
+            "m_kib hors position 4"
+        );
+        assert_eq!(
+            u32::from_le_bytes(r[8..12].try_into().unwrap()),
+            1,
+            "t hors position 8"
+        );
+        assert_eq!(
+            u32::from_le_bytes(r[12..16].try_into().unwrap()),
+            1,
+            "p hors position 12"
+        );
         assert_eq!(&r[16..48], &slot.salt, "sel hors position 16");
         assert_eq!(&r[48..72], &slot.nonce, "nonce hors position 48");
         assert_eq!(&r[72..120], &slot.wrapped, "wrapped hors position 72");
