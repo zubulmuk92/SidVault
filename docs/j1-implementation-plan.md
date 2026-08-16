@@ -2401,6 +2401,41 @@ mod tests {
         record[4..8].copy_from_slice(&8192u32.to_le_bytes());
         assert_eq!(Keyslot::from_record(&record), Err(Error::Malformed));
     }
+
+    #[test]
+    fn un_slot_non_machine_refuse_un_label_id() {
+        let mut record = [0u8; KEYSLOT_RECORD_LEN];
+        record[0] = KeyslotKind::PasswordKeyfile.as_u8();
+        record[4..8].copy_from_slice(&8192u32.to_le_bytes());
+        record[8..12].copy_from_slice(&1u32.to_le_bytes());
+        record[12..16].copy_from_slice(&1u32.to_le_bytes());
+        record[120] = 1;
+        assert_eq!(Keyslot::from_record(&record), Err(Error::Malformed));
+    }
+
+    #[test]
+    fn la_disposition_binaire_est_figee() {
+        let mut rng = TestRng::new(20);
+        let vault_key = random_key(&mut rng);
+        let creds = Credentials::Machine { password: b"mdp", machine_secret: &[0xAB; 32] };
+        let slot = Keyslot::create(&creds, &vault_key, params(), 0x0102_0304_0506_0708,
+                                   AAD, &mut rng).unwrap();
+        let r = slot.to_record();
+
+        assert_eq!(r[0], KeyslotKind::Machine.as_u8(), "kind hors position 0");
+        assert_eq!(&r[1..4], &[0u8; 3], "octets réservés non nuls");
+        assert_eq!(u32::from_le_bytes(r[4..8].try_into().unwrap()), 8192, "m_kib hors position 4");
+        assert_eq!(u32::from_le_bytes(r[8..12].try_into().unwrap()), 1, "t hors position 8");
+        assert_eq!(u32::from_le_bytes(r[12..16].try_into().unwrap()), 1, "p hors position 12");
+        assert_eq!(&r[16..48], &slot.salt, "sel hors position 16");
+        assert_eq!(&r[48..72], &slot.nonce, "nonce hors position 48");
+        assert_eq!(&r[72..120], &slot.wrapped, "wrapped hors position 72");
+        assert_eq!(
+            u64::from_le_bytes(r[120..128].try_into().unwrap()),
+            0x0102_0304_0506_0708,
+            "label_id hors position 120 ou mauvais boutisme"
+        );
+    }
 }
 ```
 
@@ -2422,7 +2457,7 @@ Expected: FAIL à la compilation — `keyslot` module not found.
 
 use zeroize::Zeroize;
 
-use crate::crypto::aead::{open, random_nonce, seal, NONCE_LEN};
+use crate::crypto::aead::{open, random_nonce, seal, NONCE_LEN, TAG_LEN};
 use crate::crypto::kdf::{derive_master_key, Argon2Params};
 use crate::crypto::kx::derive_from_recovery_key;
 use crate::error::{Error, Result};
@@ -2441,6 +2476,11 @@ pub const MAX_KEYSLOTS: usize = 32;
 
 /// Longueur du préfixe d'enregistrement entrant dans les données associées.
 const AAD_RECORD_PREFIX: usize = 72;
+
+// La disposition binaire fige ces tailles : un changement d'AEAD doit
+// échouer à la compilation, pas produire une panique à l'exécution.
+const _: () = assert!(NONCE_LEN == 24);
+const _: () = assert!(WRAPPED_LEN == 32 + TAG_LEN);
 
 /// Méthode de déverrouillage portée par un keyslot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2612,7 +2652,9 @@ impl Keyslot {
         let mut octets = [0u8; 32];
         octets.copy_from_slice(&clair);
         clair.zeroize();
-        Ok(Key::new(octets))
+        let key = Key::new(octets);
+        octets.zeroize();
+        Ok(key)
     }
 
     /// Sérialise le slot en son enregistrement de 128 octets.
