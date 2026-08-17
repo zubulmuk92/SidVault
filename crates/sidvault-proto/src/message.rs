@@ -2,10 +2,11 @@
 //!
 //! **Ensemble réduit pour cette ossature (« spine »).** `docs/j2a-spec.md`
 //! §5.2 catalogue vingt et un messages ; cette crate n'en implémente que
-//! quinze — les treize de l'ossature initiale, plus `RequestUnlockWindow`
+//! seize — les treize de l'ossature initiale, plus `RequestUnlockWindow`
 //! depuis que l'agent possède sa fenêtre de déverrouillage native, plus
 //! `FillCredential` qui porte la moitié protocolaire du remplissage
-//! automatique. Les sept messages encore différés (`CreateVault`,
+//! automatique, plus `RevealTotpConfig` qui rend enfin lisibles les paramètres
+//! d'un générateur TOTP existant. Les sept messages encore différés (`CreateVault`,
 //! `ConfirmVaultCreation`, `CopyToClipboard`, `AddKeyslot`, `RemoveKeyslot`,
 //! `ChangeMasterPassword`, `RenewRecoveryKey`) n'ont aucune trace ici : ni
 //! variante d'énumération, ni champ, ni branche de correspondance — ils
@@ -73,11 +74,34 @@ pub enum RequestKind {
     /// enregistrée correspond **exactement** à l'origine déclarée, et un
     /// refus n'apprend rien de plus qu'un « non ».
     FillCredential,
+    /// Révélation de la configuration **complète** d'un générateur TOTP
+    /// existant : graine, nombre de chiffres, pas et fonction de condensation,
+    /// d'un seul coup.
+    ///
+    /// **Pourquoi un message à part plutôt qu'un champ de plus sur
+    /// `RevealSecret`.** `RevealSecret` nomme un **champ stocké** de l'entrée
+    /// (`SecretField`) et rend sa valeur ; il rend déjà la graine seule, sous
+    /// `SecretField::TotpSeed`, et c'est tout ce qu'il sait faire. Or les trois
+    /// paramètres qui accompagnent cette graine ne sont lisibles par aucun
+    /// message : `EntrySummary` n'expose qu'un booléen `has_totp`. La
+    /// conséquence est visible dans deux clients livrés — `sidvault edit` route
+    /// toute entrée à générateur vers son mode direct, et la fenêtre de bureau
+    /// refuse cette édition — parce que réécrire le générateur aux valeurs par
+    /// défaut de la RFC casserait silencieusement un générateur importé à huit
+    /// chiffres ou en SHA-256, et son propriétaire ne le découvrirait qu'à sa
+    /// prochaine connexion au service.
+    ///
+    /// Un message distinct plutôt qu'une valeur de plus dans `SecretField`
+    /// parce que la table d'autorisation (`crate::policy`) est indexée par
+    /// **type de message** : c'est la seule granularité à laquelle une décision
+    /// de confiance sur la graine puisse être prise — et un jour resserrée —
+    /// sans qu'un champ d'un autre message ne la contourne.
+    RevealTotpConfig,
 }
 
 impl RequestKind {
-    /// Les quinze requêtes de cette ossature, pour les tests exhaustifs.
-    pub const ALL: [RequestKind; 15] = [
+    /// Les seize requêtes de cette ossature, pour les tests exhaustifs.
+    pub const ALL: [RequestKind; 16] = [
         Self::Hello,
         Self::Status,
         Self::Lock,
@@ -93,6 +117,7 @@ impl RequestKind {
         Self::DeleteEntry,
         Self::RequestUnlockWindow,
         Self::FillCredential,
+        Self::RevealTotpConfig,
     ];
 }
 
@@ -179,6 +204,25 @@ pub struct RevealArgs {
 pub struct TotpArgs {
     /// Identifiant complet de l'entrée.
     pub id: String,
+}
+
+/// Champs de `RevealTotpConfig`.
+///
+/// **Aucun sélecteur de champ**, contrairement à [`RevealArgs`] : ce message
+/// rend une configuration entière ou rien. Un sélecteur laisserait croire qu'on
+/// peut obtenir les paramètres sans la graine ; on ne peut pas, et l'endroit où
+/// cette capacité-là devra vivre est `EntrySummary` — des métadonnées, servies
+/// à toutes les classes — pas ici.
+///
+/// `reason` a le même rôle que dans [`RevealArgs`] : nommer le motif de la
+/// demande pour la piste d'audit de `docs/design.md` §5.1, en valeur close
+/// plutôt qu'en texte libre.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevealTotpArgs {
+    /// Identifiant complet de l'entrée, en hexadécimal minuscule.
+    pub id: String,
+    /// Motif de la demande.
+    pub reason: RevealReason,
 }
 
 /// Champs de `GeneratePassword`.
@@ -354,6 +398,13 @@ pub enum Request {
     RequestUnlockWindow,
     /// Remplissage automatique d'un formulaire, soumis aux règles d'origine.
     FillCredential(FillArgs),
+    /// Configuration complète d'un générateur TOTP existant.
+    ///
+    /// La réponse est un [`crate::response::Response::Secret`] portant
+    /// `SecretField::TotpConfig` : une URI `otpauth://` complète, graine
+    /// comprise. Le choix de cette forme, et pourquoi ce n'est pas une variante
+    /// de réponse à part, sont expliqués à `crate::response::SecretField`.
+    RevealTotpConfig(RevealTotpArgs),
 }
 
 fn encoder<T: Serialize>(valeur: &T) -> Result<Vec<u8>, CodecError> {
@@ -385,6 +436,7 @@ impl Request {
             Self::DeleteEntry(_) => RequestKind::DeleteEntry,
             Self::RequestUnlockWindow => RequestKind::RequestUnlockWindow,
             Self::FillCredential(_) => RequestKind::FillCredential,
+            Self::RevealTotpConfig(_) => RequestKind::RevealTotpConfig,
         }
     }
 
@@ -402,6 +454,7 @@ impl Request {
             Self::CreateEntry(a) | Self::UpdateEntry(a) => encoder(a)?,
             Self::DeleteEntry(a) => encoder(a)?,
             Self::FillCredential(a) => encoder(a)?,
+            Self::RevealTotpConfig(a) => encoder(a)?,
             Self::Status | Self::Lock | Self::ListKeyslots | Self::RequestUnlockWindow => {
                 Vec::new()
             }
@@ -439,6 +492,7 @@ impl Request {
             // ignorée plutôt que refusée — il n'y a rien à interpréter.
             RequestKind::RequestUnlockWindow => Self::RequestUnlockWindow,
             RequestKind::FillCredential => Self::FillCredential(decoder(payload)?),
+            RequestKind::RevealTotpConfig => Self::RevealTotpConfig(decoder(payload)?),
         })
     }
 }
@@ -499,6 +553,10 @@ mod tests {
                 id: "0102030405060708090a0b0c0d0e0f10".to_owned(),
                 top_origin: "https://banque.example".to_owned(),
             }),
+            Request::RevealTotpConfig(RevealTotpArgs {
+                id: "0102030405060708090a0b0c0d0e0f10".to_owned(),
+                reason: RevealReason::Display,
+            }),
         ]
     }
 
@@ -525,8 +583,44 @@ mod tests {
     }
 
     #[test]
-    fn le_catalogue_declare_quinze_requetes() {
-        assert_eq!(RequestKind::ALL.len(), 15);
+    fn le_catalogue_declare_seize_requetes() {
+        assert_eq!(RequestKind::ALL.len(), 16);
+    }
+
+    /// `RevealTotpConfig` ne porte que l'entrée visée et le motif de la demande.
+    /// Ce qu'il ne faut jamais voir apparaître ici est un sélecteur de champ ou
+    /// un drapeau « sans la graine » : la graine et ses paramètres partent
+    /// ensemble ou pas du tout, et le jour où un client n'aura besoin que des
+    /// paramètres, c'est `EntrySummary` qui devra les porter — des métadonnées
+    /// servies à toutes les classes, jamais une demi-révélation.
+    #[test]
+    fn la_configuration_totp_ne_se_demande_ni_par_champ_ni_a_moitie() {
+        let args = RevealTotpArgs {
+            id: "0102030405060708090a0b0c0d0e0f10".to_owned(),
+            reason: RevealReason::Display,
+        };
+        let mut octets = Vec::new();
+        ciborium::into_writer(&args, &mut octets).unwrap();
+        let clefs: std::collections::BTreeMap<String, String> =
+            ciborium::from_reader(&octets[..]).unwrap();
+        assert_eq!(
+            clefs.keys().cloned().collect::<Vec<_>>(),
+            vec!["id".to_owned(), "reason".to_owned()],
+            "champs inattendus sur RevealTotpConfig : {:?}",
+            clefs.keys().collect::<Vec<_>>()
+        );
+    }
+
+    /// L'ordre des variantes est la compatibilité binaire de cette énumération
+    /// (voir l'en-tête du module) : les quinze premières doivent rester
+    /// exactement là où elles étaient, et une nouvelle ne s'ajoute qu'en fin de
+    /// liste. Ce test échoue sur toute insertion au milieu.
+    #[test]
+    fn les_variantes_deja_livrees_gardent_leur_place() {
+        assert_eq!(RequestKind::ALL[0], RequestKind::Hello);
+        assert_eq!(RequestKind::ALL[13], RequestKind::RequestUnlockWindow);
+        assert_eq!(RequestKind::ALL[14], RequestKind::FillCredential);
+        assert_eq!(RequestKind::ALL[15], RequestKind::RevealTotpConfig);
     }
 
     /// `FillCredential` ne porte que des **faits** observables par le client :

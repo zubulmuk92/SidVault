@@ -86,18 +86,48 @@ pub enum PromptOutcome {
     Unavailable,
 }
 
+/// Issue d'une tentative de déverrouillage, telle que la fenêtre l'apprend.
+///
+/// # Pourquoi trois issues et pas un booléen
+///
+/// Parce que la fenêtre est la surface du **propriétaire du coffre**, pas d'un
+/// demandeur distant. Sur le fil, une tentative refusée par la temporisation est
+/// indistinguable d'un mot de passe faux, et doit l'être
+/// (`crate::actor::Actor::handle_unlock`). Devant l'écran, la confondre avec un
+/// mot de passe faux serait cruel et trompeur : quelqu'un qui vient de saisir le
+/// **bon** mot de passe pendant sa temporisation lirait « identifiants refusés »
+/// et en conclurait qu'il a oublié son mot de passe. La fenêtre lui dit donc
+/// combien de temps patienter — et c'est aussi ce qui garantit qu'il n'est pas
+/// enfermé dehors : il voit l'attente décroître, puis le bouton revenir.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttemptOutcome {
+    /// Le coffre est ouvert.
+    Unlocked,
+    /// Identifiants refusés, la tentative ayant bien été évaluée.
+    Refused {
+        /// Millisecondes à attendre avant la prochaine tentative, `0` si cet
+        /// échec n'a armé aucune temporisation.
+        retry_after_ms: i64,
+    },
+    /// La tentative n'a **pas été évaluée** : une temporisation était déjà en
+    /// cours.
+    Throttled {
+        /// Millisecondes restant à attendre. Toujours strictement positif.
+        retry_after_ms: i64,
+    },
+}
+
 /// Tentative de déverrouillage, telle que la fenêtre l'invoque.
 ///
 /// Le trait existe pour que la fenêtre ne connaisse ni l'acteur, ni le
 /// protocole, ni la cryptographie : elle collecte, elle appelle, elle
 /// affiche le verdict.
 pub trait UnlockAttempt: Send + Sync + 'static {
-    /// Tente le déverrouillage dans le processus de l'agent. `true` en cas de
-    /// succès.
+    /// Tente le déverrouillage dans le processus de l'agent.
     ///
     /// L'implémentation ne doit **jamais** journaliser ni recopier ailleurs
     /// les deux valeurs reçues.
-    fn try_unlock(&self, master_password: &str, keyfile: &[u8]) -> bool;
+    fn try_unlock(&self, master_password: &str, keyfile: &[u8]) -> AttemptOutcome;
 }
 
 /// Point d'accroche permettant de ramener au premier plan une fenêtre déjà
@@ -409,7 +439,7 @@ impl ActorUnlockAttempt {
 }
 
 impl UnlockAttempt for ActorUnlockAttempt {
-    fn try_unlock(&self, master_password: &str, keyfile: &[u8]) -> bool {
+    fn try_unlock(&self, master_password: &str, keyfile: &[u8]) -> AttemptOutcome {
         // La classe annoncée est `Terminal` : cette requête ne vient pas du
         // pipe, elle vient de la surface native de l'agent, qui est la
         // référence même de ce que `Terminal` désigne — un point de saisie
@@ -417,6 +447,18 @@ impl UnlockAttempt for ActorUnlockAttempt {
         // Elle ne sert d'ailleurs qu'à `Lock` dans l'acteur ; la table
         // d'autorisation, elle, a déjà été appliquée au message
         // `RequestUnlockWindow` reçu du client.
+        // Temps restant **avant** la tentative : c'est ce qui distingue « pas
+        // évaluée, il fallait attendre » de « évaluée et refusée ». La réponse du
+        // protocole, elle, ne les distingue pas et ne doit pas les distinguer —
+        // c'est la même erreur pour les deux (`crate::actor`). Ce canal-ci est
+        // interne à l'agent et ne sort jamais du processus.
+        let attente_avant = self.runtime.block_on(self.actor.unlock_delay_ms());
+        if attente_avant > 0 {
+            return AttemptOutcome::Throttled {
+                retry_after_ms: attente_avant,
+            };
+        }
+
         let requete = Request::Unlock(UnlockArgs {
             master_password: SecretText::new(master_password.to_owned()),
             keyfile: SecretBlob::new(keyfile.to_vec()),
@@ -426,7 +468,13 @@ impl UnlockAttempt for ActorUnlockAttempt {
             requete,
             CORRELATION_FENETRE,
         ));
-        matches!(reponse, Response::Unlocked)
+        if matches!(reponse, Response::Unlocked) {
+            return AttemptOutcome::Unlocked;
+        }
+
+        AttemptOutcome::Refused {
+            retry_after_ms: self.runtime.block_on(self.actor.unlock_delay_ms()),
+        }
     }
 }
 
@@ -462,8 +510,8 @@ mod tests {
 
     struct AucuneTentative;
     impl UnlockAttempt for AucuneTentative {
-        fn try_unlock(&self, _master_password: &str, _keyfile: &[u8]) -> bool {
-            false
+        fn try_unlock(&self, _master_password: &str, _keyfile: &[u8]) -> AttemptOutcome {
+            AttemptOutcome::Refused { retry_after_ms: 0 }
         }
     }
 
@@ -554,6 +602,148 @@ mod tests {
         assert_eq!(
             reponse_pour(PromptOutcome::Cancelled),
             reponse_pour(PromptOutcome::TimedOut)
+        );
+    }
+
+    /// Fenêtre feinte qui **tente réellement** un déverrouillage : chaque
+    /// session consomme un scénario de mots de passe, les soumet un par un et
+    /// consigne les issues. Elle remplace la surface Win32 sans changer un seul
+    /// des chemins qui comptent ici — la tentative, l'acteur, la temporisation.
+    struct FenetreQuiTente {
+        scenarios: Mutex<std::collections::VecDeque<Vec<String>>>,
+        issues: Arc<Mutex<Vec<AttemptOutcome>>>,
+    }
+
+    impl UnlockWindow for FenetreQuiTente {
+        fn show_modal(&self, request: PromptRequest) -> PromptOutcome {
+            let scenario = verrou(&self.scenarios).pop_front().unwrap_or_default();
+            let mut issue_finale = PromptOutcome::Cancelled;
+            for mot_de_passe in scenario {
+                let issue = request.attempt.try_unlock(&mot_de_passe, CLE_DE_TEST);
+                verrou(&self.issues).push(issue);
+                if issue == AttemptOutcome::Unlocked {
+                    issue_finale = PromptOutcome::Unlocked;
+                    break;
+                }
+            }
+            issue_finale
+        }
+    }
+
+    const MDP_DE_TEST: &str = "mot de passe de test pour la temporisation, assez long";
+    const CLE_DE_TEST: &[u8] = &[0x33; 32];
+
+    fn ecrire_un_coffre(paths: &crate::store::VaultPaths) {
+        use sidvault_core::crypto::kdf::Argon2Params;
+        use sidvault_core::rng::TestRng;
+        use sidvault_core::UnlockedVault;
+
+        let mut rng = TestRng::new(7);
+        let params = Argon2Params {
+            m_kib: 8192,
+            t: 1,
+            p: 1,
+        };
+        let (mut coffre, _) =
+            UnlockedVault::create(MDP_DE_TEST.as_bytes(), CLE_DE_TEST, params, 0, &mut rng)
+                .unwrap();
+        let octets = coffre.serialize(&mut rng).unwrap();
+        crate::store::write_vault_atomically(paths, &octets, 1_700_000_000_000).unwrap();
+    }
+
+    /// **La propriété que la mission exige, et la seule qui fasse de cette
+    /// limitation une limitation** : refermer la fenêtre et la redemander ne
+    /// remet pas le compteur à zéro. Le compteur vit dans l'acteur, qui survit à
+    /// toutes les fenêtres.
+    ///
+    /// Quatre sessions de fenêtre, une horloge injectée, aucune attente réelle :
+    ///
+    /// 1. deux mauvais mots de passe, puis la fenêtre est fermée ;
+    /// 2. deux mauvais de plus dans une **nouvelle** fenêtre : le quatrième
+    ///    échec — le deuxième de cette fenêtre-ci — arme la temporisation, ce
+    ///    qui ne pourrait pas arriver si la fermeture avait effacé le compteur ;
+    /// 3. le **bon** mot de passe, encore dans l'attente : non évalué ;
+    /// 4. l'horloge avance de l'attente, le bon mot de passe ouvre le coffre.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn refermer_la_fenetre_ne_remet_pas_le_compteur_a_zero() {
+        use crate::actor::{self, ActorConfig};
+        use crate::clock::TestClock;
+        use crate::idle::TestIdleSource;
+        use crate::store::VaultPaths;
+        use crate::throttle::ATTENTE_INITIALE_MS;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::at_root(dir.path().to_path_buf());
+        ecrire_un_coffre(&paths);
+
+        let horloge = TestClock::new(1_700_000_000_000);
+        let acteur = actor::spawn(
+            ActorConfig {
+                paths,
+                idle_timeout_ms: 600_000,
+                manifest_mode: sidvault_proto::ManifestMode::Development,
+            },
+            Arc::new(horloge.clone()),
+            Arc::new(TestIdleSource::new(0)),
+            Duration::from_secs(3_600),
+        );
+
+        let issues = Arc::new(Mutex::new(Vec::new()));
+        let mut scenarios = std::collections::VecDeque::new();
+        scenarios.push_back(vec!["faux-1".to_owned(), "faux-2".to_owned()]);
+        scenarios.push_back(vec!["faux-3".to_owned(), "faux-4".to_owned()]);
+        scenarios.push_back(vec![MDP_DE_TEST.to_owned()]);
+        scenarios.push_back(vec![MDP_DE_TEST.to_owned()]);
+
+        let prompt = UnlockPrompt::new(
+            Arc::new(FenetreQuiTente {
+                scenarios: Mutex::new(scenarios),
+                issues: Arc::clone(&issues),
+            }),
+            Arc::new(ActorUnlockAttempt::new(
+                acteur.clone(),
+                tokio::runtime::Handle::current(),
+            )),
+            reglages(),
+        );
+
+        // Sessions 1 à 3 : la fenêtre s'ouvre, tente, se referme à chaque fois.
+        for attendu in [
+            PromptOutcome::Cancelled,
+            PromptOutcome::Cancelled,
+            PromptOutcome::Cancelled,
+        ] {
+            assert_eq!(prompt.open_or_focus().await.unwrap(), attendu);
+        }
+
+        // Session 4, après que l'horloge a consommé l'attente.
+        horloge.advance_ms(ATTENTE_INITIALE_MS);
+        assert_eq!(
+            prompt.open_or_focus().await.unwrap(),
+            PromptOutcome::Unlocked
+        );
+
+        let issues = verrou(&issues).clone();
+        assert_eq!(
+            issues,
+            vec![
+                // Session 1 : deux échecs francs, aucune attente.
+                AttemptOutcome::Refused { retry_after_ms: 0 },
+                AttemptOutcome::Refused { retry_after_ms: 0 },
+                // Session 2 : le troisième échec est encore libre, le quatrième
+                // arme l'attente — le compteur a bien traversé la fermeture.
+                AttemptOutcome::Refused { retry_after_ms: 0 },
+                AttemptOutcome::Refused {
+                    retry_after_ms: ATTENTE_INITIALE_MS
+                },
+                // Session 3 : le bon mot de passe, non évalué.
+                AttemptOutcome::Throttled {
+                    retry_after_ms: ATTENTE_INITIALE_MS
+                },
+                // Session 4 : l'attente est écoulée, le coffre s'ouvre.
+                AttemptOutcome::Unlocked,
+            ],
+            "issues observées : {issues:?}"
         );
     }
 

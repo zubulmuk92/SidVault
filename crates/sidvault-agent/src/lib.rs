@@ -14,16 +14,25 @@
 //! les messages `CreateVault`, `ConfirmVaultCreation`, `CopyToClipboard`,
 //! `AddKeyslot`, `RemoveKeyslot`, `ChangeMasterPassword` et
 //! `RenewRecoveryKey`, ainsi que leurs conséquences directes — l'état
-//! « création en attente », le profil Argon2 négocié, la limitation de débit,
-//! la détection de conflit d'écriture et le pipelining des requêtes. La
-//! création de coffre reste donc du ressort du CLI en mode direct.
+//! « création en attente », le profil Argon2 négocié, la détection de conflit
+//! d'écriture et le pipelining des requêtes. La création de coffre reste donc du
+//! ressort du CLI en mode direct.
 //!
 //! **Livré depuis** : `RequestUnlockWindow` et la fenêtre de déverrouillage
 //! native qu'il fait apparaître (`crate::unlock_prompt`,
 //! `crate::win32::unlock_window`). C'est ce message, et lui seul, qui donne
 //! une voie de déverrouillage à un client qui linke un moteur de rendu web —
 //! interdit de porter le mot de passe maître par `docs/design.md` §7.1.
-//! Reste différée sa voisine : la limitation de débit des tentatives.
+//!
+//! **Livré depuis, aussi** : la **limitation de débit des tentatives de
+//! déverrouillage** (`crate::throttle`), qui retire à cette fenêtre son rôle
+//! d'oracle de devinage en ligne contre le mot de passe maître. Le compteur vit
+//! dans l'acteur, donc survit à la fermeture de la fenêtre, et il est partagé par
+//! les trois voies de déverrouillage. Et le message **`RevealTotpConfig`**
+//! (`crate::totp_uri`), qui rend enfin lisibles les paramètres d'un générateur
+//! TOTP existant : sans lui, éditer une entrée à générateur revenait à réécrire
+//! celui-ci aux valeurs par défaut de la RFC, donc à casser silencieusement un
+//! générateur importé à huit chiffres ou en SHA-256.
 //!
 //! **Livré depuis, aussi** : l'**icône de barre système** (`crate::tray`,
 //! `crate::win32::tray`), qui fait apparaître cette même fenêtre sans qu'aucun
@@ -55,6 +64,8 @@ pub mod origin;
 pub mod pipe;
 pub mod run;
 pub mod store;
+pub mod throttle;
+pub mod totp_uri;
 pub mod tray;
 pub mod unlock_prompt;
 pub mod verify;

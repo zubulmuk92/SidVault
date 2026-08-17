@@ -99,6 +99,29 @@ pub fn is_allowed(kind: RequestKind, class: TrustClass) -> bool {
         // leur est déjà ouvert, et il est strictement plus puissant.
         K::FillCredential => class == C::Browser,
 
+        // **Même partage que `RevealSecret` — `Terminal` et `Renderer`, jamais
+        // `Browser` — et le raisonnement est plus fort ici, pas plus faible.**
+        //
+        // Une graine TOTP est un second facteur d'authentification : elle a le
+        // poids d'un mot de passe, avec une différence qui joue contre elle. Un
+        // mot de passe divulgué se change en une opération sur le site
+        // concerné ; une graine divulguée ne se « change » qu'en réenrôlant le
+        // second facteur auprès du service, ce que beaucoup de services rendent
+        // pénible et que certains ne proposent pas du tout. La fuite est donc
+        // plus durable que celle d'un mot de passe, et sa détection plus
+        // improbable — un attaquant qui détient la graine produit indéfiniment
+        // des codes valides sans jamais toucher au coffre.
+        //
+        // Ouvrir ce message à `Browser` rendrait donc à une extension ou à un
+        // proxy compromis exactement la capacité que la fermeture de
+        // `RevealSecret` lui refuse : énumérer les secrets du coffre. Et cela
+        // pour aucun gain — un remplissage automatique n'a jamais besoin de la
+        // graine, il a besoin du **code** (`TotpCode`, ouvert à tous, qui rend
+        // six ou huit chiffres valables trente secondes). C'est la même
+        // distinction que celle qui fonde `FillCredential` : servir la valeur
+        // d'usage, jamais la matière qui la fabrique.
+        K::RevealTotpConfig => matches!(class, C::Terminal | C::Renderer),
+
         // Ouverts à toutes les classes.
         K::Hello
         | K::Status
@@ -132,7 +155,8 @@ pub fn required_state(kind: RequestKind) -> RequiredState {
         | K::CreateEntry
         | K::UpdateEntry
         | K::DeleteEntry
-        | K::FillCredential => RequiredState::Unlocked,
+        | K::FillCredential
+        | K::RevealTotpConfig => RequiredState::Unlocked,
     }
 }
 
@@ -256,8 +280,58 @@ mod tests {
         }
     }
 
+    /// La graine TOTP suit exactement le partage du mot de passe, et n'atteint
+    /// jamais la classe la plus exposée. Ce que `Browser` garde, c'est le
+    /// **code** — la valeur d'usage, périssable en trente secondes — jamais la
+    /// matière qui la fabrique.
     #[test]
-    fn la_table_couvre_les_quinze_messages_pour_les_trois_classes() {
+    fn la_graine_totp_suit_le_partage_du_mot_de_passe_et_pas_celui_du_code() {
+        for classe in [TrustClass::Terminal, TrustClass::Renderer] {
+            assert!(
+                is_allowed(RequestKind::RevealTotpConfig, classe),
+                "{classe:?} devrait pouvoir relire un générateur qu'elle peut déjà réécrire"
+            );
+        }
+        assert!(!is_allowed(
+            RequestKind::RevealTotpConfig,
+            TrustClass::Browser
+        ));
+        // Le code, lui, reste ouvert à `Browser` : c'est la valeur d'usage.
+        assert!(is_allowed(RequestKind::TotpCode, TrustClass::Browser));
+
+        // La graine ne voyage que de l'agent vers le client, jamais l'inverse :
+        // ce message n'est donc pas réservé à `Terminal` au sens de
+        // `is_terminal_only`, qui ne parle que du mot de passe maître et du
+        // fichier-clé.
+        assert!(!is_terminal_only(RequestKind::RevealTotpConfig));
+    }
+
+    /// Exactement les classes qui peuvent **écrire** un générateur
+    /// (`UpdateEntry`) peuvent le **relire**. C'est la propriété qui rend une
+    /// édition non destructrice possible, et elle vaut d'être épinglée : une
+    /// classe qui pourrait réécrire sans pouvoir relire réécrirait aux valeurs
+    /// par défaut, ce qui est exactement le défaut que ce message répare.
+    #[test]
+    fn qui_peut_reecrire_un_generateur_peut_le_relire() {
+        for classe in TrustClass::ALL {
+            if is_allowed(RequestKind::RevealTotpConfig, classe) {
+                assert!(
+                    is_allowed(RequestKind::UpdateEntry, classe),
+                    "{classe:?} peut relire un générateur sans pouvoir l'écrire"
+                );
+            }
+        }
+        // L'inverse n'est pas vrai, et c'est assumé : `Browser` peut écrire une
+        // entrée (proposition d'enregistrement à la soumission d'un formulaire)
+        // sans pouvoir relire une graine. Une écriture depuis cette classe qui
+        // omet le générateur l'efface — c'est un défaut réel, à corriger dans
+        // `sidvault-proxy` en n'offrant pas cette édition, jamais en ouvrant la
+        // graine à une page web.
+        assert!(is_allowed(RequestKind::UpdateEntry, TrustClass::Browser));
+    }
+
+    #[test]
+    fn la_table_couvre_les_seize_messages_pour_les_trois_classes() {
         for kind in RequestKind::ALL {
             for classe in TrustClass::ALL {
                 // Aucune panique, aucun trou : la table est totale.

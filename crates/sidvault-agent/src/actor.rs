@@ -24,7 +24,7 @@ use sidvault_core::model::{EntryId, EntryMeta, EntrySecret, TotpAlgorithm, TotpC
 use sidvault_core::rng::OsRng;
 use sidvault_core::totp;
 use sidvault_core::{LockedVault, UnlockedVault};
-use sidvault_proto::message::{EntryDraft, EntrySecretDraft};
+use sidvault_proto::message::{EntryDraft, EntrySecretDraft, RevealReason};
 use sidvault_proto::response::{RevealedSecret, SecretField, StatusInfo, TotpAnswer};
 use sidvault_proto::{
     ErrorKind, ManifestMode, Request, Response, SecretText, TrustClass, VaultState,
@@ -38,11 +38,12 @@ use crate::journal;
 use crate::lock::{transition, Effect, LockEvent};
 use crate::origin;
 use crate::store::{self, VaultPaths};
+use crate::throttle::{ThrottleVerdict, UnlockThrottle};
+use crate::totp_uri;
 
-// Le champ `RevealArgs::reason` (`docs/j2a-spec.md` §10 point 7) transite
-// déjà sur le fil (`sidvault-proto`) mais n'est pas encore exploité par un
-// journal d'audit ici : voir le rapport de ce jalon pour ce qui reste à
-// câbler.
+// Le champ `RevealArgs::reason` (`docs/j2a-spec.md` §10 point 7) est désormais
+// exploité : toute révélation entre au journal avec son motif, son entrée et
+// son issue — jamais sa valeur (`crate::journal::reveal_decision`).
 
 /// Configuration figée de l'acteur.
 pub struct ActorConfig {
@@ -59,6 +60,15 @@ pub struct ActorConfig {
 }
 
 /// Message envoyé à l'acteur.
+///
+/// **Variantes de tailles très inégales, et c'est assumé.** `Client` porte une
+/// `Request` entière (quelques centaines d'octets), `UnlockDelay` un canal de
+/// réponse (huit). Mettre la requête dans une `Box` pour égaliser ajouterait une
+/// allocation par requête cliente — sur le chemin le plus chaud de l'agent —
+/// afin d'économiser un espace que rien ne réclame : cette énumération n'est
+/// jamais rangée dans une collection, elle transite par un canal borné à
+/// soixante-quatre messages, soit une vingtaine de kilo-octets au pire.
+#[allow(clippy::large_enum_variant)]
 enum ActorMessage {
     Client {
         class: TrustClass,
@@ -66,6 +76,19 @@ enum ActorMessage {
         correlation_id: u64,
         reply: oneshot::Sender<Response>,
     },
+    /// Combien de temps reste-t-il avant qu'une tentative de déverrouillage
+    /// soit acceptée ?
+    ///
+    /// **Interne à l'agent, jamais un message du protocole**, et la distinction
+    /// est le fond du sujet. Sur le fil, une tentative refusée par la
+    /// temporisation est indistinguable d'un mot de passe faux
+    /// (`ErrorKind::InvalidCredentials`) : dire au demandeur combien de temps il
+    /// doit attendre lui apprendrait qu'il a atteint la limite, donc l'aiderait
+    /// à la contourner. La fenêtre native de l'agent, elle, n'est pas un
+    /// demandeur distant : c'est le propriétaire du coffre devant son écran, et
+    /// lui doit savoir combien de temps patienter, sans quoi la limite se
+    /// présente à lui comme une panne.
+    UnlockDelay { reply: oneshot::Sender<i64> },
 }
 
 /// Poignée légère vers l'acteur, `Clone`-able, utilisée par chaque tâche de
@@ -108,6 +131,30 @@ impl ActorHandle {
             .unwrap_or(Response::Error(ErrorKind::Internal))
     }
 
+    /// Millisecondes restant avant qu'une tentative de déverrouillage soit
+    /// acceptée, `0` si elle l'est déjà.
+    ///
+    /// Réservé aux **surfaces natives de l'agent** — la fenêtre de
+    /// déverrouillage, qui doit pouvoir dire au propriétaire du coffre combien
+    /// de temps patienter. Ne correspond à aucun message du protocole : voir
+    /// [`ActorMessage::UnlockDelay`].
+    ///
+    /// `0` en cas d'acteur disparu : sans acteur, il n'y a plus de
+    /// déverrouillage possible du tout, et annoncer une attente serait plus
+    /// trompeur que de n'en annoncer aucune.
+    pub async fn unlock_delay_ms(&self) -> i64 {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self
+            .tx
+            .send(ActorMessage::UnlockDelay { reply: reply_tx })
+            .await
+            .is_err()
+        {
+            return 0;
+        }
+        reply_rx.await.unwrap_or(0)
+    }
+
     /// S'abonne à la diffusion `StateChanged` (`docs/j2a-spec.md` §5.2.1).
     /// Être connecté suffit : aucun message d'abonnement séparé.
     pub fn subscribe_events(&self) -> broadcast::Receiver<VaultState> {
@@ -124,6 +171,21 @@ impl ActorHandle {
     }
 }
 
+/// Nom journalisable du motif déclaré par une révélation.
+///
+/// Traduit l'ensemble clos de `RevealReason` en constantes du code plutôt que de
+/// confier au journal la sortie `Debug` d'un type du protocole : ce que le
+/// journal écrit reste ainsi une valeur choisie ici, indépendante de la façon
+/// dont `sidvault-proto` se formate.
+fn nom_motif(motif: RevealReason) -> &'static str {
+    match motif {
+        RevealReason::ManualFallback => "repli manuel",
+        RevealReason::Autofill => "remplissage",
+        RevealReason::Copy => "copie",
+        RevealReason::Display => "affichage",
+    }
+}
+
 struct Actor {
     paths: VaultPaths,
     manifest_mode: ManifestMode,
@@ -133,6 +195,17 @@ struct Actor {
     lock_state: VaultState,
     vault_bytes: Option<Vec<u8>>,
     unlocked: Option<UnlockedVault>,
+    /// Limitation de débit des tentatives de déverrouillage
+    /// (`crate::throttle`).
+    ///
+    /// **Ici, et nulle part ailleurs.** L'acteur survit à toutes les fenêtres
+    /// de déverrouillage, à toutes les connexions et à tous les verrouillages :
+    /// c'est la seule place d'où un compteur ne peut pas être remis à zéro en
+    /// refermant quelque chose. Il est partagé par les trois voies de
+    /// déverrouillage — fenêtre native, icône de barre système, message
+    /// `Unlock` du pipe — parce que ce sont trois portes sur la même serrure, et
+    /// qu'en limiter une seule ne limiterait rien.
+    unlock_throttle: UnlockThrottle,
 }
 
 impl Actor {
@@ -161,6 +234,7 @@ impl Actor {
             lock_state,
             vault_bytes,
             unlocked: None,
+            unlock_throttle: UnlockThrottle::new(),
         }
     }
 
@@ -204,6 +278,30 @@ impl Actor {
         }
     }
 
+    /// Sert un `Unlock`, temporisation comprise.
+    ///
+    /// # Ordre des contrôles, et pourquoi celui-là
+    ///
+    /// 1. **un coffre existe-t-il ?** Sinon il n'y a rien à ouvrir, et refuser
+    ///    ici n'apprend rien : `Status` dit déjà `vault_present` à tout le
+    ///    monde ;
+    /// 2. **la temporisation est-elle écoulée ?** Ce contrôle vient **avant**
+    ///    toute dérivation de clé, et c'est le cœur de la limitation : un refus
+    ///    ne coûte alors aucun Argon2id, donc l'attaquant ne fait même plus
+    ///    travailler la machine. Une tentative refusée à ce stade **n'est pas
+    ///    comptée comme un échec** — marteler la fenêtre ne repousse pas
+    ///    l'échéance, sans quoi la temporisation deviendrait un verrou ;
+    /// 3. **les identifiants ouvrent-ils le coffre ?**
+    ///
+    /// # Ce que le demandeur apprend
+    ///
+    /// Rien de plus qu'avant : `InvalidCredentials` dans les deux cas de refus.
+    /// Distinguer « mot de passe faux » de « trop de tentatives » indiquerait à
+    /// un attaquant qu'il a atteint la limite — donc quand cesser d'essayer, et
+    /// quand reprendre. Seul le journal local les distingue, à l'intention de qui
+    /// peut déjà le lire, et la fenêtre native de l'agent l'apprend par un canal
+    /// interne qui ne passe pas par le protocole
+    /// (`ActorHandle::unlock_delay_ms`).
     fn handle_unlock(
         &mut self,
         args: sidvault_proto::message::UnlockArgs,
@@ -213,6 +311,20 @@ impl Actor {
         let Some(bytes) = self.vault_bytes.clone() else {
             return Response::Error(ErrorKind::NoVault);
         };
+
+        let maintenant_ms = self.clock.now_ms();
+        if let ThrottleVerdict::Temporisee { reste_ms } =
+            self.unlock_throttle.verdict(maintenant_ms)
+        {
+            journal::unlock_attempt(
+                correlation_id,
+                "refusée sans dérivation : temporisation en cours",
+                self.unlock_throttle.failures(),
+                reste_ms,
+            );
+            return Response::Error(ErrorKind::InvalidCredentials);
+        }
+
         let credentials = Credentials::PasswordKeyfile {
             password: args.master_password.expose().as_bytes(),
             keyfile: args.keyfile.expose(),
@@ -221,10 +333,19 @@ impl Actor {
         match resultat {
             Ok(unlocked) => {
                 self.unlocked = Some(unlocked);
+                self.unlock_throttle.note_success();
+                journal::unlock_attempt(correlation_id, "réussie", 0, 0);
                 self.apply_event(LockEvent::UnlockSucceeded, state_tx);
                 Response::Unlocked
             }
             Err(erreur) => {
+                self.unlock_throttle.note_failure(maintenant_ms);
+                journal::unlock_attempt(
+                    correlation_id,
+                    "identifiants refusés",
+                    self.unlock_throttle.failures(),
+                    self.unlock_throttle.remaining_ms(maintenant_ms),
+                );
                 self.apply_event(LockEvent::AuthFailure, state_tx);
                 // `docs/j2a-spec.md` §5.3 : le détail complet reste local,
                 // indexé par l'identifiant de corrélation. Aucune variante
@@ -287,14 +408,34 @@ impl Actor {
         )
     }
 
-    fn handle_reveal(&self, args: sidvault_proto::message::RevealArgs) -> Response {
+    fn handle_reveal(
+        &self,
+        args: sidvault_proto::message::RevealArgs,
+        correlation_id: u64,
+    ) -> Response {
+        let motif = nom_motif(args.reason);
         let Some(uv) = self.unlocked.as_ref() else {
             return Response::Error(ErrorKind::VaultLocked);
         };
         let Some(id) = convert::entry_id_from_hex(&args.id) else {
+            journal::reveal_decision(
+                correlation_id,
+                "révélation",
+                None,
+                motif,
+                "refusé : entrée inconnue",
+            );
             return Response::Error(ErrorKind::EntryNotFound);
         };
+        let hex = convert::entry_id_to_hex(&id);
         let Ok(secret) = uv.reveal(&id) else {
+            journal::reveal_decision(
+                correlation_id,
+                "révélation",
+                Some(&hex),
+                motif,
+                "refusé : entrée illisible",
+            );
             return Response::Error(ErrorKind::EntryNotFound);
         };
         let valeur = match args.field {
@@ -304,17 +445,130 @@ impl Actor {
                 .totp
                 .as_ref()
                 .map(|t| data_encoding::BASE32_NOPAD.encode(&t.secret)),
+            // **Refusé, et pas par omission.** `SecretField::TotpConfig` ne
+            // nomme pas un champ stocké dans le corps de l'entrée : il nomme la
+            // réponse de `RevealTotpConfig`, un autre message. Le servir ici
+            // ouvrirait une seconde porte sur la graine, dont la classe de
+            // confiance ne serait plus celle que `sidvault_proto::policy`
+            // attache à `RevealTotpConfig` — donc un resserrement futur de
+            // celle-ci serait contournable par ce chemin. Refusé comme un champ
+            // que l'entrée ne porte pas, ce qui est exactement ce qu'il est.
+            SecretField::TotpConfig => None,
         };
         match valeur {
-            Some(v) => Response::Secret(RevealedSecret {
-                field: args.field,
-                value: SecretText::new(v),
-                // `RevealSecret` est nominatif, champ par champ : il ne rend
-                // que le champ demandé, jamais un second en prime.
-                username: None,
-            }),
-            None => Response::Error(ErrorKind::EntryNotFound),
+            Some(v) => {
+                journal::reveal_decision(correlation_id, "révélation", Some(&hex), motif, "servi");
+                Response::Secret(RevealedSecret {
+                    field: args.field,
+                    value: SecretText::new(v),
+                    // `RevealSecret` est nominatif, champ par champ : il ne rend
+                    // que le champ demandé, jamais un second en prime.
+                    username: None,
+                })
+            }
+            None => {
+                journal::reveal_decision(
+                    correlation_id,
+                    "révélation",
+                    Some(&hex),
+                    motif,
+                    "refusé : champ absent de cette entrée",
+                );
+                Response::Error(ErrorKind::EntryNotFound)
+            }
         }
+    }
+
+    /// Sert un `RevealTotpConfig` : la configuration complète d'un générateur
+    /// TOTP existant, sous forme d'URI `otpauth://` (`crate::totp_uri`).
+    ///
+    /// # Pourquoi ce message existe
+    ///
+    /// Sans lui, les paramètres d'un générateur — nombre de chiffres, pas,
+    /// fonction de condensation — ne sont lisibles par aucun message :
+    /// `EntrySummary` n'expose qu'un booléen. Un client qui veut modifier le
+    /// titre d'une entrée doit renvoyer tout son corps secret (`UpdateEntry`), et
+    /// ne pouvant pas relire le générateur, il ne peut que l'effacer ou le
+    /// réécrire aux valeurs par défaut de la RFC. Les deux clients livrés
+    /// refusent donc l'édition plutôt que de la dégrader — ce message est ce qui
+    /// leur manquait.
+    ///
+    /// # Ordre des contrôles
+    ///
+    /// L'autorisation de classe (`Terminal` et `Renderer` seulement) et l'état
+    /// déverrouillé sont déjà tombés avant d'arriver ici, dans `crate::dispatch`
+    /// et par la table du protocole. Restent : l'entrée existe-t-elle, porte-t-elle
+    /// un générateur, et quelle étiquette lui donner. Chacune des trois issues
+    /// est journalisée ; aucune ne fait entrer la graine dans le journal.
+    fn handle_reveal_totp_config(
+        &self,
+        args: sidvault_proto::message::RevealTotpArgs,
+        correlation_id: u64,
+    ) -> Response {
+        const MESSAGE: &str = "révélation de configuration TOTP";
+        let motif = nom_motif(args.reason);
+        let Some(uv) = self.unlocked.as_ref() else {
+            return Response::Error(ErrorKind::VaultLocked);
+        };
+        let Some(id) = convert::entry_id_from_hex(&args.id) else {
+            journal::reveal_decision(
+                correlation_id,
+                MESSAGE,
+                None,
+                motif,
+                "refusé : entrée inconnue",
+            );
+            return Response::Error(ErrorKind::EntryNotFound);
+        };
+        let hex = convert::entry_id_to_hex(&id);
+        // Les métadonnées servent à l'étiquette de l'URI, et à rien d'autre :
+        // elles sont lues avant le corps secret, donc un identifiant inconnu ne
+        // déchiffre rien.
+        let Some(meta) = uv.list().iter().find(|m| m.id == id) else {
+            journal::reveal_decision(
+                correlation_id,
+                MESSAGE,
+                Some(&hex),
+                motif,
+                "refusé : entrée inconnue",
+            );
+            return Response::Error(ErrorKind::EntryNotFound);
+        };
+        let etiquette = totp_uri::etiquette(&meta.title, meta.username.as_deref());
+
+        let Ok(secret) = uv.reveal(&id) else {
+            journal::reveal_decision(
+                correlation_id,
+                MESSAGE,
+                Some(&hex),
+                motif,
+                "refusé : entrée illisible",
+            );
+            return Response::Error(ErrorKind::EntryNotFound);
+        };
+        let Some(config) = secret.totp.as_ref() else {
+            // Même erreur qu'une entrée inconnue, comme pour `RevealSecret` sur
+            // un champ absent : le demandeur sait déjà par `ListEntries` si
+            // l'entrée porte un générateur (`has_totp`), donc rien ne se
+            // divulgue ici.
+            journal::reveal_decision(
+                correlation_id,
+                MESSAGE,
+                Some(&hex),
+                motif,
+                "refusé : entrée sans générateur TOTP",
+            );
+            return Response::Error(ErrorKind::EntryNotFound);
+        };
+
+        journal::reveal_decision(correlation_id, MESSAGE, Some(&hex), motif, "servi");
+        Response::Secret(RevealedSecret {
+            field: SecretField::TotpConfig,
+            value: SecretText::new(totp_uri::otpauth_uri(&etiquette, config)),
+            // Ce message ne sert pas un remplissage : aucun nom d'utilisateur
+            // n'accompagne la valeur, il est déjà dans `EntrySummary`.
+            username: None,
+        })
     }
 
     /// Sert un `FillCredential` : la moitié serveur du remplissage
@@ -611,7 +865,8 @@ impl Actor {
             Request::Unlock(args) => self.handle_unlock(args, correlation_id, state_tx),
             Request::ListEntries(args) => self.handle_list_entries(args),
             Request::ListKeyslots => self.handle_list_keyslots(),
-            Request::RevealSecret(args) => self.handle_reveal(args),
+            Request::RevealSecret(args) => self.handle_reveal(args, correlation_id),
+            Request::RevealTotpConfig(args) => self.handle_reveal_totp_config(args, correlation_id),
             Request::TotpCode(args) => self.handle_totp(args),
             Request::GeneratePassword(args) => self.handle_generate_password(args),
             Request::GeneratePassphrase(args) => self.handle_generate_passphrase(args),
@@ -664,6 +919,10 @@ impl Actor {
                             }
                             let reponse = self.dispatch_request(class, request, correlation_id, &state_tx);
                             let _ = reply.send(reponse);
+                        }
+                        Some(ActorMessage::UnlockDelay { reply }) => {
+                            let reste = self.unlock_throttle.remaining_ms(self.clock.now_ms());
+                            let _ = reply.send(reste);
                         }
                         None => break,
                     }
@@ -816,6 +1075,295 @@ mod tests {
         let reponse = handle.request(TrustClass::Terminal, requete, 1).await;
         assert_eq!(reponse, Response::Error(ErrorKind::InvalidCredentials));
         assert_eq!(handle.current_state_via_status().await, VaultState::Locked);
+    }
+
+    /// Séquence de déverrouillage réussie, pour les tests qui ont besoin d'un
+    /// coffre ouvert.
+    fn requete_unlock(mot_de_passe: &str) -> Request {
+        Request::Unlock(UnlockArgs {
+            master_password: SecretText::new(mot_de_passe.to_owned()),
+            keyfile: SecretBlob::new(KEYFILE.to_vec()),
+        })
+    }
+
+    fn mdp() -> String {
+        String::from_utf8(MDP.to_vec()).unwrap()
+    }
+
+    /// Crée une entrée portant un générateur TOTP aux trois valeurs non
+    /// standard de l'exemple qui motive `RevealTotpConfig`, et rend son
+    /// identifiant.
+    async fn creer_entree_a_generateur(handle: &ActorHandle) -> String {
+        use sidvault_proto::message::{EntryDraft, EntrySecretDraft, TotpDraft};
+        use sidvault_proto::response::EntryKindWire;
+
+        let brouillon = EntryDraft {
+            id: None,
+            kind: EntryKindWire::Login,
+            title: "Banque".to_owned(),
+            username: Some("moi".to_owned()),
+            urls: Vec::new(),
+            folder: None,
+            tags: Vec::new(),
+            secret: EntrySecretDraft {
+                password: Some(SecretText::new("p4ss".to_owned())),
+                note: None,
+                totp: Some(TotpDraft {
+                    secret_base32: SecretText::new("GEZDGNBVGY3TQOJQ".to_owned()),
+                    digits: 8,
+                    period_secs: 60,
+                    algorithm: "SHA256".to_owned(),
+                }),
+            },
+        };
+        match handle
+            .request(TrustClass::Terminal, Request::CreateEntry(brouillon), 10)
+            .await
+        {
+            Response::EntrySaved { id } => id,
+            autre => panic!("création inattendue : {autre:?}"),
+        }
+    }
+
+    /// Le cas qui motive tout ce message : un générateur à huit chiffres, en
+    /// SHA-256, sur soixante secondes, doit revenir avec **ses** valeurs. Une
+    /// réponse aux valeurs par défaut de la RFC serait exactement le défaut que
+    /// `RevealTotpConfig` répare.
+    #[tokio::test]
+    async fn la_configuration_totp_revient_avec_ses_trois_parametres() {
+        use sidvault_proto::message::{RevealReason, RevealTotpArgs};
+        use sidvault_proto::response::SecretField;
+
+        let dir = tempfile::tempdir().unwrap();
+        ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+        let (handle, _clock, _idle) = spawn_pour_test(dir.path(), 60_000);
+        assert_eq!(
+            handle
+                .request(TrustClass::Terminal, requete_unlock(&mdp()), 1)
+                .await,
+            Response::Unlocked
+        );
+        let id = creer_entree_a_generateur(&handle).await;
+
+        let reponse = handle
+            .request(
+                TrustClass::Terminal,
+                Request::RevealTotpConfig(RevealTotpArgs {
+                    id: id.clone(),
+                    reason: RevealReason::Display,
+                }),
+                11,
+            )
+            .await;
+        match reponse {
+            Response::Secret(secret) => {
+                assert_eq!(secret.field, SecretField::TotpConfig);
+                assert_eq!(secret.username, None);
+                assert_eq!(
+                    secret.value.expose(),
+                    "otpauth://totp/Banque:moi?secret=GEZDGNBVGY3TQOJQ&digits=8&period=60&algorithm=SHA256"
+                );
+            }
+            autre => panic!("réponse inattendue : {autre:?}"),
+        }
+
+        // Et la graine seule reste servie par l'ancien message, inchangé : les
+        // deux réponses coexistent, la nouvelle ne redéfinit pas l'ancienne.
+        let graine = handle
+            .request(
+                TrustClass::Terminal,
+                Request::RevealSecret(sidvault_proto::message::RevealArgs {
+                    id: id.clone(),
+                    field: SecretField::TotpSeed,
+                    reason: RevealReason::Display,
+                }),
+                12,
+            )
+            .await;
+        match graine {
+            Response::Secret(secret) => {
+                assert_eq!(secret.field, SecretField::TotpSeed);
+                assert_eq!(secret.value.expose(), "GEZDGNBVGY3TQOJQ");
+            }
+            autre => panic!("réponse inattendue : {autre:?}"),
+        }
+    }
+
+    /// `RevealSecret` ne doit **pas** servir `SecretField::TotpConfig` : ce champ
+    /// nomme la réponse d'un autre message, dont la classe de confiance pourra
+    /// un jour être resserrée. Le servir ici en ferait une seconde porte, hors
+    /// de portée de ce resserrement.
+    #[tokio::test]
+    async fn la_revelation_ordinaire_refuse_le_champ_de_configuration() {
+        use sidvault_proto::message::{RevealArgs, RevealReason};
+        use sidvault_proto::response::SecretField;
+
+        let dir = tempfile::tempdir().unwrap();
+        ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+        let (handle, _clock, _idle) = spawn_pour_test(dir.path(), 60_000);
+        assert_eq!(
+            handle
+                .request(TrustClass::Terminal, requete_unlock(&mdp()), 1)
+                .await,
+            Response::Unlocked
+        );
+        let id = creer_entree_a_generateur(&handle).await;
+
+        let reponse = handle
+            .request(
+                TrustClass::Terminal,
+                Request::RevealSecret(RevealArgs {
+                    id,
+                    field: SecretField::TotpConfig,
+                    reason: RevealReason::Display,
+                }),
+                13,
+            )
+            .await;
+        assert_eq!(reponse, Response::Error(ErrorKind::EntryNotFound));
+    }
+
+    /// Une entrée sans générateur et une entrée inexistante rendent la **même**
+    /// erreur : le demandeur n'apprend rien de plus que ce que `ListEntries` lui
+    /// dit déjà par `has_totp`.
+    #[tokio::test]
+    async fn une_entree_sans_generateur_et_une_entree_absente_sont_indistinguables() {
+        use sidvault_proto::message::{RevealReason, RevealTotpArgs};
+
+        let dir = tempfile::tempdir().unwrap();
+        ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+        let (handle, _clock, _idle) = spawn_pour_test(dir.path(), 60_000);
+        assert_eq!(
+            handle
+                .request(TrustClass::Terminal, requete_unlock(&mdp()), 1)
+                .await,
+            Response::Unlocked
+        );
+
+        for identifiant in [
+            // Entrée absente, identifiant bien formé.
+            "0102030405060708090a0b0c0d0e0f10".to_owned(),
+            // Identifiant qui n'est même pas de l'hexadécimal.
+            "pas-un-identifiant".to_owned(),
+        ] {
+            let reponse = handle
+                .request(
+                    TrustClass::Terminal,
+                    Request::RevealTotpConfig(RevealTotpArgs {
+                        id: identifiant.clone(),
+                        reason: RevealReason::ManualFallback,
+                    }),
+                    14,
+                )
+                .await;
+            assert_eq!(
+                reponse,
+                Response::Error(ErrorKind::EntryNotFound),
+                "pour {identifiant}"
+            );
+        }
+    }
+
+    /// La limitation de débit, de bout en bout et **entièrement pilotée par
+    /// l'horloge injectée** : trois échecs libres, le quatrième temporise, le
+    /// bon mot de passe est refusé pendant l'attente, et passe dès qu'elle est
+    /// écoulée.
+    ///
+    /// Le refus du **bon** mot de passe pendant l'attente est ce qui prouve que
+    /// la tentative n'a pas été évaluée du tout : aucune dérivation Argon2id n'a
+    /// pu avoir lieu, sans quoi elle aurait réussi.
+    #[tokio::test]
+    async fn la_temporisation_s_arme_au_quatrieme_echec_et_s_efface_avec_l_horloge() {
+        let dir = tempfile::tempdir().unwrap();
+        ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+        let (handle, clock, _idle) = spawn_pour_test(dir.path(), 60_000);
+
+        for tour in 1..=3u64 {
+            assert_eq!(
+                handle
+                    .request(TrustClass::Terminal, requete_unlock("mauvais"), tour)
+                    .await,
+                Response::Error(ErrorKind::InvalidCredentials)
+            );
+            assert_eq!(
+                handle.unlock_delay_ms().await,
+                0,
+                "aucune attente ne doit être imposée avant le quatrième échec (tour {tour})"
+            );
+        }
+
+        assert_eq!(
+            handle
+                .request(TrustClass::Terminal, requete_unlock("mauvais"), 4)
+                .await,
+            Response::Error(ErrorKind::InvalidCredentials)
+        );
+        assert_eq!(
+            handle.unlock_delay_ms().await,
+            crate::throttle::ATTENTE_INITIALE_MS
+        );
+
+        // Le **bon** mot de passe, pendant l'attente : refusé, et de la même
+        // façon qu'un mauvais — le demandeur n'apprend pas qu'il a atteint la
+        // limite.
+        assert_eq!(
+            handle
+                .request(TrustClass::Terminal, requete_unlock(&mdp()), 5)
+                .await,
+            Response::Error(ErrorKind::InvalidCredentials)
+        );
+        assert_eq!(handle.current_state_via_status().await, VaultState::Locked);
+        // Et cette tentative refusée n'a pas prolongé l'attente.
+        assert_eq!(
+            handle.unlock_delay_ms().await,
+            crate::throttle::ATTENTE_INITIALE_MS
+        );
+
+        // L'horloge avance : aucune seconde réelle ne s'écoule.
+        clock.advance_ms(crate::throttle::ATTENTE_INITIALE_MS);
+        assert_eq!(handle.unlock_delay_ms().await, 0);
+        assert_eq!(
+            handle
+                .request(TrustClass::Terminal, requete_unlock(&mdp()), 6)
+                .await,
+            Response::Unlocked
+        );
+        // Un succès efface le compteur : le prochain échec repart des tentatives
+        // libres.
+        assert_eq!(handle.unlock_delay_ms().await, 0);
+    }
+
+    /// L'attente double à chaque échec supplémentaire, jusqu'au plafond, et
+    /// **jamais au-delà** : c'est ce plafond qui distingue cette politique d'un
+    /// verrou définitif.
+    #[tokio::test]
+    async fn l_attente_double_puis_se_plafonne() {
+        let dir = tempfile::tempdir().unwrap();
+        ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+        let (handle, clock, _idle) = spawn_pour_test(dir.path(), 60_000);
+
+        let mut attendues = Vec::new();
+        for tour in 1..=12u64 {
+            // L'horloge est avancée de l'attente en cours avant chaque tentative,
+            // pour que celle-ci soit bien évaluée puis refusée sur ses
+            // identifiants — et non écartée par la temporisation précédente.
+            let reste = handle.unlock_delay_ms().await;
+            clock.advance_ms(reste);
+            assert_eq!(
+                handle
+                    .request(TrustClass::Terminal, requete_unlock("mauvais"), tour)
+                    .await,
+                Response::Error(ErrorKind::InvalidCredentials)
+            );
+            attendues.push(handle.unlock_delay_ms().await);
+        }
+
+        assert_eq!(
+            attendues,
+            vec![
+                0, 0, 0, 5_000, 10_000, 20_000, 40_000, 80_000, 160_000, 300_000, 300_000, 300_000
+            ]
+        );
     }
 
     #[tokio::test]

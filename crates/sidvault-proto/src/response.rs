@@ -38,6 +38,43 @@ pub enum SecretField {
     Note,
     /// Graine TOTP.
     TotpSeed,
+    /// Configuration complète d'un générateur TOTP, sous forme d'**URI
+    /// `otpauth://totp/…` entière** : `secret`, `digits`, `period` et
+    /// `algorithm`, toujours les quatre, même quand trois d'entre eux valent la
+    /// valeur par défaut de la RFC 6238.
+    ///
+    /// # Ce n'est pas un champ que `RevealSecret` sait servir
+    ///
+    /// Les trois valeurs ci-dessus nomment un champ **stocké** dans le corps
+    /// secret de l'entrée ; celle-ci nomme la réponse de `RevealTotpConfig`, un
+    /// autre message. `RevealSecret` la refuse donc comme il refuse un champ que
+    /// l'entrée ne porte pas, et ce refus est délibéré : sans lui, resserrer un
+    /// jour la classe de confiance de `RevealTotpConfig` laisserait une seconde
+    /// porte grande ouverte sur la même valeur.
+    ///
+    /// # Pourquoi une URI plutôt qu'une réponse structurée
+    ///
+    /// La forme naturelle serait une variante de [`Response`] portant quatre
+    /// champs typés. Elle est impossible depuis ce jalon : `sidvault-cli`,
+    /// `sidvault-ui`, `sidvault-proxy` et `sidvault-testclient` font une
+    /// correspondance **exhaustive** sur cette énumération, et ajouter un champ
+    /// à [`RevealedSecret`] ne va pas mieux — deux de ces crates la construisent
+    /// par littéral de structure. Une valeur textuelle dans la réponse
+    /// existante est donc la seule forme disponible, et parmi les formes
+    /// textuelles possibles l'URI `otpauth://` n'est pas un pis-aller :
+    ///
+    /// - c'est la forme d'où l'entrée est **venue** en cas d'import, donc celle
+    ///   qui la restitue sans perte ;
+    /// - c'est la forme que `sidvault add --totp-secret` et
+    ///   `sidvault edit` acceptent déjà en entrée (`sidvault_core::totp::parse_otpauth_uri`),
+    ///   donc la réponse est directement réutilisable comme requête suivante ;
+    /// - c'est la forme que comprennent les autres gestionnaires, donc le
+    ///   propriétaire d'un coffre n'est pas enfermé.
+    ///
+    /// **L'URI entière est un secret** : elle porte la graine. Elle voyage donc
+    /// dans le [`crate::SecretText`] de [`RevealedSecret::value`], comme un mot
+    /// de passe, et n'entre dans aucun journal.
+    TotpConfig,
 }
 
 /// Réponse à `Hello`.
@@ -90,6 +127,22 @@ pub struct EntrySummary {
     pub updated_at: i64,
     /// L'entrée porte-t-elle un générateur TOTP ? Le booléen seul, jamais
     /// la graine.
+    ///
+    /// **C'est ici que devraient vivre le nombre de chiffres, le pas et la
+    /// fonction de condensation du générateur**, et il vaut mieux le dire que le
+    /// laisser deviner. Ces trois valeurs ne sont pas des secrets : elles
+    /// décrivent la forme d'un code, pas de quoi le calculer, et un client qui
+    /// affiche un anneau de progression ou groupe les chiffres en a besoin sans
+    /// avoir à toucher la graine — `sidvault-ui` en est réduite aujourd'hui à
+    /// **déduire** le pas du nombre de secondes restantes.
+    ///
+    /// Elles n'y sont pas parce que quatre crates construisent cette structure
+    /// par littéral (`sidvault-cli`, `sidvault-ui`, `sidvault-proxy`,
+    /// `sidvault-testclient`) : un champ de plus, même
+    /// `#[serde(default)]`, casse leur compilation, et ces crates ne peuvent pas
+    /// être modifiées depuis ce jalon. Le jour où elles le pourront, ces trois
+    /// champs s'ajoutent ici — et **pas** en dupliquant `RevealTotpConfig` en un
+    /// message « paramètres seuls », qui devrait alors être retiré du protocole.
     pub has_totp: bool,
 }
 
@@ -382,6 +435,47 @@ mod tests {
         assert_eq!(relu.field, SecretField::Password);
         assert_eq!(relu.username, None);
         assert!(relu.value == SecretText::new("mot-de-passe".to_owned()));
+    }
+
+    /// Les champs secrets s'encodent par **nom** de variante : ajouter
+    /// `TotpConfig` en fin d'énumération ne renomme ni ne décale les trois
+    /// premiers, donc un client déjà compilé continue de décoder ce qu'il
+    /// recevait. Ce test épingle les quatre noms sur le fil.
+    #[test]
+    fn les_champs_secrets_s_encodent_par_nom_et_gardent_les_anciens() {
+        for (champ, nom) in [
+            (SecretField::Password, "Password"),
+            (SecretField::Note, "Note"),
+            (SecretField::TotpSeed, "TotpSeed"),
+            (SecretField::TotpConfig, "TotpConfig"),
+        ] {
+            let mut octets = Vec::new();
+            ciborium::into_writer(&champ, &mut octets).unwrap();
+            let lu: String = ciborium::from_reader(&octets[..]).unwrap();
+            assert_eq!(lu, nom, "{champ:?}");
+        }
+    }
+
+    /// Une configuration TOTP voyage dans le même tampon effaçable qu'un mot de
+    /// passe, et son `Debug` ne la montre pas : l'URI porte la graine.
+    #[test]
+    fn une_configuration_totp_est_traitee_comme_un_secret() {
+        let reponse = Response::Secret(RevealedSecret {
+            field: SecretField::TotpConfig,
+            value: SecretText::new(
+                "otpauth://totp/Banque?secret=GEZDGNBVGY3TQOJQ&digits=8&period=60&algorithm=SHA256"
+                    .to_owned(),
+            ),
+            username: None,
+        });
+        let rendu = format!("{reponse:?}");
+        assert!(rendu.contains("REDACTED"), "rendu obtenu : {rendu}");
+        assert!(
+            !rendu.contains("GEZDGNBVGY3TQOJQ"),
+            "la graine a fuité dans le Debug : {rendu}"
+        );
+        let relu = Response::decode(&reponse.encode().unwrap()).unwrap();
+        assert_eq!(relu, reponse);
     }
 
     #[test]

@@ -40,14 +40,23 @@ pub fn error_correlated(correlation_id: u64, categorie: &str) {
     ));
 }
 
-/// Longueur maximale d'une origine reproduite dans le journal.
+/// Longueur maximale d'une chaîne venue d'un client reproduite dans le
+/// journal.
 const MAX_ORIGINE_JOURNALISEE: usize = 128;
 
 /// Rend une origine reçue d'un client sûre à écrire dans un journal.
 ///
-/// **Cette valeur vient d'une page web** : c'est la seule chaîne contrôlée par
-/// un attaquant que ce module accepte de reproduire. Deux dangers, traités
-/// ici :
+/// Enveloppe nommée de [`assaini`], conservée pour que le point d'appel se lise
+/// comme ce qu'il est.
+fn origine_affichable(origine: &str) -> String {
+    assaini(origine)
+}
+
+/// Rend une chaîne reçue d'un client sûre à écrire dans un journal.
+///
+/// **Cette valeur vient d'un client, parfois d'une page web** : ce sont les
+/// seules chaînes contrôlées par un attaquant que ce module accepte de
+/// reproduire. Deux dangers, traités ici :
 ///
 /// - **injection dans le journal** : un saut de ligne, un retour chariot ou un
 ///   code d'échappement de terminal permettraient de fabriquer de fausses
@@ -56,7 +65,7 @@ const MAX_ORIGINE_JOURNALISEE: usize = 128;
 /// - **noyade du journal** : une origine de plusieurs kilo-octets répétée
 ///   noierait tout le reste. La chaîne est tronquée, et la troncature est
 ///   signalée plutôt que silencieuse.
-fn origine_affichable(origine: &str) -> String {
+fn assaini(origine: &str) -> String {
     let mut sortie = String::with_capacity(origine.len().min(MAX_ORIGINE_JOURNALISEE) + 1);
     for (index, caractere) in origine.chars().enumerate() {
         if index >= MAX_ORIGINE_JOURNALISEE {
@@ -87,6 +96,58 @@ pub fn fill_decision(correlation_id: u64, origine: &str, issue: &'static str) {
     ecrire(&format!(
         "[sidvault-agent] remplissage (corr={correlation_id}) origine=« {} » : {issue}",
         origine_affichable(origine)
+    ));
+}
+
+/// Journalise une révélation de secret : le message qui l'a demandée, l'entrée
+/// visée, le motif déclaré et l'issue. **Jamais la valeur révélée.**
+///
+/// `docs/design.md` §5.1 exige que toute obtention de secret soit journalisée.
+/// Ce qui entre dans la ligne :
+///
+/// - le **nom du message**, une constante du code, jamais une chaîne du client ;
+/// - l'**identifiant de l'entrée**, qui n'est pas un secret — il voyage en clair
+///   dans `EntrySummary`, que `ListEntries` sert à toutes les classes — assaini
+///   par prudence, parce qu'il arrive du client sous forme de texte ;
+/// - le **motif**, pris dans l'ensemble clos de
+///   `sidvault_proto::message::RevealReason` ;
+/// - l'**issue**, elle aussi dans un ensemble clos.
+///
+/// Ce qui n'y entre jamais : la valeur, sa longueur, et pour une configuration
+/// TOTP la graine sous quelque forme que ce soit. La signature le rend
+/// structurel — aucun paramètre ne peut porter un `SecretText`.
+pub fn reveal_decision(
+    correlation_id: u64,
+    message: &'static str,
+    entree: Option<&str>,
+    motif: &'static str,
+    issue: &'static str,
+) {
+    let entree = match entree {
+        Some(id) => assaini(id),
+        None => "(inconnue)".to_owned(),
+    };
+    ecrire(&format!(
+        "[sidvault-agent] {message} (corr={correlation_id}) entrée={entree} motif={motif} : {issue}"
+    ));
+}
+
+/// Journalise une tentative de déverrouillage et l'état de la temporisation.
+///
+/// **Aucun paramètre ne peut porter un secret** : ni le mot de passe maître, ni
+/// les octets du fichier-clé, ni leur longueur — la longueur d'un mot de passe
+/// est une information qu'un journal n'a aucune raison de conserver et qu'un
+/// attaquant ayant accès à ce journal serait ravi d'y trouver. Ne restent qu'une
+/// issue prise dans un ensemble clos, un compteur et une durée.
+pub fn unlock_attempt(
+    correlation_id: u64,
+    issue: &'static str,
+    echecs_consecutifs: u32,
+    attente_restante_ms: i64,
+) {
+    ecrire(&format!(
+        "[sidvault-agent] déverrouillage (corr={correlation_id}) : {issue} \
+         (échecs consécutifs={echecs_consecutifs}, attente={attente_restante_ms} ms)"
     ));
 }
 
@@ -134,6 +195,21 @@ mod tests {
             origine_affichable("https://github.com:8443"),
             "https://github.com:8443"
         );
+    }
+
+    /// Un identifiant d'entrée arrive du client sous forme de texte : il passe
+    /// par le même assainissement qu'une origine, et pour la même raison.
+    /// Aucune des deux fonctions de journalisation de révélation ne peut
+    /// échouer ni paniquer, quelle que soit l'entrée reçue.
+    #[test]
+    fn un_identifiant_hostile_est_assaini_comme_une_origine() {
+        assert_eq!(
+            assaini("01\n[sidvault-agent] coffre déverrouillé"),
+            "01?[sidvault-agent] coffre d?verrouill?"
+        );
+        reveal_decision(1, "révélation", Some("01\nfaux"), "Display", "servi");
+        reveal_decision(1, "révélation", None, "Copy", "refusé : entrée inconnue");
+        unlock_attempt(2, "identifiants refusés", 4, 5_000);
     }
 
     /// Un hôte non ASCII est refusé par `crate::origin`, mais le journal doit

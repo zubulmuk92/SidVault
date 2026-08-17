@@ -13,7 +13,8 @@ use sidvault_agent::clock::TestClock;
 use sidvault_agent::idle::{IdleSource, TestIdleSource};
 use sidvault_agent::store::VaultPaths;
 use sidvault_agent::unlock_prompt::{
-    ActorUnlockAttempt, PromptOutcome, PromptRequest, PromptSettings, UnlockPrompt, UnlockWindow,
+    ActorUnlockAttempt, AttemptOutcome, PromptOutcome, PromptRequest, PromptSettings, UnlockPrompt,
+    UnlockWindow,
 };
 use sidvault_core::crypto::kdf::Argon2Params;
 use sidvault_core::rng::TestRng;
@@ -151,13 +152,17 @@ impl UnlockWindow for FenetreQuiSaisit {
         if let Some(rx) = self.feu_vert.lock().unwrap().take() {
             let _ = rx.recv();
         }
-        if request
+        match request
             .attempt
             .try_unlock(&self.mot_de_passe, &self.fichier_cle)
         {
-            PromptOutcome::Unlocked
-        } else {
-            PromptOutcome::Cancelled
+            AttemptOutcome::Unlocked => PromptOutcome::Unlocked,
+            // Identifiants refusés comme temporisation en cours : dans les deux
+            // cas le coffre reste fermé, et c'est tout ce que cette fenêtre
+            // feinte a à en dire.
+            AttemptOutcome::Refused { .. } | AttemptOutcome::Throttled { .. } => {
+                PromptOutcome::Cancelled
+            }
         }
     }
 }

@@ -69,7 +69,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use zeroize::Zeroizing;
 
 use crate::journal;
-use crate::unlock_prompt::{PromptOutcome, PromptRequest, UnlockAttempt, UnlockWindow};
+use crate::unlock_prompt::{
+    AttemptOutcome, PromptOutcome, PromptRequest, UnlockAttempt, UnlockWindow,
+};
 
 use super::to_wide_null;
 
@@ -119,6 +121,15 @@ struct Etat {
     issue: PromptOutcome,
     derniere_activite_ms: u64,
     delai_inactivite_ms: u64,
+    /// Valeur de `GetTickCount64` avant laquelle le bouton reste désactivé, `0`
+    /// quand aucune temporisation n'est en cours.
+    ///
+    /// **Un reflet, jamais la limite elle-même.** Le compteur qui décide vit
+    /// dans l'acteur (`crate::throttle`) et survit à cette fenêtre ; ce champ ne
+    /// sert qu'à afficher un décompte et à remettre le bouton en service tout
+    /// seul. Le remettre à zéro en refermant la fenêtre ne rend aucune tentative
+    /// de plus : l'acteur refuserait quand même.
+    attente_jusqu_a_ms: u64,
 }
 
 /// Fenêtre de déverrouillage réelle.
@@ -545,6 +556,7 @@ fn show_modal(request: PromptRequest) -> PromptOutcome {
         issue: PromptOutcome::Cancelled,
         derniere_activite_ms: maintenant,
         delai_inactivite_ms: request.inactivity_timeout.as_millis().min(u64::MAX as u128) as u64,
+        attente_jusqu_a_ms: 0,
     });
     let etat_ptr: *mut Etat = &mut *etat;
     // SAFETY: `fenetre` est valide, et `etat` vit jusqu'à la fin de cette
@@ -684,11 +696,19 @@ unsafe extern "system" fn wnd_proc(
             if etat.is_null() || wparam != ID_MINUTERIE {
                 return DefWindowProcW(fenetre, message, wparam, lparam);
             }
-            let inactif = GetTickCount64().saturating_sub((*etat).derniere_activite_ms);
+            let maintenant = GetTickCount64();
+            // L'inactivité d'abord : si la fenêtre doit disparaître, rien ne sert
+            // d'écrire dedans juste avant. **Une temporisation en cours ne
+            // suspend pas ce délai** : quelqu'un qui a quitté son poste doit
+            // voir cette fenêtre se refermer, et la temporisation ne se perd pas
+            // pour autant — elle vit dans l'acteur, pas ici.
+            let inactif = maintenant.saturating_sub((*etat).derniere_activite_ms);
             if inactif >= (*etat).delai_inactivite_ms {
                 (*etat).issue = PromptOutcome::TimedOut;
                 DestroyWindow(fenetre);
+                return 0;
             }
+            rafraichir_l_attente(etat, maintenant);
             0
         }
 
@@ -731,6 +751,70 @@ unsafe extern "system" fn wnd_proc(
     }
 }
 
+/// Secondes à afficher pour une attente exprimée en millisecondes.
+///
+/// Arrondi **au-dessus** : afficher « 0 s » alors que la tentative sera encore
+/// refusée ferait passer la limite pour une panne. Au moins une seconde tant
+/// qu'il reste quelque chose à attendre.
+fn secondes_a_afficher(reste_ms: u64) -> u64 {
+    reste_ms.div_ceil(1_000).max(1)
+}
+
+/// Met à jour l'affichage d'une temporisation en cours, et remet le bouton en
+/// service dès qu'elle est écoulée.
+///
+/// **C'est ici que se joue « ne jamais enfermer le propriétaire dehors »** : la
+/// fenêtre ne se referme pas, ne se vide pas, ne se bloque pas — elle affiche un
+/// décompte, puis réactive d'elle-même le bouton. Aucun geste n'est nécessaire, et
+/// aucune fenêtre n'est à redemander.
+///
+/// # Safety
+///
+/// `etat` doit être le pointeur d'état non nul de la fenêtre.
+unsafe fn rafraichir_l_attente(etat: *mut Etat, maintenant_ms: u64) {
+    let jusqu_a = (*etat).attente_jusqu_a_ms;
+    if jusqu_a == 0 {
+        return;
+    }
+    // Les champs sont recopiés avant tout appel réentrant, comme partout
+    // ailleurs dans ce module : `definir_texte` et `EnableWindow` peuvent
+    // réentrer dans le `WNDPROC`.
+    let statut = (*etat).etiquette_statut;
+    let bouton_ok = (*etat).bouton_ok;
+
+    if maintenant_ms >= jusqu_a {
+        (*etat).attente_jusqu_a_ms = 0;
+        EnableWindow(bouton_ok, 1);
+        definir_texte(statut, "Vous pouvez réessayer.");
+        return;
+    }
+
+    let reste = secondes_a_afficher(jusqu_a - maintenant_ms);
+    definir_texte(
+        statut,
+        &format!("Trop de tentatives. Nouvelle tentative dans {reste} s."),
+    );
+}
+
+/// Arme la temporisation affichée par cette fenêtre et désactive le bouton
+/// jusqu'à son terme.
+///
+/// # Safety
+///
+/// `etat` doit être le pointeur d'état non nul de la fenêtre.
+unsafe fn armer_l_attente(etat: *mut Etat, attente_ms: i64) {
+    // Négatif ou nul : rien à armer. Le `max` évite aussi qu'une valeur absurde
+    // reçue de l'acteur ne se transforme en attente d'une durée aberrante par
+    // conversion signée.
+    let attente_ms = attente_ms.max(0) as u64;
+    if attente_ms == 0 {
+        return;
+    }
+    let bouton_ok = (*etat).bouton_ok;
+    (*etat).attente_jusqu_a_ms = GetTickCount64().saturating_add(attente_ms);
+    EnableWindow(bouton_ok, 0);
+}
+
 /// Collecte la saisie, tente le déverrouillage, et affiche le verdict.
 ///
 /// # Safety
@@ -747,6 +831,16 @@ unsafe fn tenter_deverrouillage(fenetre: HWND, etat: *mut Etat) {
     let bouton_ok = (*etat).bouton_ok;
     let bouton_annuler = (*etat).bouton_annuler;
     let attempt = Arc::clone(&(*etat).attempt);
+
+    // Une temporisation en cours : ne rien soumettre du tout. Le bouton est déjà
+    // désactivé, mais la touche Entrée poste un `IDOK` sans passer par lui
+    // (`pomper_les_messages`) — sans ce contrôle, marteler Entrée enverrait des
+    // tentatives que l'acteur refuserait une par une.
+    let maintenant = GetTickCount64();
+    if (*etat).attente_jusqu_a_ms > maintenant {
+        rafraichir_l_attente(etat, maintenant);
+        return;
+    }
 
     let saisie = lire_texte(champ_mot_de_passe);
     if saisie.is_empty() {
@@ -781,30 +875,62 @@ unsafe fn tenter_deverrouillage(fenetre: HWND, etat: *mut Etat) {
     EnableWindow(champ_mot_de_passe, 0);
     UpdateWindow(fenetre);
 
-    let reussi = attempt.try_unlock(&mot_de_passe, &octets_cle);
+    let issue = attempt.try_unlock(&mot_de_passe, &octets_cle);
     drop(mot_de_passe);
     drop(octets_cle);
 
-    // Le champ est vidé dans les deux cas, succès comme échec : rien ne reste
+    // Le champ est vidé dans tous les cas, succès comme échec : rien ne reste
     // à l'écran ni dans le contrôle après la tentative.
     definir_texte(champ_mot_de_passe, "");
     EnableWindow(champ_mot_de_passe, 1);
     EnableWindow(bouton_ok, 1);
     EnableWindow(bouton_annuler, 1);
 
-    if reussi {
+    if issue == AttemptOutcome::Unlocked {
         (*etat).issue = PromptOutcome::Unlocked;
         DestroyWindow(fenetre);
         return;
     }
 
-    // La fenêtre reste ouverte : se tromper de mot de passe est le cas
-    // courant, et refermer la fenêtre obligerait le client à en redemander
-    // une. Le délai d'inactivité, lui, continue de courir.
-    definir_texte(
-        statut,
-        "Identifiants refusés. Vérifiez le mot de passe maître et le fichier-clé.",
-    );
+    // La fenêtre reste ouverte dans tous les cas de refus : se tromper de mot de
+    // passe est le cas courant, et refermer la fenêtre obligerait le client à en
+    // redemander une. Le délai d'inactivité, lui, continue de courir.
+    //
+    // Les trois messages distinguent ce que le propriétaire du coffre a besoin
+    // de savoir, et rien d'autre. En particulier, un mot de passe refusé qui
+    // vient d'armer une temporisation le dit : sans cela, quelqu'un qui saisit
+    // ensuite le **bon** mot de passe pendant l'attente lirait « identifiants
+    // refusés » et en conclurait qu'il l'a oublié.
+    match issue {
+        AttemptOutcome::Unlocked => {}
+        AttemptOutcome::Refused { retry_after_ms } if retry_after_ms > 0 => {
+            armer_l_attente(etat, retry_after_ms);
+            definir_texte(
+                statut,
+                &format!(
+                    "Identifiants refusés. Trop de tentatives : nouvelle tentative dans {} s.",
+                    secondes_a_afficher(retry_after_ms.max(0) as u64)
+                ),
+            );
+        }
+        AttemptOutcome::Refused { .. } => {
+            definir_texte(
+                statut,
+                "Identifiants refusés. Vérifiez le mot de passe maître et le fichier-clé.",
+            );
+        }
+        AttemptOutcome::Throttled { retry_after_ms } => {
+            armer_l_attente(etat, retry_after_ms);
+            definir_texte(
+                statut,
+                &format!(
+                    "Trop de tentatives. Nouvelle tentative dans {} s.",
+                    secondes_a_afficher(retry_after_ms.max(0) as u64)
+                ),
+            );
+        }
+    }
+
     (*etat).derniere_activite_ms = GetTickCount64();
     SetFocus(champ_mot_de_passe);
 }
@@ -839,9 +965,22 @@ mod tests {
 
     struct AucuneTentative;
     impl UnlockAttempt for AucuneTentative {
-        fn try_unlock(&self, _master_password: &str, _keyfile: &[u8]) -> bool {
+        fn try_unlock(&self, _master_password: &str, _keyfile: &[u8]) -> AttemptOutcome {
             unreachable!("ce test ne valide jamais la fenêtre")
         }
+    }
+
+    /// L'arrondi du décompte affiché : jamais « 0 s » tant qu'il reste à
+    /// attendre, sans quoi la limite se lirait comme une panne.
+    #[test]
+    fn le_decompte_affiche_arrondit_au_dessus() {
+        assert_eq!(secondes_a_afficher(1), 1);
+        assert_eq!(secondes_a_afficher(999), 1);
+        assert_eq!(secondes_a_afficher(1_000), 1);
+        assert_eq!(secondes_a_afficher(1_001), 2);
+        assert_eq!(secondes_a_afficher(4_500), 5);
+        assert_eq!(secondes_a_afficher(300_000), 300);
+        assert_eq!(secondes_a_afficher(u64::MAX), u64::MAX.div_ceil(1_000));
     }
 
     /// Fait apparaître la **vraie** fenêtre, sans rien y saisir, avec un délai

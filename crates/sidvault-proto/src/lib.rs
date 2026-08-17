@@ -11,7 +11,7 @@
 //! # Ossature réduite (« spine »)
 //!
 //! Cette crate implémente un sous-ensemble délibéré du catalogue complet de
-//! `docs/j2a-spec.md` §5.2 : quinze messages sur vingt et un, quatre états
+//! `docs/j2a-spec.md` §5.2 : seize messages sur vingt et un, quatre états
 //! sur cinq (l'état « Création en attente » est absent), et un ensemble
 //! d'erreurs réduit en conséquence. Le rapport du jalon qui a produit cette
 //! ossature (`agent-spine-report.md`) énumère chaque message différé et la
