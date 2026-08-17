@@ -328,7 +328,19 @@ Appliquées côté agent, sans exception :
    Une origine de premier niveau **absente** est refusée, jamais supposée égale à celle du cadre : la supposer offrirait à tout client un contournement de cette règle consistant simplement à omettre le champ.
 5. **Correspondance exacte ou silence.** Aucune suggestion approximative.
 
+6. **Le code TOTP est soumis aux mêmes règles que le mot de passe, pour la classe `Browser`.** Ajouté après avoir constaté que ce n'était pas le cas.
+
 Les homographes IDN (`xn--pypal-4ve.com` affiché comme `paypal.com`) sont traités gratuitement par ces règles, la comparaison opérant sur la forme punycode.
+
+#### Le point 6 corrige une asymétrie du modèle, et il n'est pas encore implémenté
+
+L'état livré est celui-ci : `FillCredential` verrouille un mot de passe derrière une égalité d'origine exacte et le refus des cadres tiers, tandis que `TotpCode` est **ouvert à toutes les classes** et ne porte qu'un identifiant d'entrée — aucune origine, donc aucune vérification. Or `ListEntries` est lui aussi ouvert à `Browser`, et c'est de là que viennent les identifiants.
+
+Un client de classe `Browser` peut donc énumérer le coffre, puis demander le code TOTP **vivant de n'importe quelle entrée**, en continu. Le raisonnement qui avait ouvert `TotpCode` à toutes les classes était que le remplissage automatique en a besoin, et que le code n'est pas la graine ; il est exact et insuffisant. La graine est bien protégée — `RevealTotpConfig` est refusé à `Browser` — mais **c'est le code, et non la graine, qui sert à se connecter**. Protéger la graine tout en distribuant les codes revient à verrouiller la porte en laissant les clés sur le palier.
+
+Ce que cela donne, énoncé franchement : une extension compromise, ou un programme local exploitant le chemin du député embrouillé (§5.2), obtient l'inventaire du coffre et le second facteur de chaque entrée. Associé à un mot de passe obtenu ailleurs — hameçonnage, fuite d'un site — c'est une prise de contrôle de compte complète, authentification à deux facteurs comprise. La double authentification n'est plus un obstacle si l'un des deux facteurs se demande sans condition.
+
+La correction est la symétrie : pour un client `Browser`, `TotpCode` doit porter les deux origines comme `FillCredential`, et l'agent doit appliquer le même verdict avant de rendre un code. Les classes `Terminal` et `Renderer` continuent d'appeler ce message sans origine, comme elles appellent `RevealSecret` — ce sont elles qui affichent le coffre à son propriétaire.
 
 ### 6.3 Geste utilisateur obligatoire
 
