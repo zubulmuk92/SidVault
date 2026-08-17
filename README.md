@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="logo.png" alt="SidVault" width="220">
+</p>
+
 # SidVault
 
 Gestionnaire de mots de passe local pour Windows. Le coffre est un fichier
