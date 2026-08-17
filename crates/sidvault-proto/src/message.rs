@@ -280,10 +280,30 @@ pub struct EntryDraft {
 /// que de faire confiance au tri du client.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FillArgs {
-    /// Origine de la page qui réclame le remplissage.
+    /// Origine du **cadre** qui porte le formulaire à remplir.
     pub origin: String,
     /// Identifiant complet de l'entrée, en hexadécimal minuscule.
     pub id: String,
+    /// Origine du **document de premier niveau**, celle que l'utilisateur lit
+    /// dans sa barre d'adresse.
+    ///
+    /// Sans ce champ, la règle du §6.2 point 4 de `docs/design.md` — aucun
+    /// remplissage dans une iframe d'origine tierce — ne peut pas être
+    /// appliquée : l'agent voit l'origine du formulaire, mais rien ne lui dit
+    /// si ce formulaire est le document principal ou une iframe incrustée dans
+    /// la page d'un tiers. C'est cette différence qui distingue un formulaire
+    /// de connexion légitime d'un formulaire embarqué dans une page dont
+    /// l'utilisateur croit à tort connaître le destinataire de ses
+    /// identifiants.
+    ///
+    /// `#[serde(default)]` par nécessité de compatibilité : un client compilé
+    /// avant ce champ ne l'émet pas. Un champ absent donne donc une chaîne
+    /// vide, que [`crate::message`] ne cherche pas à interpréter — c'est
+    /// l'agent qui **refuse** ce cas, plutôt que de deviner que le cadre est
+    /// de premier niveau. Deviner ici reviendrait à laisser un vieux client
+    /// contourner la règle en omettant simplement le champ.
+    #[serde(default)]
+    pub top_origin: String,
 }
 
 /// Champs de `DeleteEntry`.
@@ -477,6 +497,7 @@ mod tests {
             Request::FillCredential(FillArgs {
                 origin: "https://banque.example".to_owned(),
                 id: "0102030405060708090a0b0c0d0e0f10".to_owned(),
+                top_origin: "https://banque.example".to_owned(),
             }),
         ]
     }
@@ -508,17 +529,23 @@ mod tests {
         assert_eq!(RequestKind::ALL.len(), 15);
     }
 
-    /// `FillCredential` ne porte **que** l'origine et l'identifiant. Ce test
-    /// échouerait le jour où quelqu'un lui ajouterait un champ — et le champ
-    /// qu'il faut surtout ne jamais voir apparaître ici est un « domaine
-    /// enregistrable » ou un verdict d'origine calculé par le client
-    /// (`docs/j2a-spec.md` §5.2), qui déplacerait la décision de sécurité vers
-    /// le composant le plus exposé.
+    /// `FillCredential` ne porte que des **faits** observables par le client :
+    /// l'origine du cadre, celle du document de premier niveau, et
+    /// l'identifiant demandé. Ce test échoue le jour où quelqu'un lui ajoute un
+    /// champ, et celui qu'il faut surtout ne jamais voir apparaître ici est un
+    /// « domaine enregistrable » ou un verdict d'origine **calculé** par le
+    /// client (`docs/j2a-spec.md` §5.2) : ce serait déplacer la décision de
+    /// sécurité vers le composant le plus exposé.
+    ///
+    /// La distinction tient à cela : une origine est ce que le navigateur
+    /// rapporte, un verdict est une conclusion. L'agent accepte les premières
+    /// comme des affirmations à vérifier, jamais la seconde.
     #[test]
-    fn le_remplissage_ne_porte_que_l_origine_et_l_identifiant() {
+    fn le_remplissage_ne_porte_que_des_faits_et_l_identifiant() {
         let args = FillArgs {
             origin: "https://github.com".to_owned(),
             id: "0102030405060708090a0b0c0d0e0f10".to_owned(),
+            top_origin: "https://github.com".to_owned(),
         };
         let mut octets = Vec::new();
         ciborium::into_writer(&args, &mut octets).unwrap();
@@ -526,9 +553,39 @@ mod tests {
             ciborium::from_reader(&octets[..]).unwrap();
         assert_eq!(
             clefs.keys().cloned().collect::<Vec<_>>(),
-            vec!["id".to_owned(), "origin".to_owned()],
+            vec![
+                "id".to_owned(),
+                "origin".to_owned(),
+                "top_origin".to_owned()
+            ],
             "champs inattendus sur FillCredential : {:?}",
             clefs.keys().collect::<Vec<_>>()
+        );
+    }
+
+    /// Un client compilé avant `top_origin` ne l'émet pas. Le décodage doit
+    /// alors rendre une chaîne **vide** — jamais l'origine du cadre — pour que
+    /// l'agent refuse au lieu de supposer un document de premier niveau.
+    ///
+    /// C'est la moitié protocolaire de la règle : omettre le champ ne doit pas
+    /// devenir un moyen de contourner l'interdiction de remplir dans une iframe
+    /// tierce (`docs/design.md` §6.2 point 4).
+    #[test]
+    fn une_origine_de_premier_niveau_omise_se_decode_vide() {
+        let mut ancien = std::collections::BTreeMap::new();
+        ancien.insert("origin".to_owned(), "https://github.com".to_owned());
+        ancien.insert(
+            "id".to_owned(),
+            "0102030405060708090a0b0c0d0e0f10".to_owned(),
+        );
+        let mut octets = Vec::new();
+        ciborium::into_writer(&ancien, &mut octets).unwrap();
+
+        let args: FillArgs = ciborium::from_reader(&octets[..]).unwrap();
+        assert_eq!(args.origin, "https://github.com");
+        assert_eq!(
+            args.top_origin, "",
+            "un champ absent ne doit jamais être comblé par l'origine du cadre"
         );
     }
 

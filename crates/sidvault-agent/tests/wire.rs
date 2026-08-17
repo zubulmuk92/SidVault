@@ -129,11 +129,24 @@ struct FenetreQuiSaisit {
     ouverte: std::sync::mpsc::Sender<()>,
     /// Attend avant de valider, pour que le test observe la fenêtre ouverte.
     feu_vert: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// Signale qu'un **second** demandeur a rejoint la session en cours, la
+    /// reprise de premier plan étant précisément ce que l'agent déclenche dans
+    /// ce cas. Sans ce signal, un test qui donne le feu vert juste après avoir
+    /// écrit la seconde demande court une vraie course : si le feu vert gagne,
+    /// la première fenêtre se ferme, la session se vide, et la seconde demande
+    /// ouvre légitimement une nouvelle fenêtre — le test échoue alors sur un
+    /// comportement correct.
+    rejointe: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
 
 impl UnlockWindow for FenetreQuiSaisit {
     fn show_modal(&self, request: PromptRequest) -> PromptOutcome {
         self.ouvertures.fetch_add(1, Ordering::SeqCst);
+        if let Some(tx) = self.rejointe.lock().unwrap().take() {
+            request.focus.install(Box::new(move || {
+                let _ = tx.send(());
+            }));
+        }
         let _ = self.ouverte.send(());
         if let Some(rx) = self.feu_vert.lock().unwrap().take() {
             let _ = rx.recv();
@@ -512,6 +525,7 @@ async fn un_renderer_deverrouille_par_la_fenetre_native_sans_porter_d_identifian
         ouvertures: Arc::new(AtomicU32::new(0)),
         ouverte: tx_ouverte,
         feu_vert: std::sync::Mutex::new(None),
+        rejointe: std::sync::Mutex::new(None),
     });
     let prompt = prompt_avec(fenetre, &handle);
 
@@ -583,12 +597,14 @@ async fn une_seconde_demande_ne_cree_pas_de_seconde_fenetre_et_les_autres_client
     let ouvertures = Arc::new(AtomicU32::new(0));
     let (tx_ouverte, rx_ouverte) = std::sync::mpsc::channel();
     let (tx_feu_vert, rx_feu_vert) = std::sync::mpsc::channel();
+    let (tx_rejointe, rx_rejointe) = std::sync::mpsc::channel();
     let fenetre = Arc::new(FenetreQuiSaisit {
         mot_de_passe: String::from_utf8(MDP.to_vec()).unwrap(),
         fichier_cle: KEYFILE.to_vec(),
         ouvertures: Arc::clone(&ouvertures),
         ouverte: tx_ouverte,
         feu_vert: std::sync::Mutex::new(Some(rx_feu_vert)),
+        rejointe: std::sync::Mutex::new(Some(tx_rejointe)),
     });
     let prompt = prompt_avec(fenetre, &handle);
 
@@ -630,6 +646,16 @@ async fn une_seconde_demande_ne_cree_pas_de_seconde_fenetre_et_les_autres_client
         .await
         .unwrap();
 
+    // Attend que l'agent ait effectivement rattaché ce second demandeur à la
+    // session en cours — c'est la reprise de premier plan qui le prouve. Donner
+    // le feu vert avant reviendrait à laisser la première fenêtre se fermer et
+    // la seconde demande en ouvrir une nouvelle, ce qui est correct mais n'est
+    // pas ce que ce test mesure.
+    tokio::task::spawn_blocking(move || rx_rejointe.recv())
+        .await
+        .unwrap()
+        .expect("le second demandeur devait rejoindre la fenêtre existante");
+
     // Laisse la fenêtre valider, puis vérifie les deux réponses.
     let _ = tx_feu_vert.send(());
     assert_eq!(
@@ -660,6 +686,7 @@ async fn la_demande_de_fenetre_suit_la_table_d_etat_du_protocole() {
         ouvertures: Arc::clone(&ouvertures),
         ouverte: tx_ouverte,
         feu_vert: std::sync::Mutex::new(None),
+        rejointe: std::sync::Mutex::new(None),
     });
     let prompt = prompt_avec(fenetre, &handle);
 
@@ -746,10 +773,21 @@ async fn preparer_une_entree(
     }
 }
 
+/// Demande de remplissage depuis un document de **premier niveau** : le cadre
+/// porteur du formulaire est la page elle-même, donc les deux origines
+/// coïncident. C'est le cas de toutes les lignes de ce fichier qui n'évoquent
+/// pas d'iframe.
 fn remplir(origine: &str, id: &str) -> Request {
+    remplir_en_cadre(origine, origine, id)
+}
+
+/// Demande de remplissage depuis un cadre distinct du document de premier
+/// niveau (`docs/design.md` §6.2 point 4).
+fn remplir_en_cadre(cadre: &str, sommet: &str, id: &str) -> Request {
     Request::FillCredential(sidvault_proto::message::FillArgs {
-        origin: origine.to_owned(),
+        origin: cadre.to_owned(),
         id: id.to_owned(),
+        top_origin: sommet.to_owned(),
     })
 }
 

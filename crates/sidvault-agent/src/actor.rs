@@ -370,7 +370,9 @@ impl Actor {
             return Response::Error(ErrorKind::EntryNotFound);
         };
 
-        if let origin::FillVerdict::Refused(raison) = origin::verdict(&args.origin, &meta.urls) {
+        if let origin::FillVerdict::Refused(raison) =
+            origin::verdict(&args.origin, &args.top_origin, &meta.urls)
+        {
             journal::fill_decision(correlation_id, &args.origin, raison.as_str());
             return Response::Error(ErrorKind::ClientNotAllowed);
         }

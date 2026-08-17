@@ -298,10 +298,16 @@ L'extension ne détient aucun secret et n'effectue aucune opération cryptograph
 
 Appliquées côté agent, sans exception :
 
-1. **Comparaison sur le domaine enregistrable (eTLD+1)** via la Public Suffix List. `login.example.co.uk` correspond à `example.co.uk`. Jamais de comparaison par sous-chaîne, qui ferait accepter `example.com.evil.net`.
+1. **Égalité exacte de l'hôte.** `login.example.co.uk` ne correspond **pas** à `example.co.uk` : il faut avoir enregistré l'URL exacte. Jamais de comparaison par sous-chaîne, jamais de joker, jamais de suffixe — `evil-github.com`, `github.com.evil.net` et `login.github.com` sont tous refusés contre une entrée `github.com`.
+
+   **Cette règle a été durcie en cours de route**, et l'ancienne version disait le contraire : comparaison sur le domaine enregistrable (eTLD+1) via la Public Suffix List, `login.example.co.uk` correspondant à `example.co.uk`. Trois raisons de l'avoir abandonnée. D'abord, une comparaison eTLD+1 exige une Public Suffix List **embarquée**, donc figée au jour de la compilation dans un produit qui s'interdit tout appel réseau — et une liste périmée se trompe du côté permissif, silencieusement. Ensuite, accepter n'importe quel sous-domaine accorde le mot de passe à quiconque obtient un sous-domaine chez le même hébergeur, ce qui est un scénario ordinaire et non théorique. Enfin, le coût du choix strict est visible et réparable par l'utilisateur — il ajoute l'URL exacte à son entrée — là où le coût du choix permissif serait invisible jusqu'au jour où il se réalise.
 2. **HTTPS obligatoire.** Aucun remplissage sur HTTP, sauf exception ajoutée explicitement par l'utilisateur, entrée par entrée.
 3. **L'origine provient du navigateur, jamais de la page.** L'URL de décision est celle rapportée par l'API navigateur pour l'onglet, jamais une valeur transmise par le script de contenu.
 4. **Aucun remplissage dans une iframe d'origine tierce.** Si le formulaire de connexion se trouve dans une iframe cross-origin, SidVault refuse et affiche à l'utilisateur quelle origine réclame réellement ses identifiants.
+
+   Le message `FillCredential` porte donc **deux** origines : celle du cadre contenant le formulaire, et celle du document de premier niveau — celle que l'utilisateur lit dans sa barre d'adresse. L'agent refuse dès qu'elles diffèrent, et ce contrôle précède la comparaison aux URLs enregistrées : une iframe `github.com` incrustée dans une page `evil.net` est refusée bien que son origine corresponde parfaitement à l'entrée. C'est exactement le cas visé — l'utilisateur croit confier ses identifiants au site qu'il voit.
+
+   Une origine de premier niveau **absente** est refusée, jamais supposée égale à celle du cadre : la supposer offrirait à tout client un contournement de cette règle consistant simplement à omettre le champ.
 5. **Correspondance exacte ou silence.** Aucune suggestion approximative.
 
 Les homographes IDN (`xn--pypal-4ve.com` affiché comme `paypal.com`) sont traités gratuitement par ces règles, la comparaison opérant sur la forme punycode.

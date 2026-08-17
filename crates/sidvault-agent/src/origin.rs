@@ -93,13 +93,21 @@
 //! `docs/design.md` §6.2 point 1 mérite donc un amendement, et ce module ne
 //! peut pas le faire lui-même : voir le rapport de ce jalon.
 //!
-//! # Ce que ce module ne couvre pas encore
+//! # 7. Aucun remplissage dans une iframe d'origine tierce
 //!
-//! `docs/design.md` §6.2 point 4 interdit tout remplissage dans une iframe
-//! d'origine tierce. Le message `FillCredential` ne porte **aucun** champ où
-//! cette information tiendrait : la règle n'est donc pas appliquée ici, et ne
-//! peut pas l'être avant que le message n'apprenne à la transporter. Voir le
-//! rapport de ce jalon.
+//! `docs/design.md` §6.2 point 4. Le remplissage est refusé dès que l'origine
+//! du cadre porteur du formulaire diffère de celle du document de premier
+//! niveau — celle que l'utilisateur lit dans sa barre d'adresse.
+//!
+//! Ce contrôle porte sur le **contexte de la demande** et non sur le contenu
+//! du coffre : il précède donc la comparaison aux URLs enregistrées, et une
+//! iframe `github.com` incrustée dans une page `evil.net` est refusée bien que
+//! son origine corresponde parfaitement à l'entrée. C'est précisément le cas
+//! que la règle existe pour couvrir.
+//!
+//! Une origine de premier niveau absente est **refusée**, jamais supposée
+//! égale à celle du cadre : la supposer offrirait à tout client un
+//! contournement gratuit consistant à omettre le champ.
 
 /// Origine canonique : un schéma, un hôte, un port. Rien d'autre — jamais un
 /// chemin, jamais une requête, jamais un fragment.
@@ -154,6 +162,16 @@ pub enum FillRefusal {
     NoStoredUrl,
     /// Aucune URL de l'entrée n'a cette origine.
     DifferentOrigin,
+    /// Le formulaire est dans une iframe d'origine tierce
+    /// (`docs/design.md` §6.2 point 4).
+    ThirdPartyFrame,
+    /// Le client n'a pas déclaré l'origine du document de premier niveau, donc
+    /// rien ne permet de savoir si le formulaire est incrusté chez un tiers.
+    ///
+    /// Refusé plutôt que supposé de premier niveau : supposer offrirait à
+    /// n'importe quel client un contournement de la règle précédente
+    /// consistant à simplement omettre le champ.
+    MissingTopOrigin,
 }
 
 impl FillRefusal {
@@ -165,6 +183,8 @@ impl FillRefusal {
             Self::SchemeNotHttps => "refusé : origine non HTTPS",
             Self::NoStoredUrl => "refusé : entrée sans URL exploitable",
             Self::DifferentOrigin => "refusé : origine différente de celle enregistrée",
+            Self::ThirdPartyFrame => "refusé : formulaire dans une iframe d'origine tierce",
+            Self::MissingTopOrigin => "refusé : origine de premier niveau non déclarée",
         }
     }
 }
@@ -191,7 +211,11 @@ const MAX_HOTE: usize = 253;
 /// configuration : le même couple d'entrées rend toujours le même verdict, ce
 /// qui la rend exhaustivement testable — voir le tableau adverse en fin de
 /// module.
-pub fn verdict(declared_origin: &str, stored_urls: &[String]) -> FillVerdict {
+pub fn verdict(
+    declared_origin: &str,
+    declared_top_origin: &str,
+    stored_urls: &[String],
+) -> FillVerdict {
     let Some(origine) = parse_declared_origin(declared_origin) else {
         return FillVerdict::Refused(FillRefusal::UnreadableOrigin);
     };
@@ -200,6 +224,27 @@ pub fn verdict(declared_origin: &str, stored_urls: &[String]) -> FillVerdict {
     // « je n'ai pas compris » de « j'ai compris, et c'est du HTTP ».
     if origine.scheme != SCHEMA_EXIGE {
         return FillVerdict::Refused(FillRefusal::SchemeNotHttps);
+    }
+
+    // §6.2 point 4 : aucun remplissage dans une iframe d'origine tierce.
+    //
+    // Le contrôle porte sur le **contexte de la demande**, pas sur le contenu
+    // du coffre : il précède donc la comparaison aux URLs enregistrées, et un
+    // formulaire incrusté chez un tiers est refusé même quand son origine
+    // correspond parfaitement à une entrée. C'est le point : l'utilisateur lit
+    // l'origine de premier niveau dans sa barre d'adresse, et c'est à celle-là
+    // qu'il croit confier ses identifiants.
+    //
+    // Une origine de premier niveau vide signifie « client qui ne la déclare
+    // pas » — refusé, jamais supposée égale à celle du cadre.
+    if declared_top_origin.is_empty() {
+        return FillVerdict::Refused(FillRefusal::MissingTopOrigin);
+    }
+    let Some(sommet) = parse_declared_origin(declared_top_origin) else {
+        return FillVerdict::Refused(FillRefusal::UnreadableOrigin);
+    };
+    if sommet != origine {
+        return FillVerdict::Refused(FillRefusal::ThirdPartyFrame);
     }
 
     let mut au_moins_une_url_lisible = false;
@@ -416,8 +461,82 @@ mod tests {
         liste.iter().map(|s| (*s).to_owned()).collect()
     }
 
+    /// Cas du document de premier niveau : le cadre porteur du formulaire
+    /// **est** le document principal, donc son origine et celle du sommet
+    /// coïncident. C'est ce que testent toutes les lignes qui n'évoquent pas
+    /// d'iframe ; la règle du §6.2 point 4 a ses propres tests plus bas.
     fn autorise(origine: &str, stockees: &[&str]) -> bool {
-        verdict(origine, &urls(stockees)) == FillVerdict::Allowed
+        verdict(origine, origine, &urls(stockees)) == FillVerdict::Allowed
+    }
+
+    /// Verdict d'un formulaire situé dans un cadre distinct du document de
+    /// premier niveau.
+    fn verdict_en_cadre(cadre: &str, sommet: &str, stockees: &[&str]) -> FillVerdict {
+        verdict(cadre, sommet, &urls(stockees))
+    }
+
+    /// `docs/design.md` §6.2 point 4. Le formulaire est bien celui de
+    /// `github.com`, l'entrée est bien celle de `github.com` — et pourtant le
+    /// remplissage est refusé, parce que la page que l'utilisateur regarde est
+    /// celle d'un tiers. C'est exactement le cas que la règle existe pour
+    /// couvrir : l'utilisateur lit `evil.net` dans sa barre d'adresse et
+    /// n'imagine pas livrer ses identifiants GitHub.
+    #[test]
+    fn une_iframe_tierce_ne_remplit_pas_meme_avec_la_bonne_origine() {
+        const ENREGISTREE: &[&str] = &["https://github.com"];
+
+        assert_eq!(
+            verdict_en_cadre("https://github.com", "https://evil.net", ENREGISTREE),
+            FillVerdict::Refused(FillRefusal::ThirdPartyFrame)
+        );
+        // Un sous-domaine du site lui-même reste un tiers pour cette règle :
+        // le comparateur d'origines n'accorde rien par parenté de nom.
+        assert_eq!(
+            verdict_en_cadre(
+                "https://github.com",
+                "https://pages.github.com",
+                ENREGISTREE
+            ),
+            FillVerdict::Refused(FillRefusal::ThirdPartyFrame)
+        );
+        // Symétrie : un cadre tiers dans la page légitime est refusé aussi. Ce
+        // sens-là est celui de la publicité ou du composant embarqué qui
+        // réclamerait des identifiants au nom du site hôte.
+        assert_eq!(
+            verdict_en_cadre("https://evil.net", "https://github.com", ENREGISTREE),
+            FillVerdict::Refused(FillRefusal::ThirdPartyFrame)
+        );
+        // Le cadre de premier niveau, lui, remplit.
+        assert_eq!(
+            verdict_en_cadre("https://github.com", "https://github.com", ENREGISTREE),
+            FillVerdict::Allowed
+        );
+    }
+
+    /// Un client qui n'annonce pas l'origine de premier niveau est refusé, et
+    /// non supposé de premier niveau : sans ce refus, omettre le champ serait
+    /// un contournement gratuit de la règle précédente.
+    #[test]
+    fn une_origine_de_premier_niveau_absente_ou_illisible_refuse() {
+        const ENREGISTREE: &[&str] = &["https://github.com"];
+
+        assert_eq!(
+            verdict_en_cadre("https://github.com", "", ENREGISTREE),
+            FillVerdict::Refused(FillRefusal::MissingTopOrigin)
+        );
+        for illisible in [
+            "https://github.com/",
+            "github.com",
+            "https://github.com@evil.net",
+            "   ",
+            "://",
+        ] {
+            assert_eq!(
+                verdict_en_cadre("https://github.com", illisible, ENREGISTREE),
+                FillVerdict::Refused(FillRefusal::UnreadableOrigin),
+                "sommet={illisible:?}"
+            );
+        }
     }
 
     /// **Le test qui compte.** Une origine contrôlée par l'attaquant contre
@@ -566,11 +685,19 @@ mod tests {
     #[test]
     fn une_entree_enregistree_en_http_ne_se_remplit_jamais() {
         assert_eq!(
-            verdict("https://intranet.local", &urls(&["http://intranet.local"])),
+            verdict(
+                "https://intranet.local",
+                "https://intranet.local",
+                &urls(&["http://intranet.local"])
+            ),
             FillVerdict::Refused(FillRefusal::DifferentOrigin)
         );
         assert_eq!(
-            verdict("http://intranet.local", &urls(&["http://intranet.local"])),
+            verdict(
+                "http://intranet.local",
+                "http://intranet.local",
+                &urls(&["http://intranet.local"])
+            ),
             FillVerdict::Refused(FillRefusal::SchemeNotHttps)
         );
     }
@@ -601,7 +728,7 @@ mod tests {
             vec!["", "   ", "://"],
         ] {
             assert_eq!(
-                verdict("https://github.com", &urls(&stockees)),
+                verdict("https://github.com", "https://github.com", &urls(&stockees)),
                 FillVerdict::Refused(FillRefusal::NoStoredUrl),
                 "stockées={stockees:?}"
             );
@@ -619,11 +746,11 @@ mod tests {
             "https://github.com/login",
         ]);
         assert_eq!(
-            verdict("https://github.com", &stockees),
+            verdict("https://github.com", "https://github.com", &stockees),
             FillVerdict::Allowed
         );
         assert_eq!(
-            verdict("https://gitlab.com", &stockees),
+            verdict("https://gitlab.com", "https://gitlab.com", &stockees),
             FillVerdict::Refused(FillRefusal::DifferentOrigin)
         );
     }
@@ -669,7 +796,8 @@ mod tests {
             let _ = parse_declared_origin(tordue);
             let _ = parse_stored_url_origin(tordue);
             for autre in &tordues {
-                let _ = verdict(tordue, std::slice::from_ref(autre));
+                let _ = verdict(tordue, autre, std::slice::from_ref(autre));
+                let _ = verdict(tordue, tordue, std::slice::from_ref(autre));
             }
         }
     }

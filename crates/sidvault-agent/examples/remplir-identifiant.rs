@@ -101,19 +101,36 @@ fn main() -> std::process::ExitCode {
                 }
             },
             // L'origine d'abord, l'identifiant ensuite : l'ordre du message.
+            // Le document de premier niveau vaut l'origine du cadre, ce qui est
+            // le cas du formulaire de la page elle-même.
             "remplir" => match (morceaux.next(), morceaux.next()) {
                 (Some(origine), Some(id)) => Request::FillCredential(FillArgs {
                     origin: origine.to_owned(),
                     id: id.to_owned(),
+                    top_origin: origine.to_owned(),
                 }),
                 // Une origine vide est un cas de test légitime : elle doit être
                 // refusée, pas rendue impossible à envoyer.
                 (Some(id), None) => Request::FillCredential(FillArgs {
                     origin: String::new(),
                     id: id.to_owned(),
+                    top_origin: String::new(),
                 }),
                 _ => {
                     imprimer("ERR usage : remplir <origine> <id>");
+                    continue;
+                }
+            },
+            // Remplissage depuis une iframe : les deux origines sont dictées
+            // séparément, pour éprouver §6.2 point 4 depuis un vrai client.
+            "remplir-cadre" => match (morceaux.next(), morceaux.next(), morceaux.next()) {
+                (Some(cadre), Some(sommet), Some(id)) => Request::FillCredential(FillArgs {
+                    origin: cadre.to_owned(),
+                    id: id.to_owned(),
+                    top_origin: sommet.to_owned(),
+                }),
+                _ => {
+                    imprimer("ERR usage : remplir-cadre <origine-cadre> <origine-sommet> <id>");
                     continue;
                 }
             },
