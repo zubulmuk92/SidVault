@@ -67,6 +67,44 @@ fn projeter_keyslots(keyslots: &[Keyslot]) -> Vec<KeyslotInfo> {
         .collect()
 }
 
+/// Résout la clé de coffre correspondant aux facteurs fournis, parmi les
+/// keyslots donnés.
+///
+/// Distingue les deux façons dont cette résolution peut échouer (spec
+/// §4.2, §8) :
+/// - [`Error::NoMatchingKeyslot`] si aucun keyslot de `keyslots` n'est du
+///   type porté par `credentials` : ce coffre ne peut structurellement pas
+///   s'ouvrir avec ce type de facteurs.
+/// - [`Error::IntegrityFailure`] si au moins un keyslot de ce type existe
+///   mais qu'aucun ne s'ouvre avec les facteurs fournis : le type de
+///   facteur est le bon, sa valeur ne l'est pas.
+///
+/// Le type d'un keyslot est stocké en clair au premier octet de son
+/// enregistrement de 128 octets (`docs/format-svault.md` §2, §3) : un
+/// attaquant qui détient le fichier le lit directement sans avoir besoin
+/// de cette distinction. Elle est en revanche précieuse pour un
+/// utilisateur légitime, à qui elle évite de confondre « mauvais mot de
+/// passe » et « ce coffre n'a pas un tel slot ».
+///
+/// Factorisée ici pour que [`LockedVault::unlock`] et
+/// [`UnlockedVault::verify_credentials`] ne puissent plus diverger sur
+/// cette distinction, comme ils l'ont fait par le passé.
+fn resoudre_cle_de_coffre(
+    keyslots: &[Keyslot],
+    credentials: &Credentials,
+    aad_core: &[u8],
+) -> Result<Key> {
+    let kind = credentials.kind();
+    if !keyslots.iter().any(|s| s.kind == kind) {
+        return Err(Error::NoMatchingKeyslot);
+    }
+    keyslots
+        .iter()
+        .filter(|s| s.kind == kind)
+        .find_map(|s| s.unwrap_vault_key(credentials, aad_core).ok())
+        .ok_or(Error::IntegrityFailure)
+}
+
 /// Coffre lu depuis un fichier, encore chiffré.
 #[derive(Debug, Clone)]
 pub struct LockedVault {
@@ -166,19 +204,17 @@ impl LockedVault {
 
     /// Ouvre le coffre avec les facteurs fournis.
     ///
-    /// Essaie chaque keyslot du type correspondant. Renvoie
-    /// [`Error::NoMatchingKeyslot`] si aucun ne s'ouvre — sans distinguer
-    /// « mauvais mot de passe » de « aucun slot de ce type ».
+    /// Essaie chaque keyslot du type correspondant à `credentials`. Renvoie
+    /// [`Error::NoMatchingKeyslot`] si aucun keyslot de ce type n'existe
+    /// dans l'en-tête, et [`Error::IntegrityFailure`] si au moins un
+    /// keyslot de ce type existe mais qu'aucun ne s'ouvre avec les facteurs
+    /// fournis — les deux mêmes issues que
+    /// [`UnlockedVault::verify_credentials`], via [`resoudre_cle_de_coffre`],
+    /// le helper que les deux partagent.
     pub fn unlock(self, credentials: &Credentials) -> Result<UnlockedVault> {
         let aad_core = self.header.aad_core();
 
-        let vault_key = self
-            .header
-            .keyslots
-            .iter()
-            .filter(|s| s.kind == credentials.kind())
-            .find_map(|s| s.unwrap_vault_key(credentials, &aad_core).ok())
-            .ok_or(Error::NoMatchingKeyslot)?;
+        let vault_key = resoudre_cle_de_coffre(&self.header.keyslots, credentials, &aad_core)?;
 
         let metas = open_index(
             &vault_key,
@@ -347,7 +383,8 @@ impl UnlockedVault {
     /// facteurs n'existe dans ce coffre, et [`Error::IntegrityFailure`] si un
     /// keyslot de ce type existe mais que les facteurs fournis sont
     /// incorrects — les deux mêmes issues que [`LockedVault::unlock`], sans
-    /// qu'une troisième ne s'y ajoute.
+    /// qu'une troisième ne s'y ajoute : les deux méthodes s'appuient sur le
+    /// même helper, [`resoudre_cle_de_coffre`].
     ///
     /// La comparaison entre la clé obtenue et celle déjà tenue par cette
     /// instance se fait en temps constant ([`Key`] implémente `PartialEq`
@@ -367,21 +404,13 @@ impl UnlockedVault {
     /// bibliothèque.
     pub fn verify_credentials(&self, credentials: &Credentials) -> Result<()> {
         let aad_core = self.header.aad_core();
-        let kind = credentials.kind();
-
-        if !self.header.keyslots.iter().any(|s| s.kind == kind) {
-            return Err(Error::NoMatchingKeyslot);
+        let candidate = resoudre_cle_de_coffre(&self.header.keyslots, credentials, &aad_core)?;
+        if candidate == self.vault_key {
+            Ok(())
+        } else {
+            // `candidate` sort de portée ici et s'efface (ZeroizeOnDrop).
+            Err(Error::IntegrityFailure)
         }
-
-        for slot in self.header.keyslots.iter().filter(|s| s.kind == kind) {
-            if let Ok(candidate) = slot.unwrap_vault_key(credentials, &aad_core) {
-                if candidate == self.vault_key {
-                    return Ok(());
-                }
-                // `candidate` sort de portée ici et s'efface (ZeroizeOnDrop).
-            }
-        }
-        Err(Error::IntegrityFailure)
     }
 
     /// Crée l'entrée si son identifiant est inconnu, la remplace sinon.
@@ -679,6 +708,9 @@ mod tests {
 
     #[test]
     fn de_mauvais_facteurs_sont_refuses() {
+        // Le slot PasswordKeyfile existe : un mauvais mot de passe est du
+        // bon type de facteur mais d'une valeur incorrecte, donc
+        // `IntegrityFailure`, pas `NoMatchingKeyslot`.
         let mut rng = TestRng::new(4);
         let (mut coffre, _) = nouveau(&mut rng);
         let octets = coffre.serialize(&mut rng).unwrap();
@@ -690,7 +722,103 @@ mod tests {
         };
         assert_eq!(
             verrouille.unlock(&mauvais).unwrap_err(),
+            Error::IntegrityFailure
+        );
+    }
+
+    #[test]
+    fn un_type_de_facteur_absent_du_coffre_est_signale_distinctement() {
+        // Cas que le test précédent est venu, à tort, faire tenir lieu :
+        // un coffre fraîchement créé ne porte aucun slot Machine, donc
+        // présenter des facteurs Machine doit rapporter `NoMatchingKeyslot`,
+        // à distinguer d'un mauvais mot de passe sur un slot existant.
+        let mut rng = TestRng::new(28);
+        let (mut coffre, _) = nouveau(&mut rng);
+        let octets = coffre.serialize(&mut rng).unwrap();
+        let verrouille = LockedVault::parse(&octets).unwrap();
+
+        let machine = Credentials::Machine {
+            password: MDP,
+            machine_secret: &[0xAB; 32],
+        };
+        assert_eq!(
+            verrouille.unlock(&machine).unwrap_err(),
             Error::NoMatchingKeyslot
+        );
+    }
+
+    #[test]
+    fn un_mauvais_fichier_cle_est_une_integrity_failure() {
+        // Même distinction que le mauvais mot de passe : le fichier-clé est
+        // du bon type de facteur, la valeur fournie est simplement fausse.
+        let mut rng = TestRng::new(29);
+        let (mut coffre, _) = nouveau(&mut rng);
+        let octets = coffre.serialize(&mut rng).unwrap();
+        let verrouille = LockedVault::parse(&octets).unwrap();
+
+        let mauvais = Credentials::PasswordKeyfile {
+            password: MDP,
+            keyfile: &[0x99; 32],
+        };
+        assert_eq!(
+            verrouille.unlock(&mauvais).unwrap_err(),
+            Error::IntegrityFailure
+        );
+    }
+
+    #[test]
+    fn une_recuperation_sans_slot_de_recuperation_est_no_matching_keyslot() {
+        // Le slot Recovery a été retiré : présenter une clé de récupération,
+        // même valide par ailleurs, doit rapporter `NoMatchingKeyslot`, pas
+        // `IntegrityFailure`.
+        let mut rng = TestRng::new(30);
+        let (mut coffre, recuperation) = nouveau(&mut rng);
+        coffre.remove_keyslot(1).unwrap(); // Retire le slot Recovery.
+        let octets = coffre.serialize(&mut rng).unwrap();
+        let verrouille = LockedVault::parse(&octets).unwrap();
+
+        assert_eq!(
+            verrouille
+                .unlock(&Credentials::Recovery { key: &recuperation })
+                .unwrap_err(),
+            Error::NoMatchingKeyslot
+        );
+    }
+
+    /// Garde-fou contre la régression corrigée ici : `unlock` et
+    /// `verify_credentials` doivent rapporter exactement la même variante
+    /// d'erreur pour les mêmes mauvais facteurs, puisqu'ils s'appuient
+    /// désormais tous les deux sur [`resoudre_cle_de_coffre`].
+    #[test]
+    fn unlock_et_verify_credentials_s_accordent_sur_les_memes_mauvais_facteurs() {
+        let mut rng = TestRng::new(31);
+        let (mut coffre, _) = nouveau(&mut rng);
+        let octets = coffre.serialize(&mut rng).unwrap();
+
+        let mauvais_mdp = Credentials::PasswordKeyfile {
+            password: b"un mot de passe incorrect",
+            keyfile: KEYFILE,
+        };
+        assert_eq!(
+            LockedVault::parse(&octets)
+                .unwrap()
+                .unlock(&mauvais_mdp)
+                .unwrap_err(),
+            coffre.verify_credentials(&mauvais_mdp).unwrap_err(),
+            "unlock et verify_credentials divergent sur un mauvais mot de passe"
+        );
+
+        let machine = Credentials::Machine {
+            password: MDP,
+            machine_secret: &[0xAB; 32],
+        };
+        assert_eq!(
+            LockedVault::parse(&octets)
+                .unwrap()
+                .unlock(&machine)
+                .unwrap_err(),
+            coffre.verify_credentials(&machine).unwrap_err(),
+            "unlock et verify_credentials divergent sur un type de facteur absent"
         );
     }
 
@@ -727,9 +855,12 @@ mod tests {
         let octets = coffre.serialize(&mut rng).unwrap();
         let verrouille = LockedVault::parse(&octets).unwrap();
 
+        // Le slot PasswordKeyfile existe toujours (renouvelé) : l'ancien mot
+        // de passe est du bon type mais d'une valeur qui n'est plus la
+        // bonne, donc `IntegrityFailure`, pas `NoMatchingKeyslot`.
         assert_eq!(
             verrouille.clone().unlock(&creds()).unwrap_err(),
-            Error::NoMatchingKeyslot
+            Error::IntegrityFailure
         );
         let relu = verrouille
             .unlock(&Credentials::PasswordKeyfile {
