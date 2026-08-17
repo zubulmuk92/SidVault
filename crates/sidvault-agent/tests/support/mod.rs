@@ -21,23 +21,29 @@ pub fn target_dir() -> PathBuf {
         .to_path_buf()
 }
 
-/// Chemin d'un binaire du workspace, en s'assurant qu'il a bien été compilé
-/// — `cargo test` sur l'espace de travail entier le fait déjà, ce
-/// deuxième essai n'est qu'un filet de sécurité pour une invocation ciblée
-/// (`cargo test -p sidvault-agent --test end_to_end`).
+/// Chemin d'un binaire du workspace que ce test va exécuter.
+///
+/// **Pourquoi ce test ne compile pas le binaire manquant lui-même.** Une
+/// version antérieure se rabattait sur `cargo build --bin <nom>`. C'était
+/// faux à deux titres. D'abord le dossier courant d'un test est celui de son
+/// paquet, donc `--bin sidvault-testclient` était cherché parmi les cibles de
+/// `sidvault-agent`, qui n'en a pas : `cargo test` sur un état neuf échouait
+/// avec « no bin target named `sidvault-testclient` in default-run packages ».
+/// Ensuite, et c'est plus grave, un `cargo build` lancé depuis un test exécuté
+/// par `cargo test` attend le verrou du répertoire `target` que le cargo
+/// extérieur détient déjà : corriger le nom du paquet aurait transformé un
+/// échec immédiat en blocage indéfini.
+///
+/// Ce filet ne pouvait donc jamais fonctionner, et il masquait la vraie
+/// dépendance : ces tests exigent que les binaires du workspace soient déjà
+/// construits. La CI le fait explicitement avant d'appeler `cargo test`. En
+/// local, le message ci-dessous donne la commande exacte.
 pub fn binary_path(name: &str) -> PathBuf {
     let chemin = target_dir().join(format!("{name}.exe"));
-    if chemin.exists() {
-        return chemin;
-    }
-    let statut = Command::new("cargo")
-        .args(["build", "--bin", name])
-        .status()
-        .unwrap_or_else(|e| panic!("impossible de lancer cargo build --bin {name} : {e}"));
-    assert!(statut.success(), "cargo build --bin {name} a échoué");
     assert!(
         chemin.exists(),
-        "{} toujours absent après compilation",
+        "{} est absent : ce test exécute de vrais binaires du workspace et ne les compile pas \
+         lui-même. Lancez d'abord :\n    cargo build --workspace --all-features",
         chemin.display()
     );
     chemin
