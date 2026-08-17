@@ -2,9 +2,10 @@
 //!
 //! **Ensemble réduit pour cette ossature (« spine »).** `docs/j2a-spec.md`
 //! §5.2 catalogue vingt et un messages ; cette crate n'en implémente que
-//! quatorze — les treize de l'ossature initiale, plus
-//! `RequestUnlockWindow` depuis que l'agent possède sa fenêtre de
-//! déverrouillage native. Les sept messages encore différés (`CreateVault`,
+//! quinze — les treize de l'ossature initiale, plus `RequestUnlockWindow`
+//! depuis que l'agent possède sa fenêtre de déverrouillage native, plus
+//! `FillCredential` qui porte la moitié protocolaire du remplissage
+//! automatique. Les sept messages encore différés (`CreateVault`,
 //! `ConfirmVaultCreation`, `CopyToClipboard`, `AddKeyslot`, `RemoveKeyslot`,
 //! `ChangeMasterPassword`, `RenewRecoveryKey`) n'ont aucune trace ici : ni
 //! variante d'énumération, ni champ, ni branche de correspondance — ils
@@ -60,11 +61,23 @@ pub enum RequestKind {
     /// (`docs/j2a-spec.md` §5.2) : c'est ce qui en fait la seule voie de
     /// déverrouillage d'un client qui linke un moteur de rendu web.
     RequestUnlockWindow,
+    /// Remplissage automatique d'un formulaire de connexion, soumis aux
+    /// règles d'origine de `docs/design.md` §6.2.
+    ///
+    /// **N'est pas un `RevealSecret` déguisé, et la distinction est la raison
+    /// même de son existence.** `RevealSecret` reste interdit à la classe
+    /// `Browser` (`crate::policy`) afin qu'une extension ou un proxy
+    /// compromis ne puisse pas énumérer le coffre. Mais un remplissage a
+    /// besoin d'un identifiant en clair sur la page. Ce message est la
+    /// réconciliation des deux : il ne sert **que** l'entrée dont l'origine
+    /// enregistrée correspond **exactement** à l'origine déclarée, et un
+    /// refus n'apprend rien de plus qu'un « non ».
+    FillCredential,
 }
 
 impl RequestKind {
-    /// Les quatorze requêtes de cette ossature, pour les tests exhaustifs.
-    pub const ALL: [RequestKind; 14] = [
+    /// Les quinze requêtes de cette ossature, pour les tests exhaustifs.
+    pub const ALL: [RequestKind; 15] = [
         Self::Hello,
         Self::Status,
         Self::Lock,
@@ -79,6 +92,7 @@ impl RequestKind {
         Self::UpdateEntry,
         Self::DeleteEntry,
         Self::RequestUnlockWindow,
+        Self::FillCredential,
     ];
 }
 
@@ -244,6 +258,34 @@ pub struct EntryDraft {
     pub secret: EntrySecretDraft,
 }
 
+/// Champs de `FillCredential`.
+///
+/// # Ce que ces deux champs sont, et ce qu'ils ne sont pas
+///
+/// `origin` est l'origine de la page, **telle que le navigateur la rapporte
+/// pour l'onglet** — jamais une valeur calculée par un script de contenu
+/// (`docs/design.md` §6.2 point 3). Elle est faite de faits bruts et de rien
+/// d'autre : schéma, hôte, port éventuel. **Aucun champ « domaine
+/// enregistrable déjà calculé » n'existe ici**, et c'est structurel
+/// (`docs/j2a-spec.md` §5.2) : il n'y a pas d'endroit où un client pourrait
+/// écrire un verdict pré-calculé, donc l'inversion de la décision de sécurité
+/// vers le composant le plus exposé n'est pas committable par erreur plus
+/// tard. La forme exacte acceptée, et tout ce qui est refusé, sont dans
+/// `sidvault_agent::origin`.
+///
+/// `id` désigne l'entrée, nommément, comme pour `RevealSecret` : **ce message
+/// n'est pas une recherche**. Le client a déjà obtenu ses candidats par
+/// `ListEntries`, qui ne rend que des métadonnées et jamais un secret ; ici il
+/// en réclame un, et l'agent revérifie l'origine pour son propre compte plutôt
+/// que de faire confiance au tri du client.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FillArgs {
+    /// Origine de la page qui réclame le remplissage.
+    pub origin: String,
+    /// Identifiant complet de l'entrée, en hexadécimal minuscule.
+    pub id: String,
+}
+
 /// Champs de `DeleteEntry`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteArgs {
@@ -290,6 +332,8 @@ pub enum Request {
     /// utile qui le rend inoffensif pour un client de classe `Renderer` ou
     /// `Browser`, dans les deux sens.
     RequestUnlockWindow,
+    /// Remplissage automatique d'un formulaire, soumis aux règles d'origine.
+    FillCredential(FillArgs),
 }
 
 fn encoder<T: Serialize>(valeur: &T) -> Result<Vec<u8>, CodecError> {
@@ -320,6 +364,7 @@ impl Request {
             Self::UpdateEntry(_) => RequestKind::UpdateEntry,
             Self::DeleteEntry(_) => RequestKind::DeleteEntry,
             Self::RequestUnlockWindow => RequestKind::RequestUnlockWindow,
+            Self::FillCredential(_) => RequestKind::FillCredential,
         }
     }
 
@@ -336,6 +381,7 @@ impl Request {
             Self::GeneratePassphrase(a) => encoder(a)?,
             Self::CreateEntry(a) | Self::UpdateEntry(a) => encoder(a)?,
             Self::DeleteEntry(a) => encoder(a)?,
+            Self::FillCredential(a) => encoder(a)?,
             Self::Status | Self::Lock | Self::ListKeyslots | Self::RequestUnlockWindow => {
                 Vec::new()
             }
@@ -372,6 +418,7 @@ impl Request {
             // charge utile non vide qu'un client aurait quand même joint est
             // ignorée plutôt que refusée — il n'y a rien à interpréter.
             RequestKind::RequestUnlockWindow => Self::RequestUnlockWindow,
+            RequestKind::FillCredential => Self::FillCredential(decoder(payload)?),
         })
     }
 }
@@ -427,6 +474,10 @@ mod tests {
                 id: "0102030405060708090a0b0c0d0e0f10".to_owned(),
             }),
             Request::RequestUnlockWindow,
+            Request::FillCredential(FillArgs {
+                origin: "https://banque.example".to_owned(),
+                id: "0102030405060708090a0b0c0d0e0f10".to_owned(),
+            }),
         ]
     }
 
@@ -453,8 +504,32 @@ mod tests {
     }
 
     #[test]
-    fn le_catalogue_declare_quatorze_requetes() {
-        assert_eq!(RequestKind::ALL.len(), 14);
+    fn le_catalogue_declare_quinze_requetes() {
+        assert_eq!(RequestKind::ALL.len(), 15);
+    }
+
+    /// `FillCredential` ne porte **que** l'origine et l'identifiant. Ce test
+    /// échouerait le jour où quelqu'un lui ajouterait un champ — et le champ
+    /// qu'il faut surtout ne jamais voir apparaître ici est un « domaine
+    /// enregistrable » ou un verdict d'origine calculé par le client
+    /// (`docs/j2a-spec.md` §5.2), qui déplacerait la décision de sécurité vers
+    /// le composant le plus exposé.
+    #[test]
+    fn le_remplissage_ne_porte_que_l_origine_et_l_identifiant() {
+        let args = FillArgs {
+            origin: "https://github.com".to_owned(),
+            id: "0102030405060708090a0b0c0d0e0f10".to_owned(),
+        };
+        let mut octets = Vec::new();
+        ciborium::into_writer(&args, &mut octets).unwrap();
+        let clefs: std::collections::BTreeMap<String, String> =
+            ciborium::from_reader(&octets[..]).unwrap();
+        assert_eq!(
+            clefs.keys().cloned().collect::<Vec<_>>(),
+            vec!["id".to_owned(), "origin".to_owned()],
+            "champs inattendus sur FillCredential : {:?}",
+            clefs.keys().collect::<Vec<_>>()
+        );
     }
 
     /// `RequestUnlockWindow` ne doit porter aucun champ : son corps encodé

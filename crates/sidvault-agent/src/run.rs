@@ -16,7 +16,7 @@ use crate::win32::idle::SystemIdleSource;
 use crate::win32::instance::acquire_single_instance;
 use crate::win32::security::current_user_sid_string;
 use crate::win32::unlock_window::Win32UnlockWindow;
-use crate::{clock, journal, pipe, store, unlock_prompt, win32};
+use crate::{clock, journal, pipe, store, tray, unlock_prompt, win32};
 
 /// Délai d'inactivité par défaut en état déverrouillé : dix minutes
 /// (`docs/j2a-spec.md` §2.6). Aucune configuration externe dans cette
@@ -200,6 +200,21 @@ async fn run(options: StartupOptions) -> std::process::ExitCode {
         },
     );
 
+    // Icône de barre système (`docs/design.md` §7.1). Construite **après**
+    // l'acteur, dont elle relaie les changements d'état, et après la fenêtre de
+    // déverrouillage, qu'elle fait apparaître.
+    //
+    // La racine passée à l'icône est celle du **manifeste d'empreintes**, pas
+    // un chemin recalculé : la fenêtre de bureau doit être lancée depuis
+    // exactement le répertoire d'où l'agent accepte ses clients, canonisé de la
+    // même façon (`crate::tray::desktop_window_path`).
+    demarrer_la_barre_systeme(
+        &handle,
+        &prompt,
+        manifest.root().to_path_buf(),
+        handle.current_state_via_status().await,
+    );
+
     let nom_pipe = pipe::pipe_name(&sid, &options.instance_tag);
     journal::info(&format!("écoute sur {nom_pipe}"));
 
@@ -209,6 +224,65 @@ async fn run(options: StartupOptions) -> std::process::ExitCode {
             journal::warn(&format!("le serveur de pipe s'est arrêté : {e}"));
             std::process::ExitCode::FAILURE
         }
+    }
+}
+
+/// Démarre l'icône de barre système sur un thread système dédié.
+///
+/// **Un thread système, jamais une tâche tokio** : la boucle de messages Win32
+/// bloque son thread par construction (`GetMessageW`), et l'installer sur un
+/// thread du runtime en volerait un au serveur de pipe. Inversement, rien de ce
+/// que fait l'icône n'attend le runtime (`crate::tray`).
+///
+/// **Aucun échec n'est fatal.** Sans station de fenêtre utilisable — service,
+/// session détachée, intégration continue — l'icône ne peut pas exister ; c'est
+/// dit dans le journal et l'agent continue de servir son pipe, ce qui reste sa
+/// fonction.
+fn demarrer_la_barre_systeme(
+    handle: &crate::actor::ActorHandle,
+    prompt: &std::sync::Arc<unlock_prompt::UnlockPrompt>,
+    racine_de_confiance: PathBuf,
+    etat_initial: sidvault_proto::VaultState,
+) {
+    let lien = Arc::new(tray::TrayLink::default());
+    tray::spawn_state_forwarder(handle.clone(), Arc::clone(&lien));
+
+    let spec = win32::tray::TraySpec {
+        actions: Arc::new(tray::AgentTray::new(
+            handle.clone(),
+            tokio::runtime::Handle::current(),
+            Arc::clone(prompt),
+            racine_de_confiance,
+        )),
+        link: lien,
+        initial_state: etat_initial,
+    };
+
+    let lancement = std::thread::Builder::new()
+        .name("sidvault-barre-systeme".to_owned())
+        .spawn(move || match win32::tray::run(spec) {
+            win32::tray::TrayExit::Quit => {
+                // L'utilisateur a choisi « Quitter » : l'icône est déjà
+                // retirée, c'est la seule chose qui devait précéder l'arrêt.
+                // `exit` plutôt qu'un signal remontant jusqu'à `pipe::serve`,
+                // qui ne rend jamais la main : le processus n'a pas de chemin
+                // d'arrêt ordinaire à emprunter.
+                journal::info("arrêt de l'agent SidVault");
+                std::process::exit(0);
+            }
+            win32::tray::TrayExit::Closed => {
+                journal::info("icône de barre système retirée : l'agent continue de servir");
+            }
+            win32::tray::TrayExit::Unavailable => {
+                journal::warn(
+                    "aucune icône de barre système sur cette session : l'agent tourne sans surface \
+                     visible",
+                );
+            }
+        });
+
+    if lancement.is_err() {
+        journal::warn("impossible de démarrer le thread de l'icône de barre système");
     }
 }
 

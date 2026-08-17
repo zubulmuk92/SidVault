@@ -114,6 +114,30 @@ pub struct RevealedSecret {
     pub field: SecretField,
     /// Valeur.
     pub value: SecretText,
+    /// Nom d'utilisateur accompagnant la valeur. **Renseigné par
+    /// `FillCredential` seul**, et `None` pour toute réponse à
+    /// `RevealSecret`.
+    ///
+    /// # Pourquoi ce champ vit ici plutôt que dans une réponse à lui
+    ///
+    /// Un remplissage a besoin des **deux** moitiés de l'identifiant pour
+    /// atteindre la page. La forme naturelle aurait été une variante de
+    /// [`Response`] dédiée ; elle est impossible sans casser la compilation
+    /// des clients existants, qui font une correspondance exhaustive sur cette
+    /// énumération et ne peuvent pas être modifiés depuis ce jalon. Un champ
+    /// facultatif ajouté en fin de structure, lui, est compatible dans les
+    /// deux sens : `#[serde(default)]` permet à cette version de décoder une
+    /// réponse écrite sans lui, et `serde` ignore un champ qu'il ne connaît
+    /// pas, donc un client plus ancien décode sans broncher une réponse qui le
+    /// porte.
+    ///
+    /// **Ce n'est pas un secret**, et rien ici ne le traite comme tel : le nom
+    /// d'utilisateur voyage déjà en clair dans [`EntrySummary::username`], que
+    /// `ListEntries` sert à toutes les classes de confiance. Le mot de passe,
+    /// lui, reste dans `value`, sous l'enveloppe qui l'efface à la
+    /// destruction.
+    #[serde(default)]
+    pub username: Option<String>,
 }
 
 /// Code TOTP et son délai d'expiration.
@@ -231,8 +255,26 @@ pub enum ErrorKind {
     #[error("trame malformée")]
     MalformedFrame,
 
-    /// La classe de confiance de ce client ne l'autorise pas à effectuer
-    /// cette opération.
+    /// Ce demandeur n'est pas autorisé à effectuer cette opération.
+    ///
+    /// Deux causes, indistinguables sur le fil :
+    ///
+    /// 1. **la classe de confiance du client** ne lui ouvre pas ce message
+    ///    (`crate::policy::is_allowed`) ;
+    /// 2. **l'origine déclarée** n'autorise pas le remplissage de l'entrée
+    ///    demandée (`FillCredential`, `docs/design.md` §6.2).
+    ///
+    /// Les confondre est un choix, et il a un coût qu'il vaut mieux énoncer.
+    /// `docs/j2a-spec.md` §5.2 nomme une erreur distincte pour le second cas,
+    /// `OriginNotAuthorized`, et c'est la forme qu'il faudra atteindre.
+    /// L'ajouter aujourd'hui casserait la compilation de `sidvault-cli`, qui
+    /// fait une correspondance exhaustive sur cette énumération et ne peut pas
+    /// être modifié depuis ce jalon. Le regroupement est donc provisoire, et il
+    /// n'affaiblit rien de vérifiable : les deux causes sont des refus
+    /// d'autorisation, l'agent journalise localement laquelle s'est appliquée,
+    /// et aucun client existant ne peut recevoir la seconde — `FillCredential`
+    /// est réservé à la classe `Browser`, dont aucun membre n'est encore
+    /// livré.
     #[error("ce client n'est pas autorisé à effectuer cette opération")]
     ClientNotAllowed,
 
@@ -307,6 +349,39 @@ mod tests {
         };
         let relu = Event::decode(&ev.encode().unwrap()).unwrap();
         assert_eq!(relu, ev);
+    }
+
+    /// Le champ `username` ajouté à [`RevealedSecret`] doit être compatible
+    /// **dans les deux sens** avec les clients déjà compilés : une réponse
+    /// écrite sans lui doit se décoder ici, et une réponse qui le porte doit
+    /// rester décodable par un lecteur qui l'ignore. Le second sens est celui
+    /// que `serde` assure par défaut ; c'est le premier qui dépend du
+    /// `#[serde(default)]`, et c'est donc lui qu'on épingle.
+    #[test]
+    fn un_secret_ecrit_sans_nom_d_utilisateur_se_decode_encore() {
+        // Forme réelle d'un `RevealedSecret` à deux champs, construite à la
+        // main : le but est d'écrire l'ancienne forme, que la structure
+        // courante ne peut plus produire elle-même.
+        let mut carte = Vec::new();
+        ciborium::into_writer(
+            &ciborium::Value::Map(vec![
+                (
+                    ciborium::Value::Text("field".to_owned()),
+                    ciborium::Value::Text("Password".to_owned()),
+                ),
+                (
+                    ciborium::Value::Text("value".to_owned()),
+                    ciborium::Value::Text("mot-de-passe".to_owned()),
+                ),
+            ]),
+            &mut carte,
+        )
+        .unwrap();
+
+        let relu: RevealedSecret = ciborium::from_reader(&carte[..]).unwrap();
+        assert_eq!(relu.field, SecretField::Password);
+        assert_eq!(relu.username, None);
+        assert!(relu.value == SecretText::new("mot-de-passe".to_owned()));
     }
 
     #[test]

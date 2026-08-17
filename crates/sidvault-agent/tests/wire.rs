@@ -694,3 +694,225 @@ async fn la_demande_de_fenetre_suit_la_table_d_etat_du_protocole() {
         Response::Error(ErrorKind::NoVault)
     );
 }
+
+// ---------------------------------------------------------------------------
+// `FillCredential` : la moitié protocolaire du remplissage automatique.
+//
+// Les règles d'origine elles-mêmes sont exhaustivement testées, tableau
+// adverse compris, dans `sidvault_agent::origin`. Ce qui est vérifié ici est
+// l'autre moitié : que la table d'autorisation, l'ordre des contrôles et la
+// forme de la réponse tiennent à travers un vrai dispatch, sur un vrai coffre
+// déverrouillé.
+// ---------------------------------------------------------------------------
+
+/// Déverrouille par un client `Terminal` et crée une entrée portant `urls`.
+/// Rend l'identifiant de l'entrée créée.
+async fn preparer_une_entree(
+    handle: &actor::ActorHandle,
+    urls: &[&str],
+    username: Option<&str>,
+    password: &str,
+) -> String {
+    let mut terminal = connecter(handle.clone(), TrustClass::Terminal).await;
+    assert_eq!(
+        terminal
+            .call(&Request::Unlock(UnlockArgs {
+                master_password: SecretText::new(String::from_utf8(MDP.to_vec()).unwrap()),
+                keyfile: SecretBlob::new(KEYFILE.to_vec()),
+            }))
+            .await,
+        Response::Unlocked
+    );
+
+    let sauvegarde = terminal
+        .call(&Request::CreateEntry(EntryDraft {
+            id: None,
+            kind: EntryKindWire::Login,
+            title: "GitHub".to_owned(),
+            username: username.map(|u| u.to_owned()),
+            urls: urls.iter().map(|u| (*u).to_owned()).collect(),
+            folder: None,
+            tags: Vec::new(),
+            secret: EntrySecretDraft {
+                password: Some(SecretText::new(password.to_owned())),
+                note: None,
+                totp: None,
+            },
+        }))
+        .await;
+    match sauvegarde {
+        Response::EntrySaved { id } => id,
+        autre => panic!("réponse inattendue à la création : {autre:?}"),
+    }
+}
+
+fn remplir(origine: &str, id: &str) -> Request {
+    Request::FillCredential(sidvault_proto::message::FillArgs {
+        origin: origine.to_owned(),
+        id: id.to_owned(),
+    })
+}
+
+/// Le cœur du compromis, de bout en bout : la classe `Browser` **ne peut pas**
+/// révéler un secret nominativement, mais **peut** obtenir un identifiant pour
+/// l'origine exacte de son entrée — et rien d'autre.
+#[tokio::test]
+async fn un_navigateur_ne_revele_rien_mais_remplit_sur_la_bonne_origine() {
+    let dir = tempfile::tempdir().unwrap();
+    ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+    let handle = spawn_actor(dir.path());
+    let id = preparer_une_entree(
+        &handle,
+        &["https://github.com/login"],
+        Some("moi"),
+        "s3cr3t-de-test",
+    )
+    .await;
+
+    let mut navigateur = connecter(handle.clone(), TrustClass::Browser).await;
+
+    // Refusé avant même le décodage des champs : la table d'autorisation seule.
+    assert_eq!(
+        navigateur
+            .call(&Request::RevealSecret(RevealArgs {
+                id: id.clone(),
+                field: SecretField::Password,
+                reason: RevealReason::Autofill,
+            }))
+            .await,
+        Response::Error(ErrorKind::ClientNotAllowed)
+    );
+
+    match navigateur.call(&remplir("https://github.com", &id)).await {
+        Response::Secret(secret) => {
+            assert_eq!(secret.field, SecretField::Password);
+            assert_eq!(secret.value.expose(), "s3cr3t-de-test");
+            assert_eq!(secret.username.as_deref(), Some("moi"));
+        }
+        autre => panic!("réponse inattendue : {autre:?}"),
+    }
+}
+
+/// Les classes qui n'ont pas de page n'ont pas d'origine à déclarer, et le
+/// message leur est donc fermé — avant tout décodage de ses champs.
+#[tokio::test]
+async fn un_terminal_et_un_renderer_ne_peuvent_pas_remplir() {
+    let dir = tempfile::tempdir().unwrap();
+    ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+    let handle = spawn_actor(dir.path());
+    let id = preparer_une_entree(&handle, &["https://github.com"], None, "s3cr3t").await;
+
+    for classe in [TrustClass::Terminal, TrustClass::Renderer] {
+        let mut client = connecter(handle.clone(), classe).await;
+        assert_eq!(
+            client.call(&remplir("https://github.com", &id)).await,
+            Response::Error(ErrorKind::ClientNotAllowed),
+            "{classe:?} a pu demander un remplissage"
+        );
+    }
+}
+
+/// Le tableau adverse, rejoué à travers le dispatch réel : chaque origine
+/// contrôlée par l'attaquant doit recevoir un refus, et **le même** refus, sans
+/// jamais qu'un secret ne traverse le fil.
+#[tokio::test]
+async fn aucune_origine_hostile_n_obtient_d_identifiant_par_le_fil() {
+    let dir = tempfile::tempdir().unwrap();
+    ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+    let handle = spawn_actor(dir.path());
+    let id = preparer_une_entree(&handle, &["https://github.com"], Some("moi"), "s3cr3t").await;
+
+    let mut navigateur = connecter(handle.clone(), TrustClass::Browser).await;
+    for hostile in [
+        "https://evil-github.com",
+        "https://github.com.evil.net",
+        "https://login.github.com",
+        "http://github.com",
+        "https://github.com@evil.net",
+        "https://github.com/",
+        "https://github.com:8443",
+        "https://\u{0433}ithub.com",
+        "github.com",
+        "",
+    ] {
+        let reponse = navigateur.call(&remplir(hostile, &id)).await;
+        assert_eq!(
+            reponse,
+            Response::Error(ErrorKind::ClientNotAllowed),
+            "origine hostile servie ou distinguée : {hostile:?}"
+        );
+    }
+
+    // La connexion reste ouverte et utilisable : un refus d'origine est une
+    // décision métier, jamais une violation de transport (§5.1 point 4).
+    match navigateur.call(&remplir("https://github.com", &id)).await {
+        Response::Secret(secret) => assert_eq!(secret.value.expose(), "s3cr3t"),
+        autre => panic!("la connexion n'a pas survécu aux refus : {autre:?}"),
+    }
+}
+
+/// Une entrée sans URL ne se remplit jamais — et le refus est indistinguable de
+/// celui d'une mauvaise origine.
+#[tokio::test]
+async fn une_entree_sans_url_ne_se_remplit_jamais() {
+    let dir = tempfile::tempdir().unwrap();
+    ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+    let handle = spawn_actor(dir.path());
+    let id = preparer_une_entree(&handle, &[], Some("moi"), "s3cr3t").await;
+
+    let mut navigateur = connecter(handle.clone(), TrustClass::Browser).await;
+    assert_eq!(
+        navigateur.call(&remplir("https://github.com", &id)).await,
+        Response::Error(ErrorKind::ClientNotAllowed)
+    );
+}
+
+/// Un remplissage sur un coffre verrouillé est refusé comme tout autre message
+/// exigeant l'état déverrouillé, et ne distingue jamais « coffre absent » de
+/// « coffre verrouillé ».
+#[tokio::test]
+async fn un_remplissage_sur_coffre_verrouille_est_refuse() {
+    let dir = tempfile::tempdir().unwrap();
+    ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+    let handle = spawn_actor(dir.path());
+    let id = preparer_une_entree(&handle, &["https://github.com"], None, "s3cr3t").await;
+
+    let mut terminal = connecter(handle.clone(), TrustClass::Terminal).await;
+    assert_eq!(terminal.call(&Request::Lock).await, Response::Ok);
+
+    let mut navigateur = connecter(handle.clone(), TrustClass::Browser).await;
+    assert_eq!(
+        navigateur.call(&remplir("https://github.com", &id)).await,
+        Response::Error(ErrorKind::VaultLocked)
+    );
+
+    let vide = tempfile::tempdir().unwrap();
+    let sans_coffre = spawn_actor(vide.path());
+    let mut orphelin = connecter(sans_coffre, TrustClass::Browser).await;
+    assert_eq!(
+        orphelin.call(&remplir("https://github.com", &id)).await,
+        Response::Error(ErrorKind::VaultLocked)
+    );
+}
+
+/// Un identifiant inconnu rend `EntryNotFound`, jamais un refus d'origine :
+/// c'est le seul endroit où les deux se distinguent, et la distinction
+/// n'apprend rien qu'un `ListEntries` — ouvert à `Browser` — ne dise déjà.
+#[tokio::test]
+async fn un_identifiant_inconnu_se_distingue_d_un_refus_d_origine() {
+    let dir = tempfile::tempdir().unwrap();
+    ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+    let handle = spawn_actor(dir.path());
+    let _ = preparer_une_entree(&handle, &["https://github.com"], None, "s3cr3t").await;
+
+    let mut navigateur = connecter(handle.clone(), TrustClass::Browser).await;
+    for inconnu in ["00000000000000000000000000000000", "pas-un-identifiant", ""] {
+        assert_eq!(
+            navigateur
+                .call(&remplir("https://github.com", inconnu))
+                .await,
+            Response::Error(ErrorKind::EntryNotFound),
+            "id={inconnu:?}"
+        );
+    }
+}

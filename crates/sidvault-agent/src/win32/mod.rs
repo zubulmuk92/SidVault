@@ -10,6 +10,7 @@ pub mod idle;
 pub mod instance;
 pub mod process;
 pub mod security;
+pub mod tray;
 pub mod unlock_window;
 
 /// Encode une chaîne Rust en chaîne large terminée par un zéro, pour les

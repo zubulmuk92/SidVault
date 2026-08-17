@@ -1,0 +1,223 @@
+//! Sonde de développement : demande à l'agent un remplissage automatique.
+//!
+//! **Pourquoi cet exemple existe.** `FillCredential` est réservé à la classe de
+//! confiance `Browser` (`sidvault_proto::policy`), et aucun client livré n'en
+//! est membre : le proxy navigateur appartient à un jalon ultérieur.
+//! `sidvault-testclient` ne connaît pas la commande, `sidvault-ui` est de classe
+//! `Renderer` et se verrait refuser le message. Vérifier ce chemin contre un
+//! agent réel exige donc un émetteur de classe `Browser` ; le voici, réduit à
+//! cela — même rôle que `examples/demande-fenetre.rs` pour la fenêtre native.
+//!
+//! **Ce n'est pas un composant du produit** : un exemple `cargo`, jamais
+//! installé, jamais présent dans le manifeste d'empreintes d'un installeur. Pour
+//! que l'agent lui accorde la classe `Browser` en mode développement, copiez-le
+//! dans le répertoire de l'agent sous le nom que
+//! `sidvault_agent::manifest::KNOWN_CLIENTS` associe à cette classe :
+//!
+//! ```text
+//! copy target\debug\examples\remplir-identifiant.exe target\debug\sidvault-proxy.exe
+//! ```
+//!
+//! Le manifeste étant reconstruit au **démarrage** de l'agent, la copie doit
+//! précéder son lancement.
+//!
+//! # Ce que cette sonde ne peut pas faire, et c'est le sujet
+//!
+//! Elle ne peut pas déverrouiller le coffre (`Unlock` est réservé à `Terminal`),
+//! ni révéler un secret (`RevealSecret` est refusé à `Browser`). Elle ne peut
+//! obtenir un mot de passe que par `remplir`, et seulement pour une entrée dont
+//! l'origine enregistrée correspond exactement. C'est précisément la propriété à
+//! démontrer.
+//!
+//! Usage : `<chemin-du-pipe>`, puis des commandes sur l'entrée standard, une par
+//! ligne :
+//!
+//! - `status`
+//! - `list` — identifiants et URLs des entrées, jamais un secret
+//! - `reveal <id>` — doit être refusé : cette classe n'y a pas droit
+//! - `remplir <origine> <id>`
+//! - `quit`
+
+use std::fs::OpenOptions;
+use std::io::{BufRead, Read, Write};
+
+use sidvault_proto::codec::{encode_frame, FrameDecoder, EVENT_CORRELATION_ID};
+use sidvault_proto::message::{FillArgs, HelloArgs, ListArgs, RevealArgs, RevealReason};
+use sidvault_proto::response::SecretField;
+use sidvault_proto::{Event, Request, Response, PROTOCOL_VERSION};
+
+fn main() -> std::process::ExitCode {
+    let Some(chemin) = std::env::args().nth(1) else {
+        eprintln!("usage : remplir-identifiant <chemin-du-pipe>");
+        return std::process::ExitCode::FAILURE;
+    };
+
+    let mut pipe = match OpenOptions::new().read(true).write(true).open(&chemin) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("connexion échouée : {e}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    let mut decodeur = FrameDecoder::new();
+    let mut prochain_id = 1u64;
+
+    if let Err(e) = appeler(
+        &mut pipe,
+        &mut decodeur,
+        &mut prochain_id,
+        &Request::Hello(HelloArgs {
+            protocol_version: PROTOCOL_VERSION,
+        }),
+    ) {
+        eprintln!("poignée de main échouée : {e}");
+        return std::process::ExitCode::FAILURE;
+    }
+    println!("HELLO ok");
+    let _ = std::io::stdout().flush();
+
+    for ligne in std::io::stdin().lock().lines() {
+        let Ok(ligne) = ligne else { break };
+        let ligne = ligne.trim().to_owned();
+        let mut morceaux = ligne.split(' ');
+        let requete = match morceaux.next().unwrap_or("") {
+            "" => continue,
+            "quit" | "exit" => break,
+            "status" => Request::Status,
+            "list" => Request::ListEntries(ListArgs {
+                folder: None,
+                tag: None,
+                search: None,
+            }),
+            "reveal" => match morceaux.next() {
+                Some(id) => Request::RevealSecret(RevealArgs {
+                    id: id.to_owned(),
+                    field: SecretField::Password,
+                    reason: RevealReason::Autofill,
+                }),
+                None => {
+                    imprimer("ERR usage : reveal <id>");
+                    continue;
+                }
+            },
+            // L'origine d'abord, l'identifiant ensuite : l'ordre du message.
+            "remplir" => match (morceaux.next(), morceaux.next()) {
+                (Some(origine), Some(id)) => Request::FillCredential(FillArgs {
+                    origin: origine.to_owned(),
+                    id: id.to_owned(),
+                }),
+                // Une origine vide est un cas de test légitime : elle doit être
+                // refusée, pas rendue impossible à envoyer.
+                (Some(id), None) => Request::FillCredential(FillArgs {
+                    origin: String::new(),
+                    id: id.to_owned(),
+                }),
+                _ => {
+                    imprimer("ERR usage : remplir <origine> <id>");
+                    continue;
+                }
+            },
+            inconnue => {
+                imprimer(&format!("ERR commande inconnue : {inconnue}"));
+                continue;
+            }
+        };
+
+        match appeler(&mut pipe, &mut decodeur, &mut prochain_id, &requete) {
+            Ok(reponse) => imprimer(&rendre(&reponse)),
+            Err(e) => {
+                eprintln!("erreur : {e}");
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+    }
+
+    std::process::ExitCode::SUCCESS
+}
+
+fn imprimer(ligne: &str) {
+    println!("{ligne}");
+    let _ = std::io::stdout().flush();
+}
+
+/// Rend une réponse en une ligne.
+///
+/// **Le mot de passe obtenu n'est imprimé que sous forme de longueur.** Cette
+/// sonde sert à démontrer qu'un remplissage a été servi ou refusé, pas à
+/// afficher un secret sur une sortie que quelqu'un recopiera dans un rapport ou
+/// qu'un journal de terminal conservera. La longueur suffit à distinguer « servi
+/// avec la bonne valeur » de « servi avec autre chose ».
+fn rendre(reponse: &Response) -> String {
+    match reponse {
+        Response::Secret(secret) => format!(
+            "REMPLI champ={:?} utilisateur={} longueur_mot_de_passe={}",
+            secret.field,
+            secret.username.as_deref().unwrap_or("(aucun)"),
+            secret.value.len()
+        ),
+        Response::Entries(entrees) => {
+            let mut sortie = format!("ENTRIES n={}", entrees.len());
+            for entree in entrees {
+                sortie.push_str(&format!(
+                    "\n  {} titre={} utilisateur={} urls={:?}",
+                    entree.id,
+                    entree.title,
+                    entree.username.as_deref().unwrap_or("(aucun)"),
+                    entree.urls
+                ));
+            }
+            sortie
+        }
+        Response::Status(info) => format!(
+            "STATUS state={} vault_present={} manifest_mode={:?}",
+            info.state, info.vault_present, info.manifest_mode
+        ),
+        Response::Error(erreur) => format!("ERROR {erreur:?} — {erreur}"),
+        autre => format!("{autre:?}"),
+    }
+}
+
+/// Envoie une requête et attend sa réponse corrélée, en imprimant les
+/// événements rencontrés en chemin.
+fn appeler(
+    pipe: &mut std::fs::File,
+    decodeur: &mut FrameDecoder,
+    prochain_id: &mut u64,
+    requete: &Request,
+) -> std::io::Result<Response> {
+    let id = *prochain_id;
+    *prochain_id += 1;
+    let corps = requete
+        .encode()
+        .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
+    let trame = encode_frame(id, &corps).map_err(|e| std::io::Error::other(format!("{e:?}")))?;
+    pipe.write_all(&trame)?;
+
+    loop {
+        let trame = loop {
+            if let Some(t) = decodeur
+                .try_decode()
+                .map_err(|e| std::io::Error::other(format!("{e:?}")))?
+            {
+                break t;
+            }
+            let mut tampon = [0u8; 4096];
+            let n = pipe.read(&mut tampon)?;
+            if n == 0 {
+                return Err(std::io::Error::other("l'agent a fermé la connexion"));
+            }
+            decodeur.feed(&tampon[..n]);
+        };
+
+        if trame.correlation_id == EVENT_CORRELATION_ID {
+            if let Ok(Event::StateChanged { state }) = Event::decode(&trame.body) {
+                imprimer(&format!("EVENT {state}"));
+            }
+            continue;
+        }
+        if trame.correlation_id != id {
+            continue;
+        }
+        return Response::decode(&trame.body).map_err(|e| std::io::Error::other(format!("{e:?}")));
+    }
+}

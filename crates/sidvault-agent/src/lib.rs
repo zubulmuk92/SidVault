@@ -23,9 +23,17 @@
 //! `crate::win32::unlock_window`). C'est ce message, et lui seul, qui donne
 //! une voie de déverrouillage à un client qui linke un moteur de rendu web —
 //! interdit de porter le mot de passe maître par `docs/design.md` §7.1.
-//! Restent différées ses voisines : la limitation de débit des tentatives, et
-//! l'icône de barre système qui ferait apparaître la même fenêtre sans qu'un
-//! client la demande.
+//! Reste différée sa voisine : la limitation de débit des tentatives.
+//!
+//! **Livré depuis, aussi** : l'**icône de barre système** (`crate::tray`,
+//! `crate::win32::tray`), qui fait apparaître cette même fenêtre sans qu'aucun
+//! client ne la demande, verrouille sur commande, lance la fenêtre de bureau
+//! depuis la racine de confiance du manifeste, et rend enfin l'agent visible —
+//! il démarrait jusqu'ici sans fenêtre, sans console et sans aucun signe de
+//! vie. Et le message **`FillCredential`** (`crate::origin`), moitié serveur du
+//! remplissage automatique : la seule voie par laquelle un client de classe
+//! `Browser` obtient un identifiant en clair, et seulement pour une entrée dont
+//! l'origine enregistrée correspond exactement à l'origine de la page.
 //!
 //! `panic = "abort"` en profil release (`docs/design.md` §8) : un fichier de
 //! vidage mémoire contiendrait la clé de coffre en clair. Ce crate ne
@@ -43,9 +51,11 @@ pub mod idle;
 pub mod journal;
 pub mod lock;
 pub mod manifest;
+pub mod origin;
 pub mod pipe;
 pub mod run;
 pub mod store;
+pub mod tray;
 pub mod unlock_prompt;
 pub mod verify;
 pub mod win32;

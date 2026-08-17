@@ -79,6 +79,26 @@ pub fn is_allowed(kind: RequestKind, class: TrustClass) -> bool {
         // (`docs/design.md` §7.1).
         K::RequestUnlockWindow => true,
 
+        // **Réservé à `Browser`, et c'est une décision, pas une symétrie
+        // oubliée.** Le remplissage existe pour résoudre une contradiction :
+        // `RevealSecret` est refusé à `Browser` afin qu'une extension ou un
+        // proxy compromis ne puisse pas énumérer le coffre, mais un
+        // remplissage a besoin d'un identifiant en clair sur la page. La
+        // sortie est un message qui ne sert qu'une entrée à la fois, et
+        // seulement si son origine enregistrée correspond exactement à
+        // l'origine déclarée (`sidvault_agent::origin`).
+        //
+        // Pourquoi ni `Terminal` ni `Renderer` : `docs/j2a-spec.md` §5.2 est
+        // normatif — « l'origine est obligatoire pour un client `Browser` et
+        // **interdite** pour un client `Terminal` ou `Renderer`, dont aucun
+        // n'a de notion de page ». Que `sidvault-ui` linke un moteur de rendu
+        // web ne lui donne pas d'origine à déclarer : sa fenêtre est celle de
+        // SidVault, pas celle d'un site, et lui ouvrir ce message reviendrait
+        // à lui offrir un champ où mentir sur un contexte qu'elle n'a pas. Ces
+        // deux classes ne perdent d'ailleurs aucune capacité : `RevealSecret`
+        // leur est déjà ouvert, et il est strictement plus puissant.
+        K::FillCredential => class == C::Browser,
+
         // Ouverts à toutes les classes.
         K::Hello
         | K::Status
@@ -111,7 +131,8 @@ pub fn required_state(kind: RequestKind) -> RequiredState {
         | K::TotpCode
         | K::CreateEntry
         | K::UpdateEntry
-        | K::DeleteEntry => RequiredState::Unlocked,
+        | K::DeleteEntry
+        | K::FillCredential => RequiredState::Unlocked,
     }
 }
 
@@ -188,8 +209,55 @@ mod tests {
         ));
     }
 
+    /// Le cœur du compromis anti-hameçonnage, en un seul test : la classe la
+    /// plus restreinte ne peut **pas** révéler un secret nominativement, mais
+    /// peut demander un remplissage — et les deux autres classes, qui ont déjà
+    /// `RevealSecret`, ne peuvent **pas** demander de remplissage, faute
+    /// d'avoir une origine à déclarer (`docs/j2a-spec.md` §5.2). Casser l'une
+    /// de ces quatre affirmations fait tomber ce test.
     #[test]
-    fn la_table_couvre_les_quatorze_messages_pour_les_trois_classes() {
+    fn le_remplissage_et_la_revelation_sont_exactement_complementaires() {
+        assert!(!is_allowed(RequestKind::RevealSecret, TrustClass::Browser));
+        assert!(is_allowed(RequestKind::FillCredential, TrustClass::Browser));
+        for classe in [TrustClass::Terminal, TrustClass::Renderer] {
+            assert!(is_allowed(RequestKind::RevealSecret, classe), "{classe:?}");
+            assert!(
+                !is_allowed(RequestKind::FillCredential, classe),
+                "{classe:?} n'a pas d'origine à déclarer et ne doit pas pouvoir remplir"
+            );
+        }
+        // Le remplissage ne porte aucun secret **vers** l'agent : il n'est
+        // donc pas réservé à `Terminal` au sens de `is_terminal_only`, qui ne
+        // parle que des messages transportant le mot de passe maître ou le
+        // fichier-clé.
+        assert!(!is_terminal_only(RequestKind::FillCredential));
+    }
+
+    /// Un remplissage n'a de sens que sur un coffre ouvert, et il ne doit
+    /// jamais distinguer « coffre absent » de « coffre verrouillé » — c'est
+    /// P3, déjà couvert globalement, épinglé ici nommément parce que ce
+    /// message est le seul qu'une page web peut déclencher.
+    #[test]
+    fn le_remplissage_exige_un_coffre_deverrouille() {
+        assert_eq!(
+            required_state(RequestKind::FillCredential),
+            RequiredState::Unlocked
+        );
+        for etat in [
+            VaultState::NoVault,
+            VaultState::Locked,
+            VaultState::SessionLocked,
+        ] {
+            assert_eq!(
+                state_verdict(RequestKind::FillCredential, etat),
+                StateVerdict::Refuse(ErrorKind::VaultLocked),
+                "{etat:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn la_table_couvre_les_quinze_messages_pour_les_trois_classes() {
         for kind in RequestKind::ALL {
             for classe in TrustClass::ALL {
                 // Aucune panique, aucun trou : la table est totale.

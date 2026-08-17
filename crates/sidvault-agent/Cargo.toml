@@ -53,6 +53,11 @@ windows-sys = { workspace = true, features = [
     # de mot de passe.
     "Win32_UI_Controls",
     "Win32_UI_Input_KeyboardAndMouse",
+    # `Win32_UI_Shell` : `Shell_NotifyIconW` et `NOTIFYICONDATAW`, l'icône de
+    # barre système (`crate::win32::tray`). C'est `shell32`, l'hôte des icônes
+    # de notification et des boîtes de dialogue de fichier — aucun moteur de
+    # rendu web n'entre par là (`docs/design.md` §7.1).
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

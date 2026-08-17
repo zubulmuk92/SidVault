@@ -36,6 +36,7 @@ use crate::convert;
 use crate::idle::{should_lock_for_idle, IdleSource};
 use crate::journal;
 use crate::lock::{transition, Effect, LockEvent};
+use crate::origin;
 use crate::store::{self, VaultPaths};
 
 // Le champ `RevealArgs::reason` (`docs/j2a-spec.md` §10 point 7) transite
@@ -308,9 +309,92 @@ impl Actor {
             Some(v) => Response::Secret(RevealedSecret {
                 field: args.field,
                 value: SecretText::new(v),
+                // `RevealSecret` est nominatif, champ par champ : il ne rend
+                // que le champ demandé, jamais un second en prime.
+                username: None,
             }),
             None => Response::Error(ErrorKind::EntryNotFound),
         }
+    }
+
+    /// Sert un `FillCredential` : la moitié serveur du remplissage
+    /// automatique.
+    ///
+    /// # Ordre des contrôles, et pourquoi celui-là
+    ///
+    /// L'autorisation de classe est déjà tombée avant d'arriver ici
+    /// (`crate::dispatch` applique `sidvault_proto::policy` avant même de
+    /// décoder les champs), et l'état déverrouillé est exigé par la même
+    /// table. Restent trois contrôles, dans cet ordre :
+    ///
+    /// 1. l'identifiant désigne-t-il une entrée existante ?
+    /// 2. l'origine déclarée autorise-t-elle cette entrée
+    ///    (`crate::origin`) ?
+    /// 3. l'entrée porte-t-elle un mot de passe ?
+    ///
+    /// La règle d'origine est évaluée **avant** toute lecture du corps secret
+    /// de l'entrée : un refus d'origine n'a donc jamais déchiffré le moindre
+    /// mot de passe, et ne peut pas en laisser une copie derrière lui.
+    ///
+    /// # Ce que le demandeur apprend d'un refus
+    ///
+    /// Un identifiant inconnu rend `EntryNotFound` ; un refus d'origine rend
+    /// `ClientNotAllowed`, et les **quatre** raisons de refus d'origine y sont
+    /// indistinguables entre elles — une page hostile ne cartographie donc pas
+    /// la règle par essais successifs. Seul le journal local les distingue, à
+    /// l'intention de qui peut déjà le lire.
+    ///
+    /// Distinguer en revanche « entrée inconnue » de « mauvaise origine » ne
+    /// divulgue rien qu'un client de classe `Browser` ne sache déjà :
+    /// `ListEntries` lui est ouvert et lui rend les titres, les noms
+    /// d'utilisateur et les URLs — jamais un secret. Ce qui reste caché est le
+    /// seul fait qui compte, et il l'est dans tous les cas.
+    ///
+    /// Le regroupement des refus d'origine sous `ClientNotAllowed` plutôt que
+    /// sous une erreur propre est expliqué, avec son coût, à
+    /// `sidvault_proto::ErrorKind::ClientNotAllowed`.
+    fn handle_fill_credential(
+        &self,
+        args: sidvault_proto::message::FillArgs,
+        correlation_id: u64,
+    ) -> Response {
+        let Some(uv) = self.unlocked.as_ref() else {
+            return Response::Error(ErrorKind::VaultLocked);
+        };
+        let Some(id) = convert::entry_id_from_hex(&args.id) else {
+            journal::fill_decision(correlation_id, &args.origin, "refusé : entrée inconnue");
+            return Response::Error(ErrorKind::EntryNotFound);
+        };
+        let Some(meta) = uv.list().iter().find(|m| m.id == id) else {
+            journal::fill_decision(correlation_id, &args.origin, "refusé : entrée inconnue");
+            return Response::Error(ErrorKind::EntryNotFound);
+        };
+
+        if let origin::FillVerdict::Refused(raison) = origin::verdict(&args.origin, &meta.urls) {
+            journal::fill_decision(correlation_id, &args.origin, raison.as_str());
+            return Response::Error(ErrorKind::ClientNotAllowed);
+        }
+
+        let nom_utilisateur = meta.username.clone();
+        let Ok(secret) = uv.reveal(&id) else {
+            journal::fill_decision(correlation_id, &args.origin, "refusé : entrée illisible");
+            return Response::Error(ErrorKind::EntryNotFound);
+        };
+        let Some(mot_de_passe) = secret.password.clone() else {
+            journal::fill_decision(
+                correlation_id,
+                &args.origin,
+                "refusé : entrée sans mot de passe",
+            );
+            return Response::Error(ErrorKind::EntryNotFound);
+        };
+
+        journal::fill_decision(correlation_id, &args.origin, "servi");
+        Response::Secret(RevealedSecret {
+            field: SecretField::Password,
+            value: SecretText::new(mot_de_passe),
+            username: nom_utilisateur,
+        })
     }
 
     fn handle_totp(&self, args: sidvault_proto::message::TotpArgs) -> Response {
@@ -532,6 +616,7 @@ impl Actor {
             Request::CreateEntry(draft) => self.handle_upsert(draft, false, correlation_id),
             Request::UpdateEntry(draft) => self.handle_upsert(draft, true, correlation_id),
             Request::DeleteEntry(args) => self.handle_delete(args, correlation_id),
+            Request::FillCredential(args) => self.handle_fill_credential(args, correlation_id),
             Request::RequestUnlockWindow => {
                 // Intercepté par `crate::dispatch` avant d'atteindre
                 // l'acteur, et c'est la raison même du montage : la fenêtre

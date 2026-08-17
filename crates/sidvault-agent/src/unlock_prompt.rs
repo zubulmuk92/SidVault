@@ -247,6 +247,32 @@ impl UnlockPrompt {
         }
     }
 
+    /// Demande la fenêtre depuis une **surface native de l'agent** — l'icône
+    /// de barre système (`crate::tray`), aujourd'hui la seule.
+    ///
+    /// Diffère de [`UnlockPrompt::serve_request`] sur deux points, et les deux
+    /// découlent de l'absence de demandeur distant :
+    ///
+    /// - **aucune attente** : le récepteur est abandonné aussitôt. L'appelant
+    ///   est une boucle de messages Win32 qu'il ne faut jamais bloquer, et il
+    ///   n'a personne à qui répondre — c'est l'utilisateur lui-même qui vient
+    ///   de cliquer, il verra l'issue à l'écran ;
+    /// - **aucun examen d'état ici** : le menu de l'icône n'offre la commande
+    ///   que dans la famille verrouillée, et un appel malgré tout dans un autre
+    ///   état ne fait qu'ouvrir une fenêtre dont la tentative échouera — jamais
+    ///   révéler quoi que ce soit.
+    ///
+    /// Une fenêtre déjà ouverte n'est pas dupliquée : elle revient au premier
+    /// plan, exactement comme pour une seconde demande venue du pipe.
+    pub fn request_from_native_surface(self: &Arc<Self>) {
+        // Le récepteur est délibérément abandonné : `finish_session` traite
+        // déjà l'envoi vers un demandeur disparu comme un cas normal.
+        // `drop` explicite plutôt qu'un `let _` : sur un `Receiver`, qui est
+        // aussi un `Future`, `let _` se lit comme un oubli d'`await`.
+        std::mem::drop(self.open_or_focus());
+        journal::info("fenêtre de déverrouillage demandée depuis la barre système");
+    }
+
     /// Ouvre une fenêtre, ou rejoint celle qui est déjà ouverte en la
     /// ramenant au premier plan.
     fn open_or_focus(self: &Arc<Self>) -> oneshot::Receiver<PromptOutcome> {
