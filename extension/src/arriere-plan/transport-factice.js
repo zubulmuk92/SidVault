@@ -1,0 +1,294 @@
+/*
+ * Transport de démonstration : un faux agent, en mémoire, pour développer et
+ * tester l'extension avant que `sidvault-proxy` existe.
+ *
+ * **Ce n'est pas un bouchon silencieux.** Il ne s'active que sur un clic
+ * explicite dans la fenêtre de l'extension, ne survit pas au redémarrage du
+ * service worker, et la fenêtre porte un bandeau tant qu'il est actif. Le
+ * transport réel n'y retombe jamais tout seul : quand le relais manque,
+ * l'extension le dit (`transport.js`).
+ *
+ * Ce qu'il ne contient pas, et ne contiendra jamais : un mot de passe maître, un
+ * fichier-clé, une clé de récupération, une graine TOTP. Il n'en a pas besoin
+ * pour jouer son rôle, et le seul fait de les y écrire donnerait l'exemple
+ * inverse de celui que tient tout le reste de cette extension.
+ *
+ * Ce qu'il imite de l'agent réel, à la lettre plutôt qu'à l'esprit — les
+ * comportements ci-dessous ont été relus contre `crates/sidvault-agent/src/actor.rs`
+ * et `crates/sidvault-agent/src/origin.rs` après leur écriture :
+ *
+ *  - `FillCredential` ne répond que si l'origine déclarée correspond
+ *    **exactement** à celle d'une URL de l'entrée. C'est la défense
+ *    anti-hameçonnage, et elle vit dans l'agent : l'imiter ici permet de
+ *    vérifier que l'extension se comporte correctement quand elle se fait
+ *    refuser ;
+ *  - un refus d'origine rend `ClientNotAllowed`, **la même erreur pour les
+ *    quatre raisons de refus**, comme l'agent le fait à dessein pour qu'une page
+ *    hostile ne cartographie pas la règle par essais successifs. Le faux agent
+ *    ne se permet donc pas d'être plus bavard que le vrai ;
+ *  - la réponse servie est `Secret { field, value, username }`, la forme de
+ *    `sidvault_proto::response::RevealedSecret`, et non une variante inventée
+ *    pour l'occasion ;
+ *  - `ListEntries` **ne filtre rien** : `ListArgs` n'a aucun champ d'origine, et
+ *    l'agent renvoie tout le coffre. Le tri appartient à l'extension, et le faux
+ *    agent l'oblige à le faire pour de vrai ;
+ *  - `RevealSecret` n'est **pas** implémenté : la classe `Browser` ne l'a pas.
+ */
+
+import { ECHECS, ETATS, REQUETES } from "../commun/protocole.js";
+
+/** Entrées inventées. Aucune ne correspond à un compte réel. */
+function coffreInitial() {
+  return [
+    {
+      id: "11111111111111111111111111111111",
+      kind: "Login",
+      title: "Démonstration — compte principal",
+      username: "camille.dupont@exemple.fr",
+      urls: ["https://demo.sidvault.invalid/connexion"],
+      folder: "Démonstration",
+      tags: [],
+      created_at: 1_700_000_000_000,
+      updated_at: 1_700_000_000_000,
+      has_totp: true,
+      _motDePasse: "correct-cheval-batterie-agrafe",
+    },
+    {
+      id: "22222222222222222222222222222222",
+      kind: "Login",
+      title: "Démonstration — second compte",
+      username: "admin",
+      urls: ["https://demo.sidvault.invalid"],
+      folder: "Démonstration",
+      tags: [],
+      created_at: 1_700_000_000_000,
+      updated_at: 1_700_000_000_000,
+      has_totp: false,
+      _motDePasse: "second-compte-de-demonstration",
+    },
+    {
+      // Sous-domaine : sert à exercer le panier « voisines ».
+      id: "33333333333333333333333333333333",
+      kind: "Login",
+      title: "Démonstration — sous-domaine",
+      username: "camille.dupont@exemple.fr",
+      urls: ["https://guichet.demo.sidvault.invalid/entrer"],
+      folder: "Démonstration",
+      tags: [],
+      created_at: 1_700_000_000_000,
+      updated_at: 1_700_000_000_000,
+      has_totp: false,
+      _motDePasse: "entree-de-sous-domaine",
+    },
+  ];
+}
+
+/** Origine canonique d'une URL, ou `null`. */
+function origineDe(url) {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Crée un faux agent.
+ *
+ * @param {{etat?: string, delai?: number}} options
+ */
+export function creerTransportFactice(options = {}) {
+  let etat = options.etat ?? ETATS.verrouille;
+  const delai = options.delai ?? 0;
+  let entrees = coffreInitial();
+  let prochainId = 4;
+  const abonnes = new Set();
+
+  function diffuser() {
+    for (const abonne of abonnes) {
+      try {
+        abonne({ event: "StateChanged", state: etat });
+      } catch {
+        /* sans conséquence */
+      }
+    }
+  }
+
+  function metadonnees(e) {
+    const { _motDePasse, ...reste } = e;
+    void _motDePasse;
+    return reste;
+  }
+
+  function traiter(requete) {
+    const args = requete.args ?? {};
+
+    switch (requete.kind) {
+      case REQUETES.statut:
+        return {
+          ok: true,
+          kind: "Status",
+          state: etat,
+          vault_present: true,
+          manifest_mode: "Development",
+          protocol_version: 1,
+        };
+
+      case REQUETES.fenetreDeverrouillage:
+        // L'agent ferait apparaître sa fenêtre native ; le faux agent simule un
+        // utilisateur qui la remplit correctement.
+        if (etat === ETATS.deverrouille) return { ok: true, kind: "Unlocked" };
+        setTimeout(() => {
+          etat = ETATS.deverrouille;
+          diffuser();
+        }, 400);
+        return { ok: true, kind: "Ok" };
+
+      case REQUETES.listerEntrees: {
+        if (etat !== ETATS.deverrouille) return { ok: false, error: "VaultLocked" };
+        // Aucun filtrage : `ListArgs` n'a pas de champ d'origine, et l'agent
+        // renvoie tout le coffre. C'est l'extension qui trie.
+        return { ok: true, kind: "Entries", entries: entrees.map(metadonnees) };
+      }
+
+      case REQUETES.remplirIdentifiant: {
+        if (etat !== ETATS.deverrouille) return { ok: false, error: "VaultLocked" };
+        const entree = entrees.find((e) => e.id === args.id);
+        // L'agent distingue « entrée inconnue » de « mauvaise origine », parce
+        // que `ListEntries` a déjà livré les titres et les URLs à cette classe :
+        // ce qui reste caché est le seul fait qui compte.
+        if (!entree) return { ok: false, error: "EntryNotFound" };
+
+        const cadre = origineDe(String(args.origin ?? ""));
+
+        /*
+         * Règle 7 de `sidvault_agent::origin` : aucun remplissage dans une iframe
+         * d'origine tierce. Elle porte sur le **contexte de la demande** et
+         * précède donc la comparaison au coffre — une iframe `demo.sidvault.invalid`
+         * incrustée dans une page tierce est refusée même si son origine
+         * correspond parfaitement à l'entrée.
+         *
+         * Et une origine de premier niveau **absente est refusée**, jamais
+         * supposée égale à celle du cadre : la supposer offrirait un
+         * contournement gratuit consistant à omettre le champ.
+         */
+        const sommetBrut = typeof args.top_origin === "string" ? args.top_origin : "";
+        if (sommetBrut.length === 0) return { ok: false, error: "ClientNotAllowed" };
+        const sommet = origineDe(sommetBrut);
+        if (sommet === null || cadre === null || sommet !== cadre) {
+          return { ok: false, error: "ClientNotAllowed" };
+        }
+
+        // **La défense anti-hameçonnage, imitée telle qu'elle vit dans l'agent :
+        // correspondance exacte de l'origine, ou rien.** Le refus est
+        // `ClientNotAllowed`, indistinguable des autres raisons de refus.
+        const exacte = entree.urls.some((u) => origineDe(u) === cadre);
+        if (!exacte) return { ok: false, error: "ClientNotAllowed" };
+
+        if (typeof entree._motDePasse !== "string" || entree._motDePasse.length === 0) {
+          return { ok: false, error: "EntryNotFound" };
+        }
+
+        return {
+          ok: true,
+          kind: "Secret",
+          field: "Password",
+          value: entree._motDePasse,
+          username: entree.username ?? null,
+        };
+      }
+
+      case REQUETES.codeTotp: {
+        if (etat !== ETATS.deverrouille) return { ok: false, error: "VaultLocked" };
+        const entree = entrees.find((e) => e.id === args.id);
+        if (!entree) return { ok: false, error: "EntryNotFound" };
+        if (!entree.has_totp) return { ok: false, error: "EntryNotFound" };
+        // Aucune cryptographie : un nombre qui change avec l'horloge, pour que
+        // l'enchaînement soit visible. Un vrai TOTP est calculé par l'agent.
+        const pas = Math.floor(Date.now() / 30_000);
+        return {
+          ok: true,
+          kind: "Totp",
+          code: String((pas * 7919) % 1_000_000).padStart(6, "0"),
+          seconds_remaining: 30 - Math.floor((Date.now() % 30_000) / 1000),
+        };
+      }
+
+      /*
+       * `CreateEntry` et `UpdateEntry` partagent `EntryDraft`, et l'agent en fait
+       * un **remplacement complet** de l'entrée, corps secret compris
+       * (`sidvault_agent::actor::handle_upsert`). Le faux agent se comporte donc
+       * de la même façon, y compris dans ce que cela détruit : c'est ainsi qu'un
+       * appel destructeur venu de l'extension se verrait ici, en test, plutôt
+       * qu'une fois sur le coffre de quelqu'un.
+       */
+      case REQUETES.creerEntree:
+      case REQUETES.majEntree: {
+        if (etat !== ETATS.deverrouille) return { ok: false, error: "VaultLocked" };
+        const misAJour = requete.kind === REQUETES.majEntree;
+        const secret = args.secret ?? {};
+
+        let id;
+        let creeLe = Date.now();
+        if (misAJour) {
+          const existante = entrees.find((e) => e.id === args.id);
+          if (!existante) return { ok: false, error: "EntryNotFound" };
+          id = existante.id;
+          creeLe = existante.created_at;
+        } else {
+          id = String(prochainId).repeat(32).slice(0, 32);
+          prochainId += 1;
+        }
+
+        const remplacante = {
+          id,
+          kind: args.kind ?? "Login",
+          title: args.title ?? "Sans titre",
+          username: args.username ?? null,
+          urls: Array.isArray(args.urls) ? args.urls : [],
+          folder: args.folder ?? null,
+          tags: Array.isArray(args.tags) ? args.tags : [],
+          created_at: creeLe,
+          updated_at: Date.now(),
+          // Reconstruit depuis le brouillon reçu, et de rien d'autre : une graine
+          // absente du brouillon disparaît, exactement comme dans l'agent.
+          has_totp: secret.totp !== null && secret.totp !== undefined,
+          _motDePasse: typeof secret.password === "string" ? secret.password : "",
+        };
+
+        entrees = misAJour
+          ? entrees.map((e) => (e.id === id ? remplacante : e))
+          : [...entrees, remplacante];
+        return { ok: true, kind: "EntrySaved", id };
+      }
+
+      case REQUETES.fenetreBureau:
+        // L'agent ferait apparaître la fenêtre de bureau. Le faux acquiesce sans
+        // rien ouvrir : rien à ouvrir hors d'un navigateur.
+        return { ok: true, kind: "Ok" };
+
+      default:
+        return { ok: false, error: ECHECS.messageInconnu };
+    }
+  }
+
+  return {
+    nom: "factice",
+    maquette: true,
+
+    envoyer(requete) {
+      const reponse = traiter(requete);
+      if (delai === 0) return Promise.resolve(reponse);
+      return new Promise((resoudre) => setTimeout(() => resoudre(reponse), delai));
+    },
+
+    surEvenement(rappel) {
+      abonnes.add(rappel);
+      return () => abonnes.delete(rappel);
+    },
+
+    fermer() {
+      abonnes.clear();
+    },
+  };
+}

@@ -1,0 +1,338 @@
+/*
+ * Feuille de style de la fenêtre de l'extension.
+ *
+ * Les jetons de couleur, les rayons et la pile de polices sont ceux de la fenêtre
+ * de bureau (`crates/sidvault-ui/ui/app.css`) : c'est le même produit, et deux
+ * apparences pour un même gestionnaire de mots de passe seraient un défaut, pas
+ * une variation. Aucune police téléchargée, aucune ressource distante : la pile
+ * n'énumère que ce que Windows fournit déjà, et la seule image est une icône
+ * voisine.
+ */
+
+:root {
+  color-scheme: light dark;
+
+  --fond: #f4f4f6;
+  --fond-volet: #ffffff;
+  --fond-creux: #ececed;
+  --trait: #dcdce1;
+  --trait-fort: #c3c3cb;
+  --texte: #1c1c20;
+  --texte-doux: #5c5c68;
+  --texte-faible: #86868f;
+  --accent: #8a6a33;
+  --accent-fond: #f1e6d2;
+  --danger: #a32c22;
+  --danger-fond: #f8e4e2;
+  --succes: #2c6b47;
+  --ombre: 0 1px 2px rgba(20, 20, 24, 0.08), 0 8px 24px rgba(20, 20, 24, 0.06);
+  --rayon: 10px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fond: #17171a;
+    --fond-volet: #1e1e22;
+    --fond-creux: #26262b;
+    --trait: #303038;
+    --trait-fort: #43434e;
+    --texte: #ececef;
+    --texte-doux: #a8a8b4;
+    --texte-faible: #7c7c88;
+    --accent: #d7b273;
+    --accent-fond: #322a1c;
+    --danger: #e8837a;
+    --danger-fond: #3a2220;
+    --succes: #7fc39b;
+    --ombre: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 30px rgba(0, 0, 0, 0.3);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  background: var(--fond);
+  color: var(--texte);
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font-size: 13.5px;
+  line-height: 1.5;
+  margin: 0;
+  min-height: 120px;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  width: 360px;
+}
+
+button {
+  font: inherit;
+  cursor: pointer;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  padding: 5px 11px;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.primaire {
+  background: var(--accent);
+  color: var(--fond-volet);
+  font-weight: 600;
+}
+
+.primaire:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.discret {
+  background: transparent;
+  color: var(--texte-doux);
+  border-color: var(--trait);
+}
+
+.discret:hover:not(:disabled) {
+  color: var(--texte);
+  border-color: var(--trait-fort);
+}
+
+/* ---------- Barre ---------- */
+
+.barre {
+  align-items: center;
+  background: var(--fond-volet);
+  border-bottom: 1px solid var(--trait);
+  display: flex;
+  gap: 8px;
+  padding: 9px 12px;
+}
+
+.ecusson {
+  display: block;
+  flex: none;
+}
+
+.marque {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.etat {
+  background: var(--fond-creux);
+  border-radius: 5px;
+  color: var(--texte-doux);
+  font-size: 11px;
+  letter-spacing: 0.03em;
+  margin-left: auto;
+  padding: 2px 7px;
+  text-transform: uppercase;
+}
+
+.etat.ouvert {
+  background: var(--accent-fond);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+/* ---------- Bandeaux ---------- */
+
+.bandeau-maquette {
+  background: var(--accent-fond);
+  border-bottom: 1px solid var(--accent);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  margin: 0;
+  padding: 7px 12px;
+}
+
+.origine {
+  color: var(--texte-faible);
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 11.5px;
+  margin: 0;
+  overflow-wrap: anywhere;
+  padding: 8px 12px 0;
+  user-select: text;
+}
+
+.erreur {
+  background: var(--danger-fond);
+  border-radius: var(--rayon);
+  color: var(--danger);
+  font-size: 12.5px;
+  margin: 10px 12px 0;
+  padding: 8px 11px;
+}
+
+/* ---------- Volets ---------- */
+
+.volet {
+  padding: 10px 12px 4px;
+}
+
+.consigne {
+  color: var(--texte-doux);
+  margin: 0 0 10px;
+}
+
+.aide {
+  color: var(--texte-faible);
+  font-size: 11.5px;
+  margin: 8px 0 0;
+}
+
+.compte {
+  color: var(--texte-faible);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  margin: 0 0 6px;
+  text-transform: uppercase;
+}
+
+.liste {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.candidat {
+  align-items: center;
+  border: 1px solid var(--trait);
+  border-radius: var(--rayon);
+  background: var(--fond-volet);
+  display: flex;
+  gap: 8px;
+  margin-bottom: 6px;
+  padding: 8px 10px;
+}
+
+.candidat-texte {
+  min-width: 0;
+}
+
+.candidat-titre {
+  align-items: center;
+  display: flex;
+  font-weight: 600;
+  gap: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.candidat-sous {
+  color: var(--texte-faible);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+.candidat-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-left: auto;
+}
+
+.jeton {
+  background: var(--accent-fond);
+  border-radius: 5px;
+  color: var(--accent);
+  flex: none;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 1px 5px;
+}
+
+.vide {
+  color: var(--texte-faible);
+  margin: 0;
+}
+
+.sobre .candidat {
+  background: transparent;
+  border-style: dashed;
+}
+
+.voisines {
+  margin-top: 10px;
+}
+
+.voisines summary {
+  color: var(--texte-doux);
+  cursor: pointer;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+
+/* ---------- Pied ---------- */
+
+.pied {
+  border-top: 1px solid var(--trait);
+  display: flex;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 9px 12px;
+}
+
+.pied .espace {
+  margin-left: auto;
+}
+
+/* ---------- Messages passagers ---------- */
+
+.messages {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 12px 10px;
+}
+
+.message {
+  animation: apparition 140ms ease-out;
+  background: var(--fond-volet);
+  border: 1px solid var(--trait-fort);
+  border-radius: var(--rayon);
+  font-size: 12.5px;
+  padding: 8px 11px;
+}
+
+.message.succes {
+  border-color: var(--succes);
+}
+
+.message.echec {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+@keyframes apparition {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0ms !important;
+    transition-duration: 0ms !important;
+  }
+}

@@ -1,0 +1,721 @@
+# L'extension navigateur
+
+**Date :** 2026-08-17
+**État :** fonctionnelle contre un faux agent local ; **le relais `sidvault-proxy`
+n'existe pas encore**, donc rien ne joint l'agent réel aujourd'hui.
+**Cible :** Chrome et Edge, Manifest V3, chargée non empaquetée.
+
+Ce document dit trois choses : comment la charger, ce qu'elle peut et ne peut pas
+faire, et ce qu'elle envoie où. Il est écrit pour être lu avant de lui faire
+confiance.
+
+---
+
+## 1. Ce qu'elle est, et à quel titre
+
+L'extension est le composant **le moins fiable** du système, et elle est écrite
+pour l'être. Sa classe de confiance est `Browser`, la plus restreinte des trois
+de `docs/design.md` §5.2 point 3.
+
+Ce qu'elle ne fait pas, et ne fera jamais :
+
+- **Elle ne voit jamais le mot de passe maître, le fichier-clé, ni la clé de
+  récupération.** Il n'existe dans son code aucun champ où les saisir. Quand le
+  coffre est verrouillé, elle demande à l'agent d'ouvrir **sa propre** fenêtre
+  native, par un message qui ne porte aucun secret dans aucun sens
+  (`docs/design.md` §7.1).
+- **Elle ne peut pas énumérer les secrets du coffre.** `RevealSecret` est refusé
+  à la classe `Browser` par construction
+  (`crates/sidvault-proto/src/policy.rs`), précisément pour que compromettre
+  l'extension ne livre pas le coffre. Le seul secret qu'elle puisse obtenir est un
+  mot de passe, entrée par entrée, par `FillCredential` — un message que
+  `policy.rs` réserve à sa classe et que l'agent n'honore qu'après avoir comparé
+  l'origine lui-même.
+- **Elle ne peut pas créer de coffre**, ni changer de mot de passe maître, ni
+  gérer un keyslot, ni exporter quoi que ce soit.
+- **Elle ne décide pas** si un remplissage est légitime. Elle observe la page,
+  détermine *quel champ* remplir, et demande. C'est l'agent qui décide *s'il a
+  le droit de répondre* (`docs/design.md` §6.1).
+
+Ce qu'elle fait : afficher l'état du coffre, lister les entrées dont l'origine
+correspond à l'onglet courant (métadonnées seules, jamais un secret), remplir un
+formulaire **sur clic**, poser un code TOTP calculé par l'agent, et proposer
+d'enregistrer un identifiant saisi sur un site qui n'en a pas encore.
+
+---
+
+## 2. Charger l'extension
+
+Aucune étape de compilation. Le répertoire `extension/` est chargé tel quel :
+ce que vous auditez est ce que le navigateur exécute.
+
+**Edge**
+
+1. `edge://extensions`
+2. Activer **Mode développeur**
+3. **Charger l'extension non empaquetée** → choisir le répertoire `extension/`
+
+**Chrome**
+
+1. `chrome://extensions`
+2. Activer **Mode développeur**
+3. **Charger l'extension non empaquetée** → choisir le répertoire `extension/`
+
+Il n'y a **ni identifiant d'extension fixe, ni clé de signature, ni
+`update_url`** : le navigateur attribue un identifiant à chaque installation, et
+rien dans ce projet ne vise une boutique en ligne. Une conséquence pratique : le
+manifeste de native messaging du §3 doit nommer l'identifiant que *votre*
+navigateur a attribué, et il change si vous supprimez puis rechargez
+l'extension.
+
+Le raccourci **Alt+Maj+V** ouvre la fenêtre de l'extension pour l'onglet courant.
+Il est équivalent à un clic sur l'icône, et c'est un geste utilisateur au même
+titre (`docs/design.md` §6.3).
+
+### Vérifier ce qui a été accordé
+
+Dans la console de la page de la fenêtre :
+
+```js
+await chrome.permissions.getAll();
+// { origins: [ "https://*/*" ], permissions: [ "activeTab", "nativeMessaging" ] }
+```
+
+C'est exactement ce que le §4 décrit, et rien de plus.
+
+---
+
+## 3. Ce qu'elle envoie, et où
+
+### La seule sortie
+
+```
+fenêtre / script de contenu
+        │  chrome.runtime.sendMessage   (interne au navigateur)
+        ▼
+service worker
+        │  chrome.runtime.connectNative("ch.sidvault.proxy")   ← la seule sortie
+        ▼
+sidvault-proxy            (n'existe pas encore — jalon J4)
+        │  named pipe \\.\pipe\sidvault-<SID>
+        ▼
+sidvault-agent
+```
+
+**Aucun appel réseau, d'aucune sorte.** Pas de CDN, pas de police distante, pas
+d'analytique, pas de vérification de mise à jour, pas de récupération de favicon.
+Tout est embarqué dans le répertoire de l'extension. Trois choses le garantissent
+plutôt que le promettre :
+
+1. la politique de sécurité de contenu du manifeste, énoncée au §4 ;
+2. `extension/tests/manifeste.test.js`, qui échoue si un fichier de l'extension
+   contient `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`,
+   `importScripts`, `sendBeacon`, une balise pointant vers l'extérieur, un
+   `@import`, une `url()` distante ou une `@font-face` ;
+3. le même fichier de tests échoue si un `import` désigne autre chose qu'un
+   fichier voisin — donc s'il existe une dépendance, quelle qu'elle soit.
+
+### Le canal vers le relais
+
+Le native messaging de Chrome transporte du **JSON** préfixé de sa longueur ;
+c'est une contrainte du navigateur, pas un choix. Le pipe transporte du CBOR
+(`docs/design.md` §5.3). La traduction est le travail du relais, et c'est **lui**
+qui envoie le `Hello` du protocole, tient l'identifiant de corrélation CBOR et
+relaie les événements poussés — pas l'extension.
+
+Forme proposée, définie en un seul endroit (`extension/src/commun/protocole.js`) :
+
+```json
+→ { "pont": 1, "id": 7, "kind": "ListEntries", "args": { "origin": "https://exemple.fr" } }
+← { "id": 7, "ok": true, "kind": "Entries", "entries": [ … ] }
+← { "id": 7, "ok": false, "error": "VaultLocked" }
+← { "event": "StateChanged", "state": "Locked" }          (sans « id » : événement)
+```
+
+Messages émis, et leur état côté agent :
+
+| Message | Existe côté agent ? | Ouvert à `Browser` ? |
+|---|---|---|
+| `Status` | oui | oui |
+| `ListEntries` | oui | oui |
+| `RequestUnlockWindow` | oui | oui |
+| `TotpCode` | oui | oui |
+| `CreateEntry` | oui | oui |
+| `UpdateEntry` | oui | oui (mais non employé — voir §9) |
+| `FillCredential { origin, id, top_origin }` | **oui** | **réservé à `Browser`** |
+| `OpenDesktopWindow` | **non — à écrire** | proposé |
+
+`FillCredential` existe :
+`sidvault_proto::message::FillArgs { origin, id, top_origin }`, réservé à la
+classe `Browser` par `policy.rs` — les deux autres classes ne peuvent pas
+l'envoyer, n'ayant aucune page dont déclarer l'origine — servi par
+`sidvault_agent::actor::handle_fill_credential`, arbitré par
+`sidvault_agent::origin`. **Toute sa valeur tient à ce que l'agent, et lui seul,
+compare ces origines à celle de l'entrée stockée avant de répondre**, ce qu'il
+fait avant même de déchiffrer le corps de l'entrée.
+
+Les deux champs d'origine ne disent pas la même chose, et leur différence est
+exactement ce que l'agent examine :
+
+- `origin` — l'origine du **cadre** qui porte le formulaire à remplir ;
+- `top_origin` — l'origine du **document de premier niveau**, celle que
+  l'utilisateur lit dans sa barre d'adresse.
+
+L'agent refuse dès qu'elles diffèrent : c'est `docs/design.md` §6.2 point 4,
+règle 7 de `origin.rs`. Une origine de premier niveau **absente est refusée**,
+jamais supposée égale à celle du cadre — la supposer offrirait un contournement
+gratuit consistant à omettre le champ. Cette extension l'envoie donc toujours, et
+ne peut pas produire ce cas : quand l'URL de l'onglet n'est pas disponible, elle
+s'arrête avant d'émettre quoi que ce soit (§5, étape 3).
+
+`OpenDesktopWindow` est le seul message encore inexistant. C'est le pendant de
+`RequestUnlockWindow` : une extension ne peut pas lancer un processus, donc faire
+apparaître la fenêtre de bureau ne peut être qu'une demande faite à l'agent —
+sans charge utile, sans secret dans aucun sens, et que l'agent reste libre
+d'ignorer. `docs/j2b-spec.md` §16 point 8 pose déjà la question de généraliser
+`RequestUnlockWindow` en une demande à motif ; si c'est la voie retenue, ce
+message disparaît au profit d'un motif.
+
+### Les formes exactes, relues contre l'agent
+
+Les structures de `sidvault-proto` sont la référence ; ce qui suit est le JSON
+que le relais aura à traduire, champ par champ.
+
+```json
+FillCredential → { "origin": "https://exemple.fr", "id": "0102…0f10" }
+               ← { "kind": "Secret", "field": "Password",
+                   "value": "<mot de passe>", "username": "camille" | null }
+
+ListEntries    → { "folder": null, "tag": null, "search": null }
+               ← { "kind": "Entries", "entries": [ /* EntrySummary */ ] }
+
+CreateEntry    → { "id": null, "kind": "Login", "title": "exemple.fr",
+                   "username": "camille" | null, "urls": ["https://exemple.fr"],
+                   "folder": null, "tags": [],
+                   "secret": { "password": "…", "note": null, "totp": null } }
+               ← { "kind": "EntrySaved", "id": "0102…0f10" }
+```
+
+La réponse à `FillCredential` est `Response::Secret(RevealedSecret)`, la même
+qu'à `RevealSecret`, avec `username` renseigné pour ce message-là seulement — pas
+une variante dédiée, parce qu'ajouter une variante à l'énumération casserait la
+compilation des clients existants. Le mot de passe est donc dans `value`. Cette
+extension lit `value`, et une rédaction antérieure lisait un champ `password` qui
+n'existe pas : le genre d'écart qui ne se voit qu'à l'intégration.
+
+`SecretText` est `#[serde(transparent)]` sur `String` : sur le fil, c'est une
+chaîne, et le relais n'a rien de particulier à en faire.
+
+### Trois désaccords trouvés en relisant l'agent, et ce qui en a été fait
+
+**1. `ListEntries` n'a aucun champ d'origine.** Une rédaction antérieure de cette
+extension en envoyait un et supposait un filtrage côté agent, rangeant tout le
+reste dans « voisines » : à la première intégration, la fenêtre aurait affiché le
+coffre entier sous ce libellé. Corrigé du côté de l'extension : elle envoie les
+trois champs que `ListArgs` définit et trie elle-même (§8).
+
+Le coût reste réel et n'est pas réparable ici : l'agent renvoie les
+métadonnées de **toutes** les entrées du coffre — titres, noms d'utilisateur,
+URLs — au composant le moins fiable du système, à chaque ouverture de la fenêtre.
+Un champ `origin` sur `ListEntries`, filtré côté agent, réduirait cet inventaire
+à ce que la page concerne. C'est demandé au §12 plutôt que simulé ici.
+
+**2. `UpdateEntry` est un remplacement complet, pas une mise à jour partielle.**
+`sidvault_agent::actor::handle_upsert` reconstruit l'entrée entière depuis le
+`EntryDraft` reçu, corps secret compris. Une extension qui enverrait
+`secret: { password, note: null, totp: null }` écraserait donc **la note et la
+graine TOTP** de l'entrée — et elle ne peut pas les préserver en les renvoyant,
+puisque ce sont des secrets et que `RevealSecret` lui est refusé. `EntrySummary`
+ne porte même pas de quoi savoir si une note existe : seul `has_totp` est exposé.
+
+Conséquence tirée : **l'extension ne modifie aucune entrée existante.** Voir §9.
+
+**3. Un refus d'origine est indistinguable des trois autres refus.** L'agent rend
+`ClientNotAllowed` pour ses quatre raisons de refus — origine illisible, origine
+non HTTPS, entrée sans URL exploitable, origine différente — afin qu'une page
+hostile ne cartographie pas la règle par essais successifs. Le texte affiché par
+l'extension le dit donc comme tel : il nomme la cause la plus probable en
+précisant que c'est une probabilité, au lieu de rendre le texte général de
+`ClientNotAllowed` (« l'agent refuse cette opération à une extension »), qui
+serait faux ici.
+
+### Ce que l'agent ne peut pas encore vérifier, et que l'extension applique donc seule
+
+`FillCredential` ne porte aucun champ où dirait qu'un formulaire se trouve dans
+une iframe : `sidvault_agent::origin` le note explicitement et n'applique donc
+pas `docs/design.md` §6.2 point 4. **Aujourd'hui, l'interdiction de remplir dans
+une iframe d'origine tierce est appliquée par l'extension, et par elle seule.**
+Le §6 dit exactement comment. C'est une garde côté navigateur, donc plus faible
+qu'une décision d'agent ; elle est réelle — elle repose sur la politique de même
+origine du navigateur, pas sur du code de ce projet — mais elle disparaît si
+l'extension est compromise. La combler exige un champ de plus sur `FillArgs`,
+demandé au §12.
+
+### Ce qui n'est jamais envoyé
+
+Le mot de passe maître, les octets du fichier-clé, la clé de récupération, une
+graine TOTP, et **un domaine enregistrable pré-calculé**. Ce dernier point n'est
+pas un oubli : le calcul du domaine enregistrable appartient à l'agent et à sa
+Public Suffix List, et le lui livrer déjà mâché reviendrait à lui faire confiance
+(`docs/design.md` §6.2 point 1, §7.1).
+
+### Le manifeste d'hôte, quand le relais existera
+
+Le relais devra être déclaré au navigateur par un manifeste d'hôte, sous le nom
+`ch.sidvault.proxy`. C'est l'affaire de l'installeur (jalon J5) ; il est décrit
+ici pour que le contrat soit lisible d'un seul côté.
+
+```
+HKCU\Software\Google\Chrome\NativeMessagingHosts\ch.sidvault.proxy      (Chrome)
+HKCU\Software\Microsoft\Edge\NativeMessagingHosts\ch.sidvault.proxy     (Edge)
+```
+
+La valeur par défaut de la clé pointe vers un fichier JSON portant
+`allowed_origins: ["chrome-extension://<identifiant attribué>/"]`.
+
+**Tant que ce manifeste n'existe pas, l'extension le dit.** Elle n'invente rien
+et ne retombe sur rien : la fenêtre affiche « Le relais sidvault-proxy n'est pas
+installé. Sans lui, l'extension ne peut joindre l'agent : rien n'est rempli, et
+rien n'est deviné. »
+
+---
+
+## 4. Permissions, une par une
+
+```json
+"permissions": ["nativeMessaging", "activeTab"]
+```
+
+**`nativeMessaging`** — seul canal autorisé entre une extension et un binaire
+local. Sans lui, rien ne parle au relais, donc rien ne parle à l'agent. Non
+contournable.
+
+**`activeTab`** — donne, au moment où l'utilisateur ouvre la fenêtre de
+l'extension et **pour ce seul onglet**, l'adresse de l'onglet et le droit de lui
+envoyer un message. L'adresse de l'onglet est la seule source d'origine admise
+(`docs/design.md` §6.2 point 3). Ce que `activeTab` évite : `tabs`, qui donnerait
+l'adresse de tous les onglets en permanence, et `host_permissions`, qui donnerait
+un accès permanent aux pages au lieu d'un accès lié à un geste.
+
+### Ce qui n'est pas demandé, et pourquoi
+
+| Permission | Pourquoi elle est écartée |
+|---|---|
+| `<all_urls>` | Le remplissage exige https (`docs/design.md` §6.2 point 2). `http:`, `file:`, `ftp:` n'ont rien à y faire. |
+| `host_permissions` | Le seul accès aux pages est celui du script de contenu déclaré, plus `activeTab` sur geste. |
+| `tabs` | `activeTab` couvre le seul onglet utile, au seul moment utile. |
+| `scripting` | Le script de contenu est déclaré statiquement : rien n'a besoin d'injecter du code à l'exécution. La demander ouvrirait la capacité d'exécuter du code arbitraire dans une page depuis le service worker, sans qu'aucune fonction l'exige. |
+| `webNavigation` | Aurait servi à énumérer les cadres d'un onglet. Le cadre principal est toujours `frameId: 0`, et le §6 explique comment les cadres de même origine sont atteints sans énumération. |
+| `storage` | Rien n'est persisté. Le transport de démonstration (§7) vit dans une variable du service worker et disparaît avec lui, ce qui garantit qu'il ne peut pas rester allumé sans qu'on l'ait rallumé à la main. |
+| `clipboardWrite` | Le presse-papiers d'un gestionnaire de mots de passe exige les marqueurs Win32 d'exclusion de l'historique (`docs/design.md` §7.4), qu'aucune API web ne sait poser. La copie reste l'affaire de l'agent et de la fenêtre de bureau. |
+| `alarms`, `cookies`, `downloads`, `management`, `debugger`, `webRequest` | Aucun usage. |
+
+### Le script de contenu, qui est la demande la plus large
+
+```json
+"content_scripts": [{ "matches": ["https://*/*"], "all_frames": true, "run_at": "document_idle" }]
+```
+
+C'est la permission la plus large de cette extension, et elle est exigée par une
+fonction précise : **la proposition d'enregistrement doit voir une soumission de
+formulaire que l'utilisateur n'a pas annoncée en cliquant sur l'icône.** Sans
+script déclaré, il n'y aurait rien pour l'observer. Le choix est donc entre cette
+portée et l'abandon d'une exigence explicite du propriétaire du projet.
+
+Ce que le script fait au chargement d'une page : il pose des écouteurs, et
+s'arrête là. Aucun balayage, aucun calcul d'origine, aucun message spontané, et
+**jamais** de remplissage.
+
+### Politique de sécurité de contenu
+
+```
+default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self';
+font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none';
+form-action 'none'; frame-src 'none'; child-src 'none'; media-src 'none';
+manifest-src 'none'; worker-src 'self'
+```
+
+Tout est fermé par défaut ; chaque directive rouverte l'est vers `'self'`, c'est-à-dire
+les fichiers de cette extension et rien d'autre. `connect-src 'none'` interdit
+`fetch`, `XMLHttpRequest`, WebSocket et `EventSource` : aucun appel réseau n'est
+possible depuis les pages de l'extension, même par accident. Ni `unsafe-inline`,
+ni `unsafe-eval`, ni `wasm-unsafe-eval`, ni aucune source distante.
+
+C'est la politique la plus stricte que Manifest V3 accepte : `script-src 'self'`
+est le minimum qu'il impose, et tout le reste est refermé.
+
+---
+
+## 5. Ce que fait le remplissage, dans l'ordre
+
+1. L'utilisateur ouvre la fenêtre de l'extension (clic sur l'icône, ou
+   **Alt+Maj+V**). C'est ce geste qui accorde `activeTab`.
+2. La fenêtre lit l'adresse de l'onglet par `chrome.tabs.query`, et la transmet
+   au service worker. **Cette adresse vient d'une API du navigateur, jamais
+   d'une page.** Ni `document.domain`, ni le texte d'un lien, ni un
+   `postMessage` n'entrent dans ce calcul.
+3. Le service worker en tire l'origine canonique — schéma, hôte en punycode,
+   port — et refuse tout ce qui n'est pas https.
+4. Il demande à l'agent les métadonnées des entrées — `ListEntries` n'a pas de
+   champ d'origine, donc il les reçoit toutes (§3) — puis les range en deux
+   paniers : celles dont l'origine correspond **exactement**, et les voisines
+   (§8).
+5. Il sonde la page pour savoir si un remplissage a une cible. Le sondage ne
+   remplit rien et ne renvoie **aucune valeur de champ** — seulement quels rôles
+   ont été trouvés.
+6. L'utilisateur clique **Remplir** sur une entrée.
+7. Le service worker envoie `FillCredential { origin, id }`. L'agent compare et
+   répond, ou refuse.
+8. Le mot de passe reçu traverse une variable locale, part vers le script de
+   contenu, est posé dans le champ, et la référence disparaît avec la portée de
+   la fonction. **Rien ne le met en cache, rien ne le journalise, aucune
+   variable de module ne le retient.**
+9. La fenêtre apprend ce qui a été rempli — jamais ce qui a été écrit.
+
+### Les mots de passe et la console
+
+Aucun fichier de l'extension n'écrit dans la console. Pas un `console.log`, pas
+un `console.error`. C'est vérifié par un test, parce qu'un journal ajouté un jour
+de débogage est exactement la façon dont cette règle se casse. Les échecs sont
+des **codes**, traduits en français par une table ; un code venu d'une réponse
+n'est jamais recopié dans le texte affiché.
+
+---
+
+## 6. Les cadres, et comment la règle est appliquée
+
+`docs/design.md` §6.2 point 4 interdit tout remplissage dans une iframe d'origine
+tierce. Voici où cette règle vit, concrètement.
+
+Le service worker calcule l'origine depuis l'adresse de l'**onglet**, c'est-à-dire
+depuis le document de premier niveau, et l'annonce dans son message. Chaque cadre
+compare cette origine annoncée à sa propre `location.origin` — valeur fournie par
+le navigateur, que la page ne peut pas modifier. Un cadre d'origine tierce ne
+correspond pas, et **ne remplit rien**.
+
+`location.origin` et non `document.domain` : une page peut relâcher
+`document.domain` pour se faire passer pour un voisin, et `location.origin`
+l'ignore. C'est la raison pour laquelle `document.domain` n'apparaît nulle part
+dans le code de cette extension.
+
+**Le silence est ici un choix de protocole.** Un message envoyé à un onglet sans
+préciser de cadre parvient à tous ses cadres, et le navigateur ne délivre que la
+première réponse reçue. Un cadre qui répondrait « je n'ai rien » gagnerait donc
+la course contre celui qui a de quoi faire. Un cadre ne répond donc que s'il est
+autorisé **et** capable ; il se tait sinon. Le service worker interroge d'abord
+`frameId: 0`, puis, si ce cadre se tait, tous les cadres — et le seul qui réponde
+est alors autorisé et capable. Cela évite d'énumérer les cadres, donc la
+permission `webNavigation`.
+
+Une passe de **diagnostic** ferme la boucle : quand personne n'a agi, elle fait
+parler les cadres qui se sont tus **pour cause d'origine tierce et qui portent
+réellement un formulaire**. C'est ainsi que l'utilisateur apprend quelle origine
+réclame ses identifiants, sans qu'un cadre publicitaire quelconque fasse dire à
+l'extension qu'un formulaire est ailleurs.
+
+Vérifié en pilotant un vrai Edge : sur une page servie par `https://127.0.0.1:8443`
+portant une iframe servie par `https://127.0.0.1:8444` — deux origines
+différentes, ports différents — le remplissage est refusé avec « Le formulaire se
+trouve dans un cadre d'origine tierce. SidVault refuse d'y remplir. L'origine qui
+réclame ces identifiants est https://127.0.0.1:8444. » Sur la même page portant
+une iframe de **même** origine, le remplissage aboutit dans les champs du cadre.
+
+**Limite du navigateur, pas du code :** un formulaire logé dans une racine
+fantôme **fermée** est inaccessible à un script de contenu. Il n'y a aucun moyen
+d'y entrer, et l'extension ne le prétend pas.
+
+---
+
+## 7. Développer sans relais : le transport de démonstration
+
+`sidvault-proxy` n'existe pas. Pour que l'extension soit vérifiable de bout en
+bout malgré cela, tout ce qui sort passe par un seul module —
+`extension/src/arriere-plan/transport.js`, le seul fichier qui nomme
+`chrome.runtime.connectNative` — et un faux agent en mémoire peut en prendre la
+place.
+
+**Ce n'est pas un bouchon silencieux**, et trois choses s'y opposent :
+
+- il ne s'active que sur un clic explicite sur **Démonstration** dans la fenêtre ;
+- il vit dans une variable du service worker, donc il disparaît quand celui-ci
+  s'arrête : il ne peut pas rester allumé sans qu'on l'ait rallumé ;
+- la fenêtre porte un bandeau tant qu'il est actif : « Transport de démonstration
+  actif. Aucun agent réel n'est joint et les entrées affichées sont inventées. »
+
+Le faux agent ne contient **aucun** mot de passe maître, fichier-clé, clé de
+récupération ni graine TOTP : il n'en a pas besoin, et les y écrire donnerait
+l'exemple inverse de celui que tient le reste de cette extension. Il imite en
+revanche délibérément deux comportements de l'agent : `FillCredential` ne répond
+que sur une origine exactement égale, et `ListEntries` élargit au sous-domaine
+comme `docs/design.md` §6.2 point 1 le prévoit — ce qui rend visible le désaccord
+décrit au §8.
+
+Pour repasser au transport réel : cliquer **Quitter la démo**, ou simplement
+laisser le service worker s'arrêter.
+
+---
+
+## 8. Exactitude de l'origine, et le tri des candidats
+
+`docs/design.md` §6.2 énonce deux règles qui ne disent pas la même chose. Le
+point 1 prescrit une comparaison sur le **domaine enregistrable** (eTLD+1) via la
+Public Suffix List : `login.exemple.fr` y correspondrait à `exemple.fr`. Le
+point 5 prescrit « correspondance exacte ou silence ».
+
+**L'agent et l'extension appliquent tous deux l'exactitude**, et cette
+concordance n'est pas une coïncidence : `crates/sidvault-agent/src/origin.rs`
+compare l'hôte entier et documente le même écart, dans le même sens restrictif,
+pour des raisons voisines — une Public Suffix List embarquée serait un fichier
+figé au jour de la compilation dans un produit qui s'interdit tout appel réseau,
+et accepter un sous-domaine non enregistré donnerait le mot de passe à quiconque
+en obtient un.
+
+S'y ajoute, du côté de l'extension, une raison qui n'existe pas côté agent : elle
+n'a pas le droit d'envoyer un domaine enregistrable pré-calculé
+(`docs/design.md` §7.1), et `FillArgs` n'a d'ailleurs aucun champ où l'écrire.
+
+Quatre règles de `origin.rs` ont été reprises telles quelles dans l'extension,
+pour qu'elle ne propose pas ce que l'agent refusera ni l'inverse : égalité exacte
+de l'hôte ; port par défaut du schéma traité comme le même port ; retrait d'un
+point final unique ; refus d'une URL stockée sans schéma explicite. Les vecteurs
+adverses du tableau de `origin.rs` sont rejoués par
+`extension/tests/origine.test.js`, dans les deux sens — ce qui doit être refusé,
+et ce qui doit être proposé.
+
+**Un écart subsiste, et il est correct.** Le tableau adverse de l'agent range
+`https://evil.net@github.com` du côté hostile ; l'extension, elle, en tire
+`https://github.com` et propose le remplissage. Les deux ont raison, parce qu'ils
+ne reçoivent pas la même chose : pour l'agent, cette chaîne est une **origine
+déclarée**, et une origine ne porte pas d'identifiant d'utilisateur — l'analyser
+laxistement serait la faille. Pour l'extension, c'est l'**URL de l'onglet**, dont
+le navigateur a déjà établi que l'origine réelle est `github.com`, `evil.net`
+n'étant qu'un nom d'utilisateur. La table d'asymétrie en tête de `origin.rs`
+énonce déjà ce principe ; ce cas en est l'illustration.
+
+### Le tri, et le panier des voisines
+
+`ListEntries` n'a pas de champ d'origine (§3) : l'agent renvoie tout le coffre, et
+le tri a lieu dans l'extension.
+
+- `exactes` — ce que l'agent acceptera de remplir. Bouton **Remplir**.
+- `voisines` — un sous-ensemble strict du reste : les entrées dont l'hôte a un
+  rapport visible avec celui de la page, c'est-à-dire un suffixe à la frontière
+  d'une étiquette, ou le même hôte sur un autre port ou un autre schéma.
+  Affichées sous « *n* entrées voisines, non proposées », avec leur URL, sans
+  bouton de remplissage.
+- tout le reste — ignoré, et pas affiché.
+
+La relation de voisinage n'autorise rien, ne sort jamais de l'extension, et n'est
+**pas** un domaine enregistrable : aucune Public Suffix List n'est consultée, donc
+`exemple.co.uk` et `autre.co.uk` n'y sont pas voisines. Elle existe pour qu'une
+entrée que l'utilisateur croyait valable soit visible avec sa vraie URL au lieu de
+disparaître sans explication — le cas typique étant une entrée enregistrée sur
+`https://guichet.exemple.fr` alors que la page est `https://exemple.fr`, ou une
+entrée dont l'URL a été importée sans schéma.
+
+L'amendement de `docs/design.md` §6.2 point 1 appartient au propriétaire du
+document, et les deux composants le demandent maintenant chacun de leur côté.
+
+---
+
+## 9. La proposition d'enregistrement
+
+Exigence explicite du propriétaire du projet, spécifiée par `docs/design.md` §6.5.
+
+Le script de contenu retient **transitoirement** les valeurs saisies, détecte la
+soumission — l'événement `submit`, et les soumissions « molles » des applications
+monopage, par disparition du champ de mot de passe après un Entrée ou un clic sur
+un bouton — puis affiche une invite.
+
+**Rien n'est enregistré sans un clic.** L'invite est renvoyable (« Pas
+maintenant »), disparaît avec la page, et le tampon de saisie est vidé à la
+réponse, au départ de la page, et au bout de deux minutes sans soumission.
+
+L'invite est rendue dans une racine fantôme **fermée** : la page ne peut pas la
+restyler pour la faire ressembler à autre chose, et ses styles ne peuvent pas
+déborder sur la page. Les styles sont posés par la propriété `style` des éléments
+(CSSOM), jamais par une balise `<style>` ni un attribut `style`, de sorte que la
+politique de sécurité de contenu de la page ne peut pas la faire disparaître.
+
+### Deux tampons, deux règles différentes
+
+Un mot de passe **rempli** vient du coffre et n'est jamais retenu. Un mot de
+passe **saisi** n'est pas encore dans le coffre, et l'oublier avant que
+l'utilisateur ait pu répondre à l'invite reviendrait à ne pas offrir la fonction.
+La distinction est nette et assumée.
+
+Corollaire : pour savoir si les valeurs soumises viennent du coffre — auquel cas
+il n'y a rien à proposer — l'extension consulte un **drapeau** disant si
+l'utilisateur a modifié un champ depuis le remplissage, jamais une comparaison de
+mots de passe. Comparer exigerait de garder le mot de passe rempli en mémoire.
+
+### Création, entrée déjà connue, et le cas qui n'est pas décidable ici
+
+| Situation | Comportement |
+|---|---|
+| Identifiant inconnu pour cette origine | Proposer la **création**, écrite sur clic |
+| Identifiant connu, pour cette origine | **Invite informative**, aucune écriture |
+| Identifiant et mot de passe identiques à ceux du coffre | **Non décidable par l'extension** |
+
+**Pourquoi la deuxième ligne ne dit pas « proposer la mise à jour ».** C'est ce
+que `docs/design.md` §6.5 prescrit, et l'extension ne peut pas le faire sans
+détruire des données. `UpdateEntry` est un remplacement complet (§3, point 2) :
+l'entrée est reconstruite depuis le brouillon reçu, corps secret compris. Or
+l'extension ne peut pas relire la note ni la graine TOTP de l'entrée — ce sont des
+secrets, `RevealSecret` lui est refusé — et ne peut donc que les réécrire à vide.
+Mettre à jour un mot de passe depuis le navigateur détruirait silencieusement la
+graine TOTP de l'entrée, et l'extension ne dispose même pas d'un `has_note` qui
+lui permettrait d'avertir pour la note.
+
+Entre créer le doublon que §6.5 interdit et détruire une graine TOTP, il y a un
+troisième choix : ne rien écrire, le dire, et renvoyer vers une surface qui en a
+le droit. L'invite affiche alors « Entrée déjà connue », explique en une phrase
+pourquoi l'extension ne touche pas à l'entrée, et n'a qu'un bouton **Fermer**.
+Aucun doublon n'est créé, aucune donnée n'est perdue, et l'utilisateur sait quoi
+faire. Ce qu'il faudrait pour faire mieux — un message de mise à jour du seul mot
+de passe, ou une sémantique de mise à jour partielle — est demandé au §12.
+
+Le troisième cas est le « silence total » de §6.5. Le décider exige de comparer le
+mot de passe saisi à celui du coffre, donc de lire celui du coffre, donc
+`RevealSecret`. C'est donc l'agent, seul détenteur des deux valeurs, qui devra
+reconnaître une mise à jour sans effet. Aujourd'hui la question ne se pose pas :
+l'extension n'écrit jamais sur une entrée existante.
+
+La décision création / entrée connue est **reprise au moment de l'écriture**, sur
+les entrées telles qu'elles sont alors. S'en tenir à la décision calculée au
+moment de l'invite laisserait une fenêtre pendant laquelle un enregistrement fait
+ailleurs produirait un doublon.
+
+### Ce que l'invite ne couvre pas
+
+Une soumission faite dans un cadre qui ne partage pas l'origine du document de
+premier niveau ne donne pas d'invite. La raison est mécanique : au moment d'une
+soumission il n'y a aucun geste utilisateur, donc pas d'`activeTab`, donc le
+service worker ne peut pas interroger le cadre principal pour comparer les
+origines. Refuser est la direction sûre, et c'est dit ici plutôt que découvert.
+
+---
+
+## 10. Détection des champs
+
+Par fiabilité décroissante, comme le prescrit `docs/design.md` §6.4 : l'attribut
+`autocomplete` normalisé, puis le type d'`input`, puis des motifs sur
+`name`/`id`/`placeholder`/étiquette/`title`, puis — en dernier recours et
+seulement ancré par un mot de passe déjà reconnu — le champ de saisie libre qui
+précède ce mot de passe dans le même formulaire.
+
+Ce que le détecteur refuse toujours : un champ invisible, désactivé ou en lecture
+seule. C'est aussi la défense contre le formulaire invisible qu'une page pose pour
+se faire remplir en douce (`docs/design.md` §6.3) : même sur geste utilisateur, on
+ne remplit pas ce que l'utilisateur ne voit pas.
+
+Les champs sont regroupés par formulaire avant d'être appariés : sur une page
+portant à la fois une connexion et une inscription — cas très courant — remplir
+le nom d'utilisateur de l'une et le mot de passe de l'autre produirait deux
+champs remplis et aucune connexion.
+
+Cinq formes sont distinguées : `connexion`, `nouveau-mot-de-passe` (inscription
+ou changement), `deux-etapes` (identifiant seul), `mot-de-passe-seul` (seconde
+étape), `aucun`. Sur un changement de mot de passe, c'est **l'actuel** qui est
+rempli depuis le coffre, pas le nouveau.
+
+**Cette partie ne sera jamais terminée**, et `docs/design.md` §6.4 le dit déjà.
+Le relevé des formulaires réels versionné dans
+`extension/tests/donnees/formulaires-reels.json` est là pour que chaque site
+ajouté au corpus reste couvert.
+
+### Ce qui n'est pas fait
+
+L'icône dans le champ que prévoit `docs/design.md` §6.3 n'est pas implémentée. Le
+geste utilisateur passe par la fenêtre de l'extension et par **Alt+Maj+V**, qui
+en sont deux formes conformes. Poser un élément d'interface dans chaque champ de
+chaque page https ajoute une surface visible sur toutes les pages sans rien
+apporter à la règle du geste. À reprendre si l'usage quotidien montre que la
+présence de SidVault n'est pas assez signalée.
+
+---
+
+## 11. Tests
+
+```bash
+cd extension
+node --test "tests/*.test.js"
+```
+
+Aucune installation, aucune dépendance, aucun réseau : `node --test` suffit.
+`extension/package.json` ne déclare ni `dependencies` ni `devDependencies`, et un
+test échoue si cela change ou si un `node_modules` apparaît. Le fichier existe
+pour une seule raison : dire à Node que ces fichiers sont des modules ES. Les
+navigateurs l'ignorent.
+
+Ce qui est couvert :
+
+- **origine et correspondance** — schémas refusés, http refusé, ports, casse,
+  point final, homographes punycode, `exemple.fr.malveillant.net`, sous-domaines,
+  rétrogradation de schéma, identifiants portés par l'URL, adresse absente contre
+  adresse illisible ;
+- **accord avec `sidvault_agent::origin`** — les vecteurs adverses de son propre
+  tableau rejoués depuis l'extension, dans les deux sens : aucune origine hostile
+  proposée, aucune forme légitime écartée, mêmes URLs stockées acceptées et
+  refusées, littéraux IP compris, et la forme de ce qui est envoyé (une origine
+  nue, sans chemin, sans requête, sans identifiant d'utilisateur) ;
+- **candidats** — les deux paniers, la relation de voisinage et ce qu'elle refuse,
+  l'ordre stable, les entrées mal formées ;
+- **détection de champs** — chaque règle, chaque piège connu, plus un relevé de
+  six pages de connexion réelles capturé dans un navigateur ;
+- **proposition d'enregistrement** — déclenchement, création contre entrée déjà
+  connue, homonymes, normalisation des identifiants, et le cas non décidable du
+  §9 ;
+- **transport** — l'échec honnête quand le relais manque, le muet, l'interrompu,
+  la corrélation, les événements, la forme de réponse que l'agent emploie
+  réellement, le refus d'origine indistinguable, et **la preuve que
+  `UpdateEntry` détruit la graine TOTP d'une entrée** — ce test existe pour
+  documenter le danger du §9, pas une fonction ;
+- **manifeste** — permissions exactes, absence d'`host_permissions` et
+  d'`<all_urls>`, politique de sécurité, absence de toute ressource distante,
+  absence de tout `console.*`, absence de dépendance.
+
+Le script de contenu est chargé par les tests **tel quel**, comme le script
+classique qu'il est, plutôt que par une copie compilée : ce qui est testé est ce
+que le navigateur exécute.
+
+### Ce que les tests ne prouvent pas
+
+Une suite verte ne prouve pas qu'un script de contenu remplit un formulaire. La
+moitié DOM du détecteur, la pose des valeurs, l'invite d'enregistrement, la garde
+de cadre et l'affichage de la fenêtre ne se vérifient que dans un navigateur.
+Ils y ont été vérifiés ; le rapport de ce jalon dit lesquels, dans quel
+navigateur, et ce qui n'a pas pu l'être.
+
+---
+
+## 12. Ce qui reste à faire
+
+Rien de cette liste n'est écrivable depuis l'extension : chaque ligne demande une
+addition au protocole ou un composant qui n'existe pas.
+
+- **`sidvault-proxy`** — sans lui, rien ne fonctionne contre un agent réel. C'est
+  le seul point bloquant.
+- **Un moyen de changer un mot de passe sans détruire le reste de l'entrée** :
+  soit un message de mise à jour du seul mot de passe, soit une sémantique de
+  mise à jour partielle sur `EntryDraft`, soit un champ `has_note` sur
+  `EntrySummary` qui permettrait au moins d'avertir. Sans cela, §9 restera
+  informatif et `docs/design.md` §6.5 restera à moitié livré.
+- **Un champ `origin` sur `ListEntries`**, pour que le filtrage ait lieu côté
+  agent plutôt que sous les yeux de la classe `Browser`, qui reçoit aujourd'hui
+  l'inventaire complet des métadonnées du coffre (§3).
+- **De quoi appliquer `docs/design.md` §6.2 point 4 côté agent** : `FillArgs` n'a
+  aucun champ où dire qu'un formulaire est dans une iframe, donc la règle des
+  iframes tierces n'est appliquée que par l'extension (§6). Un champ le disant —
+  et l'agent refusant de servir dès lors qu'il est vrai — déplacerait la décision
+  du côté qui a autorité.
+- **`OpenDesktopWindow`**, ou le motif généralisé que `docs/j2b-spec.md` §16
+  point 8 envisage.
+- **L'amendement de `docs/design.md` §6.2 point 1** : exactitude ou domaine
+  enregistrable. L'agent et l'extension ont tranché pour l'exactitude, chacun de
+  son côté et pour les mêmes raisons ; le document liant dit encore l'inverse
+  (§8).
+- **L'exception https par entrée** que `docs/design.md` §6.2 point 2 autorise :
+  aucune n'est implémentée, et une page http est refusée sans recours.
+- **L'icône dans le champ** du §10, si l'usage la réclame.
+- **Le portage Firefox**, cible secondaire de `docs/design.md` §10.

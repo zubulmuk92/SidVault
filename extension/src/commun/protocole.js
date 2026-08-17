@@ -1,0 +1,199 @@
+/*
+ * Vocabulaire du canal extension ↔ `sidvault-proxy`.
+ *
+ * Ce fichier ne parle **pas** le protocole du named pipe. Le pipe transporte du
+ * CBOR préfixé de sa longueur (docs/design.md §5.3) ; le native messaging de
+ * Chrome transporte du JSON préfixé de sa longueur, et c'est une contrainte du
+ * navigateur, pas un choix. Le relais fait la traduction entre les deux, et
+ * c'est lui — pas l'extension — qui envoie le `Hello` du pipe, tient
+ * l'identifiant de corrélation CBOR et relaie les événements poussés.
+ *
+ * **Ce que l'extension n'enverra jamais, quelle que soit l'évolution de ce
+ * fichier** : le mot de passe maître, les octets du fichier-clé, la clé de
+ * récupération, une graine TOTP, un domaine enregistrable pré-calculé. Les
+ * quatre premiers parce que sa classe de confiance est `Browser`
+ * (docs/design.md §5.2 point 3, §7.1) ; le cinquième parce que le calcul du
+ * domaine enregistrable appartient à l'agent et à sa Public Suffix List, et que
+ * le lui faire parvenir déjà mâché reviendrait à lui faire confiance
+ * (docs/design.md §6.2 point 1, §7.1).
+ */
+
+/** Version de la couche JSON décrite ci-dessus. Indépendante de `PROTOCOL_VERSION` du pipe. */
+export const VERSION_PONT = 1;
+
+/**
+ * Nom d'hôte de native messaging du relais.
+ *
+ * C'est le nom que devra porter le manifeste d'hôte déposé par l'installeur,
+ * dans `HKCU\Software\Google\Chrome\NativeMessagingHosts\` et son équivalent
+ * Edge (docs/extension.md §3). Tant qu'il n'existe pas, toute tentative de
+ * connexion échoue — bruyamment, jamais en silence.
+ */
+export const HOTE_NATIF = "ch.sidvault.proxy";
+
+/**
+ * Requêtes que l'extension sait formuler.
+ *
+ * Sept existent côté agent et sont ouvertes à la classe `Browser`
+ * (`crates/sidvault-proto/src/policy.rs`) : `Status`, `ListEntries`,
+ * `RequestUnlockWindow`, `TotpCode`, `CreateEntry`, `UpdateEntry`, et
+ * **`FillCredential`**, qui est même réservé à `Browser` et refusé aux deux
+ * autres classes.
+ *
+ * Une seule **n'existe pas** et reste marquée dans `COUTURE_A_VALIDER` :
+ * `OpenDesktopWindow`. Elle est ici parce que l'extension ne peut pas ouvrir
+ * une fenêtre de bureau autrement, pas parce qu'elle est acquise.
+ */
+export const REQUETES = Object.freeze({
+  statut: "Status",
+  listerEntrees: "ListEntries",
+  fenetreDeverrouillage: "RequestUnlockWindow",
+  codeTotp: "TotpCode",
+  creerEntree: "CreateEntry",
+  majEntree: "UpdateEntry",
+  remplirIdentifiant: "FillCredential",
+  fenetreBureau: "OpenDesktopWindow",
+});
+
+/**
+ * ────────────────────────── COUTURE ──────────────────────────
+ *
+ * Message que cette extension émet et que l'agent ne connaît pas. Le nommer ici
+ * est une **proposition** faite à la tâche qui écrira le relais et à celle qui
+ * tient `sidvault-proto`, pas un contrat déjà signé.
+ *
+ * `OpenDesktopWindow` : l'extension ne peut pas lancer un processus. Faire
+ * apparaître la fenêtre de bureau exige donc de le demander à l'agent, sur le
+ * modèle exact de `RequestUnlockWindow` — un message sans charge utile, qui ne
+ * porte aucun secret dans aucun sens, et que l'agent reste libre d'ignorer.
+ * `docs/j2b-spec.md` §16 point 8 pose déjà la question de généraliser
+ * `RequestUnlockWindow` en une demande à motif ; si c'est la voie retenue, ce
+ * message-ci disparaît au profit d'un motif.
+ *
+ * Jusque-là il échoue contre un vrai relais, et le dit.
+ *
+ * **`FillCredential` n'en fait plus partie.** Il existe désormais :
+ * `sidvault_proto::message::FillArgs { origin, id }`, réservé à la classe
+ * `Browser` par `policy.rs`, servi par `sidvault_agent::actor` et arbitré par
+ * `sidvault_agent::origin`. Les noms de champs employés ici sont les siens, et
+ * docs/extension.md §3 recense ce qui reste à accorder.
+ * ─────────────────────────────────────────────────────────────
+ */
+export const COUTURE_A_VALIDER = Object.freeze([REQUETES.fenetreBureau]);
+
+/** États du coffre, tels que `VaultState` les nomme sur le fil. */
+export const ETATS = Object.freeze({
+  aucunCoffre: "NoVault",
+  verrouille: "Locked",
+  verrouilleSession: "SessionLocked",
+  deverrouille: "Unlocked",
+});
+
+/** Libellés français des états. */
+const LIBELLES_ETAT = Object.freeze({
+  NoVault: "aucun coffre sur cette machine",
+  Locked: "coffre verrouillé",
+  SessionLocked: "coffre verrouillé (session)",
+  Unlocked: "coffre déverrouillé",
+});
+
+/** Libellé français d'un état, ou un aveu d'ignorance plutôt qu'une invention. */
+export function libelleEtat(etat) {
+  return LIBELLES_ETAT[etat] ?? "état inconnu";
+}
+
+/**
+ * Codes d'échec propres au pont, distincts des `ErrorKind` de l'agent.
+ *
+ * Aucun de ces codes ne porte de donnée : ils se traduisent en français par
+ * `texteEchec` ci-dessous, et rien de ce que l'agent ou la page a envoyé n'entre
+ * dans le texte produit. C'est la règle qui interdit qu'un secret finisse dans
+ * un message d'erreur.
+ */
+export const ECHECS = Object.freeze({
+  relaisAbsent: "relais-absent",
+  relaisMuet: "relais-muet",
+  relaisInterrompu: "relais-interrompu",
+  reponseIllisible: "reponse-illisible",
+  messageInconnu: "message-inconnu",
+  origineNonRemplissable: "origine-non-remplissable",
+  cadreTiers: "cadre-tiers",
+  ongletSansPage: "onglet-sans-page",
+  aucunChamp: "aucun-champ",
+  entreeInconnue: "entree-inconnue",
+});
+
+const TEXTES_ECHEC = Object.freeze({
+  "relais-absent":
+    "Le relais sidvault-proxy n'est pas installé. Sans lui, l'extension ne peut joindre l'agent : rien n'est rempli, et rien n'est deviné.",
+  "relais-muet": "Le relais sidvault-proxy n'a pas répondu dans le délai imparti.",
+  "relais-interrompu": "La connexion au relais sidvault-proxy s'est interrompue.",
+  "reponse-illisible": "Le relais a répondu quelque chose que cette extension ne sait pas lire.",
+  "message-inconnu": "L'agent ne connaît pas encore cette demande.",
+  "origine-non-remplissable": "Cette page n'est pas une origine sur laquelle SidVault accepte de remplir.",
+  "cadre-tiers": "Le formulaire se trouve dans un cadre d'origine tierce. SidVault refuse d'y remplir.",
+  "onglet-sans-page": "Aucune page joignable dans cet onglet.",
+  "aucun-champ": "Aucun champ d'identifiant ni de mot de passe trouvé sur cette page.",
+  "entree-inconnue": "Cette entrée n'existe pas ou plus.",
+});
+
+/** Libellés français des `ErrorKind` de l'agent (`crates/sidvault-proto/src/response.rs`). */
+const TEXTES_AGENT = Object.freeze({
+  ProtocolVersionMismatch: "Version de protocole incompatible : redémarrez l'agent SidVault.",
+  MalformedFrame: "Trame malformée.",
+  ClientNotAllowed: "L'agent refuse cette opération à une extension de navigateur.",
+  InvalidCredentials: "Identifiants refusés.",
+  NoVault: "Aucun coffre n'existe sur cette machine.",
+  VaultLocked: "Le coffre est verrouillé.",
+  EntryNotFound: "Entrée introuvable.",
+  InvalidGeneratorParams: "Paramètres de génération invalides.",
+  Internal: "Erreur interne de l'agent.",
+});
+
+/**
+ * Texte français d'un code d'échec.
+ *
+ * Rend un texte pour tout code, connu ou non, et **n'incorpore jamais le code
+ * inconnu lui-même** dans la phrase : un code peut venir d'une réponse, et une
+ * réponse n'a pas à finir affichée telle quelle.
+ */
+export function texteEchec(code) {
+  return (
+    TEXTES_ECHEC[code] ??
+    TEXTES_AGENT[code] ??
+    "L'opération a échoué pour une raison que cette extension ne sait pas nommer."
+  );
+}
+
+/**
+ * Texte d'un échec survenu **en réponse à `FillCredential`**.
+ *
+ * Deux erreurs de l'agent y veulent dire autre chose que d'habitude, et les
+ * rendre par leur texte général mentirait à l'utilisateur.
+ *
+ * `ClientNotAllowed` couvre les **quatre** raisons de refus d'origine de
+ * `sidvault_agent::origin::FillRefusal` — origine illisible, origine non HTTPS,
+ * entrée sans URL exploitable, origine différente — regroupées à dessein pour
+ * qu'une page hostile ne cartographie pas la règle par essais successifs. Seul
+ * le journal local de l'agent les distingue. L'extension ne peut donc pas dire
+ * laquelle s'applique, et ce texte ne le prétend pas : il nomme la cause la plus
+ * probable en disant que c'est une probabilité.
+ *
+ * `EntryNotFound` couvre trois cas côté agent : identifiant inconnu, entrée
+ * illisible, et **entrée sans mot de passe** — ce dernier étant le plus probable
+ * quand l'entrée vient d'être vue dans la liste.
+ */
+export function texteEchecRemplissage(code) {
+  if (code === "ClientNotAllowed") {
+    return (
+      "SidVault a refusé ce remplissage. L'agent ne dit pas laquelle de ses règles " +
+      "d'origine a joué — c'est délibéré, pour qu'une page ne puisse pas les " +
+      "cartographier par essais. La cause la plus probable est que l'origine de " +
+      "cette page ne correspond pas exactement à celle enregistrée dans l'entrée."
+    );
+  }
+  if (code === "EntryNotFound") {
+    return "Cette entrée n'existe plus, ou ne porte pas de mot de passe à remplir.";
+  }
+  return texteEchec(code);
+}

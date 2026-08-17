@@ -1,0 +1,57 @@
+{
+  "manifest_version": 3,
+  "name": "SidVault",
+  "version": "0.1.0",
+  "description": "Remplissage lié à l'origine, sur geste explicite. L'extension ne détient aucun secret et ne voit jamais le mot de passe maître.",
+
+  "minimum_chrome_version": "116",
+
+  "permissions": [
+    "nativeMessaging",
+
+    "activeTab"
+  ],
+
+  "background": {
+    "service_worker": "src/arriere-plan/service.js",
+    "type": "module"
+  },
+
+  "action": {
+    "default_title": "SidVault",
+    "default_popup": "src/fenetre/popup.html",
+    "default_icon": {
+      "16": "icones/sidvault-16.png",
+      "32": "icones/sidvault-32.png",
+      "48": "icones/sidvault-48.png",
+      "128": "icones/sidvault-128.png"
+    }
+  },
+
+  "icons": {
+    "16": "icones/sidvault-16.png",
+    "32": "icones/sidvault-32.png",
+    "48": "icones/sidvault-48.png",
+    "128": "icones/sidvault-128.png"
+  },
+
+  "commands": {
+    "_execute_action": {
+      "suggested_key": { "default": "Alt+Shift+V" },
+      "description": "Ouvrir SidVault pour cet onglet"
+    }
+  },
+
+  "content_scripts": [
+    {
+      "matches": ["https://*/*"],
+      "js": ["src/contenu/modele-champs.js", "src/contenu/contenu.js"],
+      "all_frames": true,
+      "run_at": "document_idle"
+    }
+  ],
+
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; child-src 'none'; media-src 'none'; manifest-src 'none'; worker-src 'self'"
+  }
+}
