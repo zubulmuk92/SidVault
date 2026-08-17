@@ -10,12 +10,25 @@
 //! face de ce nom. Le manifeste ainsi construit **reste en mémoire** — il
 //! n'est jamais écrit sur disque.
 //!
+//! **Le nom de fichier ne sert qu'au balayage, jamais à la vérification.**
+//! Les quatre noms connus décident quels fichiers entrent dans le manifeste
+//! au démarrage et quelle classe leur est attribuée. Passé ce balayage, le
+//! manifeste est indexé par **empreinte seule** : une connexion est acceptée
+//! si l'exécutable du client est sous la racine de confiance *et* que son
+//! empreinte y figure — quel que soit son nom de fichier. Une copie octet
+//! pour octet d'un client connu, renommée, est donc acceptée, ce qui est
+//! correct : une empreinte identique désigne le même code, et le renommer
+//! n'en fait pas un autre programme. À l'inverse, un binaire **modifié**,
+//! même portant l'un des quatre noms connus, a une autre empreinte et est
+//! refusé.
+//!
 //! **Ce que ce mode garantit, et ce qu'il ne garantit pas.** En mode
 //! développement, le répertoire de l'agent est inscriptible par le compte
 //! qui l'exécute : tout ce que l'utilisateur peut y écrire sous l'un des
-//! quatre noms connus obtient la classe correspondante. La vérification ne
-//! défend alors plus contre un attaquant — elle garantit seulement la
-//! **cohérence** entre les binaires présents et les connexions acceptées.
+//! quatre noms connus entre au prochain démarrage dans le manifeste avec la
+//! classe correspondante. La vérification ne défend alors plus contre un
+//! attaquant — elle garantit seulement la **cohérence** entre les binaires
+//! présents et les connexions acceptées.
 //! `crate::journal::warn_development_manifest` le journalise en tête de
 //! journal à chaque démarrage, pour que cette limite ne reste jamais
 //! implicite.

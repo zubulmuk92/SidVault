@@ -10,6 +10,14 @@
 //! révélation → verrouillage, prouvé de bout en bout par
 //! `sidvault-testclient`.
 //!
+//! **Délibérément différé**, pour que l'absence ne passe pas pour un oubli :
+//! les messages `CreateVault`, `ConfirmVaultCreation`, `RequestUnlockWindow`,
+//! `CopyToClipboard`, `AddKeyslot`, `RemoveKeyslot`, `ChangeMasterPassword`
+//! et `RenewRecoveryKey`, ainsi que leurs conséquences directes — l'état
+//! « création en attente », le profil Argon2 négocié, la limitation de débit,
+//! la détection de conflit d'écriture et le pipelining des requêtes. La
+//! création de coffre reste donc du ressort du CLI en mode direct.
+//!
 //! `panic = "abort"` en profil release (`docs/design.md` §8) : un fichier de
 //! vidage mémoire contiendrait la clé de coffre en clair. Ce crate ne
 //! contient donc aucun `catch_unwind`, et le codec de `sidvault-proto` est
