@@ -218,9 +218,9 @@ Cette granularité ne protège pas un agent déverrouillé dont la mémoire est 
 
 **Écritures atomiques :** fichier temporaire → `fsync` → renommage atomique. Une coupure en cours de sauvegarde ne peut pas détruire un coffre.
 
-**Sauvegardes automatiques :** à chaque écriture, rotation de 10 copies horodatées du fichier chiffré. Les copies sont aussi inexploitables que l'original sans le secret. Protection contre corruption, ransomware et suppression accidentelle.
+**Sauvegardes automatiques :** à chaque écriture, rotation d'un nombre configurable de copies horodatées du fichier chiffré — dix par défaut, borné par `backup_count` (`docs/j2a-spec.md` §2.6). Les copies sont aussi inexploitables que l'original sans le secret. Protection contre corruption, ransomware et suppression accidentelle.
 
-**Compteur de génération et ses limites, à énoncer honnêtement.** L'en-tête porte un compteur `generation` (`u32`), incrémenté à chaque sauvegarde et lié cryptographiquement à l'index (`docs/format-svault.md` §6.3). Sans lui, un outil de synchronisation défaillant, l'utilisateur restaurant par erreur la mauvaise des dix sauvegardes rotatives du §4.6 précédent, ou un malware local qui ignore ce mécanisme peut faire réapparaître silencieusement un mot de passe déjà changé, ressusciter une entrée supprimée ou faire revivre un keyslot révoqué — toute version historique valide du fichier s'authentifiant, sans lui, aussi bien que la version courante.
+**Compteur de génération et ses limites, à énoncer honnêtement.** L'en-tête porte un compteur `generation` (`u32`), incrémenté à chaque sauvegarde et lié cryptographiquement à l'index (`docs/format-svault.md` §6.3). Sans lui, un outil de synchronisation défaillant, l'utilisateur restaurant par erreur la mauvaise des sauvegardes rotatives du §4.6 précédent (dix par défaut), ou un malware local qui ignore ce mécanisme peut faire réapparaître silencieusement un mot de passe déjà changé, ressusciter une entrée supprimée ou faire revivre un keyslot révoqué — toute version historique valide du fichier s'authentifiant, sans lui, aussi bien que la version courante.
 
 **Recherche menée sur Windows 11, à conserver ici pour qu'elle ne soit pas refaite.** La détection réelle exigerait de comparer ce compteur à un état monotone conservé en dehors du fichier, résistant à la falsification. Trois chemins plausibles ont été examinés pour l'obtenir à partir d'un processus tournant avec les seuls droits utilisateur, et aucun ne convient :
 
@@ -230,7 +230,7 @@ Cette granularité ne protège pas un agent déverrouillé dont la mémoire est 
 
 **Aucun compteur monotone résistant à la falsification n'est donc disponible à un processus utilisateur sur Windows 11.** Ce n'est pas un manque que le jalon J2 comblerait en y consacrant plus de travail : ce n'est pas soluble à ce niveau de privilège avec ce que la plateforme offre aujourd'hui. Tout état que `sidvault-agent` conserverait à côté du coffre — fichier, valeur de registre, secret protégé par DPAPI — est écrit avec exactement les mêmes droits que le coffre lui-même : l'attaquant capable de restaurer une ancienne version du fichier restaure tout aussi facilement l'état externe censé le contredire, puisque c'est précisément l'attaquant que ce compteur vise à arrêter.
 
-**Ce que le compteur apporte réellement.** Il détecte une restauration accidentelle par l'utilisateur de la mauvaise sauvegarde rotative — un événement réel et probable, que le §4.6 précédent rend possible en conservant dix copies. Il détecte aussi un malware local peu sophistiqué qui remplace le fichier du coffre sans savoir qu'il doit également faire régresser la génération mémorisée par l'agent. **Il ne détecte pas un attaquant local déterminé qui fait régresser les deux à la fois** : face à l'attaquant P2 tel que défini au §2, ce compteur n'est pas une défense. Il est ajouté au format maintenant, avant toute publication, pour deux raisons : le format se fige à cette étape et l'ajouter après coup exigerait de migrer chaque coffre existant ; et si la plateforme finit par exposer une primitive utilisable, le champ est déjà présent et authentifié, prêt à la recevoir.
+**Ce que le compteur apporte réellement.** Il détecte une restauration accidentelle par l'utilisateur de la mauvaise sauvegarde rotative — un événement réel et probable, que le §4.6 précédent rend possible en conservant plusieurs copies (dix par défaut). Il détecte aussi un malware local peu sophistiqué qui remplace le fichier du coffre sans savoir qu'il doit également faire régresser la génération mémorisée par l'agent. **Il ne détecte pas un attaquant local déterminé qui fait régresser les deux à la fois** : face à l'attaquant P2 tel que défini au §2, ce compteur n'est pas une défense. Il est ajouté au format maintenant, avant toute publication, pour deux raisons : le format se fige à cette étape et l'ajouter après coup exigerait de migrer chaque coffre existant ; et si la plateforme finit par exposer une primitive utilisable, le champ est déjà présent et authentifié, prêt à la recevoir.
 
 ### 4.7 Traitement des secrets en mémoire
 
@@ -427,7 +427,7 @@ La désinstallation ne supprime **jamais** le fichier coffre ni ses sauvegardes.
 
 La discipline réelle est donc autre : **le codec du protocole doit être total sur n'importe quelle suite d'octets, propriété prouvée par fuzzing**, exactement comme le parseur de coffre l'est déjà (§9). Une panique qui survient malgré tout est un bug, et l'arrêt du processus est la réaction correcte — pas un incident à absorber silencieusement.
 
-**Coffre corrompu.** L'échec d'authentification AEAD est distingué d'un mauvais mot de passe (contexte local, aucun oracle exploitable). En cas de corruption avérée, l'application propose la restauration depuis les sauvegardes horodatées.
+**Coffre corrompu.** L'échec d'authentification AEAD est distingué d'un mauvais mot de passe (contexte local, aucun oracle exploitable). En cas de corruption avérée, l'application signale que des sauvegardes horodatées existent (§4.6) et que le coffre peut en principe être restauré. **Ce que J2 livre réellement à ce sujet, et ce qu'il ne livre pas encore**, est précisé en `docs/j2a-spec.md` §2.5.1 : la restauration guidée — choisir une sauvegarde, fournir la clé de récupération du keyslot 1 — est un parcours différé à J3, pas encore un bouton que J2 expose.
 
 **Tentatives échouées.** Temporisation exponentielle, persistée sur disque pour survivre à un redémarrage. Pas de blocage définitif : sans serveur, un verrouillage permanent ne ferait que priver l'utilisateur de ses propres mots de passe.
 
@@ -526,7 +526,19 @@ L'ordre est contraint par les dépendances : J1 est requis par tout le reste, J2
 
 ---
 
-## 13. Décisions restant à prendre
+## 13. Exigences reportées à un jalon ultérieur
+
+Un jalon découvre parfois une exigence déjà **décidée** — pas une question ouverte, pas une préférence — mais que rien dans le jalon courant ne peut satisfaire, faute d'une spécification qui n'existe pas encore pour le composant concerné. La consigner dans les « décisions restant à prendre » du §14 la présenterait à tort comme non tranchée ; ne pas la consigner du tout la laisserait se perdre entre deux documents. Cette section existe pour que ce ne soit plus le cas : chaque ligne porte l'exigence, son origine (où et pourquoi elle a été découverte) et le jalon dont le critère de fin devra la satisfaire.
+
+| Exigence | Origine | Jalon qui doit la satisfaire |
+|---|---|---|
+| **Le mode développement du manifeste d'empreintes doit devenir inatteignable depuis une installation réelle**, pas seulement improbable — un attaquant capable d'écrire à côté d'un agent installé ne doit jamais pouvoir se faire passer pour le manifeste posé par l'installeur. | `docs/j2a-spec.md` §4.2.1 : l'exigence y est déjà écrite en toutes lettres, mais J5 — le seul jalon où un installeur existe — n'a encore aucune spécification où l'inscrire. | **J5** |
+| **Le chemin de création de coffre par le CLI doit être retiré ou explicitement verrouillé** derrière un indicateur de développement, une fois le kit de récupération natif disponible — ce chemin n'a jamais été une seconde méthode de création permanente. | `docs/j2a-spec.md` §6.5 ; déjà repris comme critère de fin explicite en `docs/j2b-spec.md` §8.4. | **J2b** (déjà son critère de fin — reporté ici pour qu'il ne se perde pas entre les deux documents) |
+| **La restauration guidée d'un coffre depuis une sauvegarde, et le déverrouillage par la clé de récupération du keyslot 1** doivent devenir réellement accessibles à un utilisateur — aujourd'hui, `Unlock` n'accepte qu'un mot de passe maître accompagné d'un fichier-clé ou de Windows Hello, et aucun message ne liste ni ne sélectionne une sauvegarde. | Découvert en relisant `docs/j2a-spec.md` §2.5 lors de la clôture des défauts importants du jalon J2 : le keyslot 1 existe dans le format depuis J1 et le kit imprimé en fait la promesse, sans qu'aucun chemin protocolaire ne le rende joignable. Détaillé en `docs/j2a-spec.md` §2.5.1. | **J3** (première surface interactive capable de guider ce choix ; le CLI de J2 reste volontairement sans commande de restauration, §2.5.1) |
+
+---
+
+## 14. Décisions restant à prendre
 
 Ces points n'ont aucun effet sur l'architecture et seront tranchés au moment de la publication :
 
