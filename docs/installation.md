@@ -50,11 +50,19 @@ L'emplacement par défaut est `%LOCALAPPDATA%\Programs\SidVault`, c'est-à-dire
 
 ### Ce que l'installation change sur la machine
 
-Quatre choses, et rien d'autre :
+Cinq choses, et rien d'autre :
 
-1. **Le répertoire d'installation** reçoit `sidvault.exe`,
-   `sidvault-agent.exe` et `LICENSE`. La licence voyage avec le programme
-   parce que la GPL l'exige, pas par tradition.
+1. **Le répertoire d'installation** reçoit quatre exécutables — `sidvault.exe`
+   (la ligne de commande), `sidvault-agent.exe` (l'agent résident),
+   `sidvault-ui.exe` (la fenêtre de bureau), `sidvault-proxy.exe` (le relais de
+   l'extension) — et `LICENSE`. La licence voyage avec le programme parce que la
+   GPL l'exige, pas par tradition.
+
+   **Les quatre doivent rester dans ce même répertoire**, et ce n'est pas une
+   question de rangement. L'agent n'accorde sa confiance qu'aux binaires situés
+   sous sa propre racine : une fenêtre ou un relais déplacé ailleurs se verrait
+   fermer la connexion sans explication, et le remplissage automatique
+   échouerait sans que rien n'en dise la cause.
 2. **Le `PATH` de l'utilisateur** (`HKCU\Environment`) gagne le préfixe, pour
    que `sidvault` s'appelle par son nom depuis n'importe quel répertoire.
    L'opération est idempotente : relancer le script ne duplique pas l'entrée,
@@ -62,7 +70,24 @@ Quatre choses, et rien d'autre :
    oblique finale ou les variables d'environnement qu'elle contient.
 3. **Le dossier Démarrage** reçoit un raccourci `SidVault Agent.lnk`, pour que
    l'agent tourne dès l'ouverture de session.
-4. Rien d'autre. En particulier, **le coffre n'est ni créé, ni lu, ni
+4. **Le relais est déclaré auprès des navigateurs.** Un fichier
+   `ch.sidvault.proxy.json` est écrit dans le répertoire d'installation, et deux
+   clés de registre le désignent :
+
+   ```
+   HKCU\Software\Google\Chrome\NativeMessagingHosts\ch.sidvault.proxy
+   HKCU\Software\Microsoft\Edge\NativeMessagingHosts\ch.sidvault.proxy
+   ```
+
+   `HKCU` uniquement : jamais `HKEY_LOCAL_MACHINE`, donc aucun droit
+   administrateur et aucun effet sur les autres comptes de la machine.
+
+   Ce fichier porte la **liste des extensions autorisées** à faire relayer.
+   Sans `-ExtensionId`, cette liste est **vide** et le relais refuse tout — ce
+   qui est la direction sûre. C'est aussi la liste que le relais relit lui-même
+   au lancement, et jamais un argument de ligne de commande : voir
+   [`extension.md`](extension.md) pour la raison, qui n'est pas cosmétique.
+5. Rien d'autre. En particulier, **le coffre n'est ni créé, ni lu, ni
    déplacé** : c'est `sidvault init` qui le crée, quand vous le décidez.
 
 Le `PATH` d'un terminal est lu à son ouverture : après une première
@@ -147,9 +172,16 @@ Rappel de l'état du projet : le format `.svault` peut encore changer avant la
 .\scripts\uninstall.ps1
 ```
 
-Le script arrête l'agent, supprime le raccourci de démarrage, retire l'entrée
-du `PATH` utilisateur et efface le répertoire d'installation. Comme
-l'installeur, il accepte `-Prefix` et `-WhatIf`.
+Le script arrête l'agent, supprime le raccourci de démarrage, retire les deux
+clés de registre qui déclarent le relais auprès de Chrome et d'Edge, retire
+l'entrée du `PATH` utilisateur et efface le répertoire d'installation — y
+compris le manifeste d'hôte natif qu'il contient. Comme l'installeur, il
+accepte `-Prefix` et `-WhatIf`.
+
+Ce qu'il ne peut pas défaire pour vous : **l'extension reste chargée dans votre
+navigateur**. Retirez-la depuis `chrome://extensions` ou `edge://extensions`.
+Elle est inoffensive une fois le relais parti — elle n'a plus rien à qui
+parler — mais elle continuera d'apparaître dans votre barre d'outils.
 
 **Il ne supprime pas le coffre, et aucune de ses options ne le supprime.** Il
 affiche son chemin et ce qu'il contient, puis s'arrête là. Un préfixe qui
