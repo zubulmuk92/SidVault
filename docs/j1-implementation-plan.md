@@ -3752,6 +3752,28 @@ mod tests {
         assert_eq!(verrouille.unlock(&machine).unwrap_err(), Error::NoMatchingKeyslot);
     }
 
+    /// Un index corrompu, ouvert avec les **bons** facteurs, ne doit jamais
+    /// se confondre avec un mauvais mot de passe. La mutation ne porte que
+    /// sur `index_ciphertext` — le keyslot s'ouvre normalement, donc
+    /// l'échec ne peut venir que de la phase suivante : l'authentification
+    /// de l'index.
+    #[test]
+    fn un_index_corrompu_avec_les_bons_facteurs_est_un_vault_corrupted() {
+        let mut rng = TestRng::new(32);
+        let (mut coffre, _) = nouveau(&mut rng);
+        coffre.upsert(meta(&mut rng, "A"), &secret("x"), T0, &mut rng).unwrap();
+        let octets = coffre.serialize(&mut rng).unwrap();
+
+        let mut verrouille = LockedVault::parse(&octets).unwrap();
+        verrouille.index_ciphertext[0] ^= 0x01;
+
+        assert_eq!(
+            verrouille.unlock(&creds()).unwrap_err(),
+            Error::VaultCorrupted,
+            "un index corrompu ouvert avec les bons facteurs a été confondu avec un mauvais mot de passe"
+        );
+    }
+
     #[test]
     fn enrolement_de_machine_puis_ouverture() {
         let mut rng = TestRng::new(5);
@@ -3912,9 +3934,12 @@ mod tests {
         // entry_count est un u32 LE à l'offset 80 de l'en-tête.
         altere[80..84].copy_from_slice(&2u32.to_le_bytes());
 
+        // La clé de coffre s'obtient normalement avant ce contrôle : c'est
+        // une corruption du contenu déjà déverrouillé, pas un défaut de
+        // structure détectable sans clé — `VaultCorrupted`, pas `Malformed`.
         assert_eq!(
             LockedVault::parse(&altere).and_then(|v| v.unlock(&creds())).unwrap_err(),
-            Error::Malformed,
+            Error::VaultCorrupted,
             "un corps dupliqué passe le contrôle de cohérence"
         );
     }
@@ -4109,6 +4134,14 @@ impl LockedVault {
     /// keyslot de ce type existe mais qu'aucun ne s'ouvre avec les facteurs
     /// fournis : les deux cas sont distincts, à ne pas confondre l'un avec
     /// l'autre en les faisant remonter sous une même erreur.
+    ///
+    /// Une fois un keyslot ouvert, deux échecs distincts restent possibles
+    /// et rapportent [`Error::VaultCorrupted`], jamais `IntegrityFailure` :
+    /// l'index chiffré n'authentifie pas, ou l'index et les corps d'entrées
+    /// décrivent des ensembles différents. Ces deux causes ne peuvent
+    /// apparaître qu'après une clé de coffre déjà retrouvée, donc les
+    /// confondre avec un mauvais mot de passe ferait manquer une vraie
+    /// corruption (spec §2.5).
     pub fn unlock(self, credentials: &Credentials) -> Result<UnlockedVault> {
         let aad_core = self.header.aad_core();
         let kind = credentials.kind();
@@ -4124,12 +4157,19 @@ impl LockedVault {
             .find_map(|s| s.unwrap_vault_key(credentials, &aad_core).ok())
             .ok_or(Error::IntegrityFailure)?;
 
+        // La clé de coffre est déjà retrouvée à ce point : tout échec
+        // ci-dessous est une corruption du contenu, jamais un mauvais
+        // facteur, et ne doit donc jamais remonter en `IntegrityFailure`.
         let metas = open_index(
             &vault_key,
             &aad_core,
             &self.header.index_nonce,
             &self.index_ciphertext,
-        )?;
+        )
+        .map_err(|erreur| match erreur {
+            Error::IntegrityFailure => Error::VaultCorrupted,
+            autre => autre,
+        })?;
 
         let nb_records = self.records.len();
         let records: BTreeMap<EntryId, EntryRecord> =
@@ -4139,11 +4179,13 @@ impl LockedVault {
         // comparaison, un fichier portant deux fois le même corps passerait
         // le contrôle de cohérence en n'en gardant qu'un. L'index et les
         // corps doivent décrire exactement le même ensemble, sans doublon.
+        // Corruption du contenu déjà déverrouillé, pas un défaut de
+        // structure détectable sans clé : `VaultCorrupted`, pas `Malformed`.
         if nb_records != records.len()
             || records.len() != metas.len()
             || metas.iter().any(|m| !records.contains_key(&m.id))
         {
-            return Err(Error::Malformed);
+            return Err(Error::VaultCorrupted);
         }
 
         Ok(UnlockedVault { vault_key, header: self.header, metas, records })
@@ -4377,7 +4419,7 @@ pub use vault::{LockedVault, UnlockedVault};
 - [ ] **Step 5: Vérifier que les tests passent**
 
 Run: `cargo test -p sidvault-core`
-Expected: PASS, 102 tests.
+Expected: PASS, 103 tests.
 
 Run: `cargo clippy --all-targets -- -D warnings`
 Expected: aucun avertissement.
