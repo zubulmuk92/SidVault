@@ -1,6 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/sidvault-core", "crates/sidvault-cli"]
+members = [
+    "crates/sidvault-core",
+    "crates/sidvault-cli",
+    "crates/sidvault-proto",
+    "crates/sidvault-agent",
+    "crates/sidvault-testclient",
+]
 exclude = ["fuzz"]
 
 [workspace.package]
@@ -39,6 +45,32 @@ clap = { version = "4", features = ["derive"] }
 rpassword = "7"
 tempfile = "3"
 windows-sys = "0.59"
+
+# Dépendances propres au jalon J2a — sonde de l'agent résident
+# (`sidvault-proto`, `sidvault-agent`, `sidvault-testclient`).
+#
+# `serde_bytes` : les enveloppes de secrets binaires et la charge utile
+# opaque de `RequestEnvelope` doivent s'encoder en chaîne d'octets CBOR
+# (`0x4x`), jamais en tableau d'entiers (`0x8x`) — c'est toute la raison du
+# choix de CBOR (spec `docs/j2a-spec.md` §5.1). `serde` seul encoderait un
+# `Vec<u8>` comme un tableau ; `serde_bytes` est le pont standard vers
+# l'encodage natif de `ciborium`.
+#
+# `tokio` : le serveur de pipe est exprimé en `AsyncRead + AsyncWrite`
+# plutôt qu'en type de pipe concret (spec §1.2, §4.1), pour pouvoir exercer
+# tout le dispatch sur un flux en mémoire sans processus ni pipe réel.
+# `net` fournit `tokio::net::windows::named_pipe` ; `sync` fournit les
+# canaux de l'acteur (mpsc, oneshot, broadcast pour `StateChanged`) ; `time`
+# fournit le contrôle périodique d'inactivité.
+serde_bytes = "0.11"
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "net",
+    "sync",
+    "time",
+    "io-util",
+    "macros",
+] }
 
 # `panic = "abort"` interdit les vidages mémoire contenant des clés (spec §8).
 [profile.release]

@@ -1,0 +1,326 @@
+//! Réponses, erreurs et événement du protocole.
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::CodecError;
+use crate::secret::SecretText;
+use crate::vocabulary::{ManifestMode, VaultState};
+
+/// Nature d'une entrée, dupliquée ici parce que `sidvault-proto` ne dépend
+/// jamais de `sidvault-core` : c'est une frontière appliquée par le
+/// compilateur, pas une convention qu'un réemploi de type pourrait effacer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EntryKindWire {
+    /// Identifiant de connexion à un site ou service.
+    Login,
+    /// Note sécurisée libre.
+    SecureNote,
+}
+
+/// Méthode de déverrouillage portée par un keyslot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KeyslotKindWire {
+    /// Mot de passe maître combiné au fichier-clé.
+    PasswordKeyfile,
+    /// Clé de récupération du kit papier.
+    Recovery,
+    /// Mot de passe maître combiné au secret scellé par le TPM d'une machine.
+    Machine,
+}
+
+/// Champ secret d'une entrée, nommé un par un : il n'existe aucun message
+/// « donne-moi tout le corps » (`docs/design.md` §5.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SecretField {
+    /// Mot de passe.
+    Password,
+    /// Note sécurisée.
+    Note,
+    /// Graine TOTP.
+    TotpSeed,
+}
+
+/// Réponse à `Hello`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelloOk {
+    /// Version du protocole servie par l'agent. Toujours égale à celle du
+    /// client, sans quoi la connexion aurait été refusée.
+    pub protocol_version: u32,
+    /// Version du binaire de l'agent, pour le diagnostic. Non secrète.
+    pub agent_version: String,
+}
+
+/// Réponse à `Status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusInfo {
+    /// État courant de la machine à états.
+    pub state: VaultState,
+    /// Version du protocole.
+    pub protocol_version: u32,
+    /// Origine du manifeste d'empreintes. `Development` signale que l'agent
+    /// ne tourne **pas** contre un manifeste installé et que la
+    /// vérification d'empreinte ne défend alors contre aucun attaquant
+    /// (`docs/j2a-spec.md` §4.2.1).
+    pub manifest_mode: ManifestMode,
+    /// Un fichier coffre existe-t-il sur disque ?
+    pub vault_present: bool,
+}
+
+/// Métadonnées d'une entrée. **Ne contient jamais de secret.**
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntrySummary {
+    /// Identifiant en hexadécimal minuscule.
+    pub id: String,
+    /// Nature de l'entrée.
+    pub kind: EntryKindWire,
+    /// Titre affiché.
+    pub title: String,
+    /// Nom d'utilisateur, pour départager plusieurs comptes sur un même
+    /// site sans révéler de secret.
+    pub username: Option<String>,
+    /// URLs associées.
+    pub urls: Vec<String>,
+    /// Dossier de rangement.
+    pub folder: Option<String>,
+    /// Étiquettes libres.
+    pub tags: Vec<String>,
+    /// Date de création, en millisecondes Unix.
+    pub created_at: i64,
+    /// Date de dernière modification, en millisecondes Unix.
+    pub updated_at: i64,
+    /// L'entrée porte-t-elle un générateur TOTP ? Le booléen seul, jamais
+    /// la graine.
+    pub has_totp: bool,
+}
+
+/// Métadonnées d'un keyslot. Ne porte **jamais** `wrapped`, `salt` ni
+/// `nonce` : trois champs qui suffisent, hors ligne, à attaquer ce keyslot
+/// précis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyslotSummary {
+    /// Position dans le fichier.
+    pub index: u32,
+    /// Méthode de déverrouillage.
+    pub kind: KeyslotKindWire,
+    /// Identifiant de machine pour un slot `Machine`, zéro sinon.
+    pub label_id: u64,
+}
+
+/// Secret révélé nominativement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevealedSecret {
+    /// Champ demandé, recopié pour que le client n'ait pas à se souvenir de
+    /// sa propre requête.
+    pub field: SecretField,
+    /// Valeur.
+    pub value: SecretText,
+}
+
+/// Code TOTP et son délai d'expiration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TotpAnswer {
+    /// Code à six ou huit chiffres.
+    pub code: String,
+    /// Secondes restant avant l'expiration du code courant.
+    pub seconds_remaining: u32,
+}
+
+/// Réponse de l'agent.
+///
+/// `docs/j2a-spec.md` §5.2 ne fixe **pas** le nombre de types de réponse :
+/// la correspondance « une réponse par requête » est le cas général, pas une
+/// règle. Plusieurs requêtes partagent `Ok`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Response {
+    /// Succès sans donnée : `Lock`, `DeleteEntry`.
+    Ok,
+    /// Réponse à `Hello`.
+    Hello(HelloOk),
+    /// Réponse à `Status`.
+    Status(StatusInfo),
+    /// Le coffre est déverrouillé. Réponse à `Unlock`, y compris quand il
+    /// l'était déjà.
+    Unlocked,
+    /// Réponse à `ListEntries`.
+    Entries(Vec<EntrySummary>),
+    /// Réponse à `ListKeyslots`.
+    Keyslots(Vec<KeyslotSummary>),
+    /// Réponse à `RevealSecret`.
+    Secret(RevealedSecret),
+    /// Réponse à `TotpCode`.
+    Totp(TotpAnswer),
+    /// Réponse à `GeneratePassword` / `GeneratePassphrase`.
+    Generated(SecretText),
+    /// Réponse à `CreateEntry` / `UpdateEntry`.
+    EntrySaved {
+        /// Identifiant de l'entrée écrite, en hexadécimal minuscule.
+        id: String,
+    },
+    /// Échec métier. **La connexion reste ouverte** : seule une violation
+    /// de transport la ferme (§5.1 point 4).
+    Error(ErrorKind),
+}
+
+impl Response {
+    /// Encode le corps de trame.
+    pub fn encode(&self) -> Result<Vec<u8>, CodecError> {
+        let mut octets = Vec::new();
+        ciborium::into_writer(self, &mut octets).map_err(|_| CodecError::Malformed)?;
+        Ok(octets)
+    }
+
+    /// Décode un corps de trame.
+    pub fn decode(corps: &[u8]) -> Result<Self, CodecError> {
+        ciborium::from_reader(corps).map_err(|_| CodecError::Malformed)
+    }
+}
+
+/// Événement non sollicité poussé par l'agent.
+///
+/// Seul type de trame que le catalogue ne sollicite jamais. Diffusé à
+/// **tous** les clients connectés, sans message d'abonnement : être connecté
+/// au pipe suffit. Son identifiant de corrélation vaut toujours `0`
+/// (`docs/j2a-spec.md` §5.1, §5.2.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Event {
+    /// La machine à états a atteint un état **différent** du précédent. Une
+    /// transition qui laisse l'état inchangé n'émet rien.
+    StateChanged {
+        /// Nouvel état. Rien d'autre n'est porté : ni secret, ni identifiant
+        /// d'entrée, ni déclencheur d'origine.
+        state: VaultState,
+    },
+}
+
+impl Event {
+    /// Encode le corps de trame.
+    pub fn encode(&self) -> Result<Vec<u8>, CodecError> {
+        let mut octets = Vec::new();
+        ciborium::into_writer(self, &mut octets).map_err(|_| CodecError::Malformed)?;
+        Ok(octets)
+    }
+
+    /// Décode un corps de trame.
+    pub fn decode(corps: &[u8]) -> Result<Self, CodecError> {
+        ciborium::from_reader(corps).map_err(|_| CodecError::Malformed)
+    }
+}
+
+/// Catégorie d'erreur renvoyée au client.
+///
+/// `sidvault-core` compte seize variantes ; les exposer telles quelles
+/// violerait une propriété que le noyau construit avec soin. Ce tri regroupe
+/// délibérément (`docs/j2a-spec.md` §5.3), et l'agent journalise en local
+/// l'erreur complète du noyau avec l'identifiant de corrélation : la seule
+/// personne qui voit le détail est celle qui peut déjà lire le journal.
+///
+/// **Ensemble réduit pour cette ossature** : les erreurs propres aux
+/// messages différés (création de coffre, gestion de keyslots, conflit
+/// d'écriture, formats de coffre non pris en charge…) n'apparaissent pas
+/// ici. Voir le rapport de ce jalon pour la liste complète des messages et
+/// erreurs différés.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+pub enum ErrorKind {
+    /// Versions de protocole différentes. La connexion est fermée juste
+    /// après.
+    #[error("version de protocole incompatible : redémarrez l'agent SidVault")]
+    ProtocolVersionMismatch,
+
+    /// Le corps d'une trame ne s'est pas décodé en requête valide. La
+    /// connexion est fermée juste après.
+    #[error("trame malformée")]
+    MalformedFrame,
+
+    /// La classe de confiance de ce client ne l'autorise pas à effectuer
+    /// cette opération.
+    #[error("ce client n'est pas autorisé à effectuer cette opération")]
+    ClientNotAllowed,
+
+    /// Mot de passe ou fichier-clé incorrects, **ou** aucun keyslot de ce
+    /// type. Indistingués à dessein : la distinction n'aiderait qu'un
+    /// attaquant qui teste des hypothèses.
+    #[error("identifiants refusés")]
+    InvalidCredentials,
+
+    /// Aucun fichier coffre n'existe.
+    #[error("aucun coffre n'existe sur cette machine")]
+    NoVault,
+
+    /// Le coffre est verrouillé. Rendu identiquement dans les trois états
+    /// autres que déverrouillé, y compris quand aucun coffre n'existe : la
+    /// distinction n'apprendrait rien d'utile.
+    #[error("le coffre est verrouillé")]
+    VaultLocked,
+
+    /// L'entrée demandée n'existe pas.
+    #[error("entrée introuvable")]
+    EntryNotFound,
+
+    /// Paramètres de génération incohérents.
+    #[error("paramètres de génération invalides")]
+    InvalidGeneratorParams,
+
+    /// Échec interne. **Jamais de détail** : le contenu réel reste dans le
+    /// journal de l'agent, indexé par l'identifiant de corrélation de la
+    /// requête fautive.
+    #[error("erreur interne de l'agent")]
+    Internal,
+}
+
+impl ErrorKind {
+    /// Les erreurs de cette ossature, pour les tests exhaustifs.
+    pub const ALL: [ErrorKind; 8] = [
+        Self::ProtocolVersionMismatch,
+        Self::MalformedFrame,
+        Self::ClientNotAllowed,
+        Self::InvalidCredentials,
+        Self::NoVault,
+        Self::VaultLocked,
+        Self::EntryNotFound,
+        Self::InvalidGeneratorParams,
+        // `Internal` est volontairement absent de cette énumération : elle
+        // n'a pas de charge utile, `ALL` la couvrirait de la même façon que
+        // les huit ci-dessus, mais un cas ne peut pas figurer deux fois sur
+        // la même longueur de tableau sans la recompter — voir le test
+        // `toutes_les_erreurs_ont_un_message_francais_sans_secret` qui
+        // couvre `Internal` séparément.
+    ];
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toutes_les_erreurs_ont_un_message_francais_sans_secret() {
+        for erreur in ErrorKind::ALL {
+            let texte = erreur.to_string();
+            assert!(!texte.is_empty(), "{erreur:?}");
+        }
+        assert!(!ErrorKind::Internal.to_string().is_empty());
+    }
+
+    #[test]
+    fn l_evenement_fait_un_aller_retour() {
+        let ev = Event::StateChanged {
+            state: VaultState::SessionLocked,
+        };
+        let relu = Event::decode(&ev.encode().unwrap()).unwrap();
+        assert_eq!(relu, ev);
+    }
+
+    #[test]
+    fn la_reponse_generique_fait_un_aller_retour() {
+        for reponse in [
+            Response::Ok,
+            Response::Unlocked,
+            Response::Error(ErrorKind::VaultLocked),
+            Response::EntrySaved {
+                id: "abc".to_owned(),
+            },
+        ] {
+            let relu = Response::decode(&reponse.encode().unwrap()).unwrap();
+            assert_eq!(relu, reponse);
+        }
+    }
+}

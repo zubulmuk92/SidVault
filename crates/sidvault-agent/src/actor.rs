@@ -1,0 +1,780 @@
+//! L'acteur : seul détenteur de l'état mutable de l'agent.
+//!
+//! `docs/j2a-spec.md` §4.4 : un seul acteur possède l'état mutable (état de
+//! verrouillage + coffre éventuel). Toute mutation transite par lui, en
+//! FIFO, ce qui exclut par construction toute écriture déchirée. Les
+//! connexions (`crate::dispatch`) ne détiennent jamais l'état elles-mêmes :
+//! elles envoient une requête à l'acteur par [`ActorHandle::request`] et
+//! attendent sa réponse.
+//!
+//! **Ce que l'acteur ne fait pas dans cette ossature.** Argon2id n'a besoin
+//! d'être invoqué que par les messages différés (`CreateVault`, `AddKeyslot`,
+//! `ChangeMasterPassword`) — `Unlock` relit les paramètres déjà présents
+//! dans le keyslot du fichier, il n'en reçoit aucun. Cette ossature n'a donc
+//! pas de profil Argon2 injecté (`docs/j2a-implementation-plan.md`, décision
+//! 7) : rien ici n'appelle la dérivation calibrée, donc rien n'a besoin de
+//! s'exécuter hors de la section critique de l'acteur pour cette raison —
+//! voir le rapport de ce jalon.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use sidvault_core::keyslot::Credentials;
+use sidvault_core::model::{EntryId, EntryMeta, EntrySecret, TotpAlgorithm, TotpConfig};
+use sidvault_core::rng::OsRng;
+use sidvault_core::totp;
+use sidvault_core::{LockedVault, UnlockedVault};
+use sidvault_proto::message::{EntryDraft, EntrySecretDraft};
+use sidvault_proto::response::{RevealedSecret, SecretField, StatusInfo, TotpAnswer};
+use sidvault_proto::{
+    ErrorKind, ManifestMode, Request, Response, SecretText, TrustClass, VaultState,
+};
+use tokio::sync::{broadcast, mpsc, oneshot};
+
+use crate::clock::Clock;
+use crate::convert;
+use crate::idle::{should_lock_for_idle, IdleSource};
+use crate::journal;
+use crate::lock::{transition, Effect, LockEvent};
+use crate::store::{self, VaultPaths};
+
+// Le champ `RevealArgs::reason` (`docs/j2a-spec.md` §10 point 7) transite
+// déjà sur le fil (`sidvault-proto`) mais n'est pas encore exploité par un
+// journal d'audit ici : voir le rapport de ce jalon pour ce qui reste à
+// câbler.
+
+/// Configuration figée de l'acteur.
+pub struct ActorConfig {
+    /// Chemins de fichier résolus.
+    pub paths: VaultPaths,
+    /// Seuil d'inactivité en état déverrouillé, en millisecondes.
+    /// `docs/j2a-spec.md` §2.6 : 600 000 ms (10 min) par défaut. Aucune
+    /// configuration externe dans cette ossature — `config.toml` est
+    /// explicitement hors périmètre — la valeur est un paramètre du binaire
+    /// (voir `crate::run`), jamais lue d'un fichier.
+    pub idle_timeout_ms: u64,
+    /// Origine du manifeste d'empreintes, relayée par `Status`.
+    pub manifest_mode: ManifestMode,
+}
+
+/// Message envoyé à l'acteur.
+enum ActorMessage {
+    Client {
+        class: TrustClass,
+        request: Request,
+        correlation_id: u64,
+        reply: oneshot::Sender<Response>,
+    },
+}
+
+/// Poignée légère vers l'acteur, `Clone`-able, utilisée par chaque tâche de
+/// connexion.
+#[derive(Clone)]
+pub struct ActorHandle {
+    tx: mpsc::Sender<ActorMessage>,
+    state_tx: broadcast::Sender<VaultState>,
+}
+
+impl ActorHandle {
+    /// Envoie une requête déjà autorisée par la classe de connexion, et
+    /// attend la réponse de l'acteur.
+    ///
+    /// `correlation_id` ne sert qu'au journal local en cas d'erreur interne
+    /// — jamais renvoyé au client par ce chemin, jamais utilisé pour une
+    /// décision métier.
+    pub async fn request(
+        &self,
+        class: TrustClass,
+        request: Request,
+        correlation_id: u64,
+    ) -> Response {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self
+            .tx
+            .send(ActorMessage::Client {
+                class,
+                request,
+                correlation_id,
+                reply: reply_tx,
+            })
+            .await
+            .is_err()
+        {
+            return Response::Error(ErrorKind::Internal);
+        }
+        reply_rx
+            .await
+            .unwrap_or(Response::Error(ErrorKind::Internal))
+    }
+
+    /// S'abonne à la diffusion `StateChanged` (`docs/j2a-spec.md` §5.2.1).
+    /// Être connecté suffit : aucun message d'abonnement séparé.
+    pub fn subscribe_events(&self) -> broadcast::Receiver<VaultState> {
+        self.state_tx.subscribe()
+    }
+
+    /// État courant, pour les tests qui veulent observer sans passer par une
+    /// requête `Status` complète.
+    pub async fn current_state_via_status(&self) -> VaultState {
+        match self.request(TrustClass::Terminal, Request::Status, 0).await {
+            Response::Status(info) => info.state,
+            _ => unreachable!("Status est toujours servi, dans tout état"),
+        }
+    }
+}
+
+struct Actor {
+    paths: VaultPaths,
+    manifest_mode: ManifestMode,
+    idle_timeout_ms: u64,
+    clock: Arc<dyn Clock>,
+    idle_source: Arc<dyn IdleSource>,
+    lock_state: VaultState,
+    vault_bytes: Option<Vec<u8>>,
+    unlocked: Option<UnlockedVault>,
+}
+
+impl Actor {
+    fn new(config: ActorConfig, clock: Arc<dyn Clock>, idle_source: Arc<dyn IdleSource>) -> Self {
+        let vault_bytes = if store::vault_exists(&config.paths) {
+            store::read_vault_bytes(&config.paths).ok()
+        } else {
+            None
+        };
+        // T11 (`docs/j2a-spec.md` §3.3) : aucun chemin de démarrage ne
+        // restaure un état déverrouillé. Un fichier présent mais illisible
+        // (droits, disque défaillant) est traité comme absent plutôt que de
+        // faire échouer tout le démarrage de l'agent pour une raison que
+        // l'utilisateur ne peut pas corriger depuis le protocole.
+        let lock_state = if vault_bytes.is_some() {
+            VaultState::Locked
+        } else {
+            VaultState::NoVault
+        };
+        Self {
+            paths: config.paths,
+            manifest_mode: config.manifest_mode,
+            idle_timeout_ms: config.idle_timeout_ms,
+            clock,
+            idle_source,
+            lock_state,
+            vault_bytes,
+            unlocked: None,
+        }
+    }
+
+    fn apply_event(&mut self, event: LockEvent, state_tx: &broadcast::Sender<VaultState>) {
+        let (nouvel_etat, effets) = transition(self.lock_state, event);
+        self.lock_state = nouvel_etat;
+        for effet in effets {
+            match effet {
+                Effect::DestroyVault => {
+                    // Remplace par `None` au bon instant plutôt qu'une
+                    // sortie de portée différée (`docs/j2a-spec.md` §3.6) :
+                    // le `Drop` de `UnlockedVault` (`sidvault-core`) efface
+                    // ce qu'il peut au moment précis de cette affectation.
+                    self.unlocked = None;
+                }
+                Effect::EmitStateChanged(etat) => {
+                    // Aucun abonné n'est jamais une erreur : les clients ne
+                    // se désabonnent jamais autrement qu'en se déconnectant.
+                    let _ = state_tx.send(etat);
+                }
+            }
+        }
+    }
+
+    fn check_idle(&mut self, state_tx: &broadcast::Sender<VaultState>) {
+        if self.lock_state != VaultState::Unlocked {
+            return;
+        }
+        let idle_ms = self.idle_source.idle_duration_ms();
+        if should_lock_for_idle(idle_ms, self.idle_timeout_ms) {
+            self.apply_event(LockEvent::IdleTimeout, state_tx);
+        }
+    }
+
+    fn status(&self) -> StatusInfo {
+        StatusInfo {
+            state: self.lock_state,
+            protocol_version: sidvault_proto::PROTOCOL_VERSION,
+            manifest_mode: self.manifest_mode,
+            vault_present: self.vault_bytes.is_some(),
+        }
+    }
+
+    fn handle_unlock(
+        &mut self,
+        args: sidvault_proto::message::UnlockArgs,
+        correlation_id: u64,
+        state_tx: &broadcast::Sender<VaultState>,
+    ) -> Response {
+        let Some(bytes) = self.vault_bytes.clone() else {
+            return Response::Error(ErrorKind::NoVault);
+        };
+        let credentials = Credentials::PasswordKeyfile {
+            password: args.master_password.expose().as_bytes(),
+            keyfile: args.keyfile.expose(),
+        };
+        let resultat = LockedVault::parse(&bytes).and_then(|locked| locked.unlock(&credentials));
+        match resultat {
+            Ok(unlocked) => {
+                self.unlocked = Some(unlocked);
+                self.apply_event(LockEvent::UnlockSucceeded, state_tx);
+                Response::Unlocked
+            }
+            Err(erreur) => {
+                self.apply_event(LockEvent::AuthFailure, state_tx);
+                // `docs/j2a-spec.md` §5.3 : le détail complet reste local,
+                // indexé par l'identifiant de corrélation. Aucune variante
+                // de `sidvault_core::Error` ne porte de secret.
+                journal::error_correlated(correlation_id, &format!("échec Unlock : {erreur:?}"));
+                Response::Error(ErrorKind::InvalidCredentials)
+            }
+        }
+    }
+
+    fn handle_list_entries(&self, args: sidvault_proto::message::ListArgs) -> Response {
+        let Some(uv) = self.unlocked.as_ref() else {
+            return Response::Error(ErrorKind::VaultLocked);
+        };
+        let mut resultats = Vec::new();
+        for meta in uv.list() {
+            if let Some(dossier) = &args.folder {
+                if meta.folder.as_deref() != Some(dossier.as_str()) {
+                    continue;
+                }
+            }
+            if let Some(etiquette) = &args.tag {
+                if !meta.tags.iter().any(|t| t == etiquette) {
+                    continue;
+                }
+            }
+            if let Some(recherche) = &args.search {
+                let aiguille = recherche.to_lowercase();
+                let correspond = meta.title.to_lowercase().contains(&aiguille)
+                    || meta
+                        .username
+                        .as_deref()
+                        .is_some_and(|u| u.to_lowercase().contains(&aiguille))
+                    || meta
+                        .urls
+                        .iter()
+                        .any(|u| u.to_lowercase().contains(&aiguille));
+                if !correspond {
+                    continue;
+                }
+            }
+            let has_totp = uv
+                .reveal(&meta.id)
+                .map(|s| s.totp.is_some())
+                .unwrap_or(false);
+            resultats.push(convert::entry_meta_to_summary(meta, has_totp));
+        }
+        Response::Entries(resultats)
+    }
+
+    fn handle_list_keyslots(&self) -> Response {
+        let Some(uv) = self.unlocked.as_ref() else {
+            return Response::Error(ErrorKind::VaultLocked);
+        };
+        Response::Keyslots(
+            uv.keyslots()
+                .iter()
+                .map(convert::keyslot_info_to_summary)
+                .collect(),
+        )
+    }
+
+    fn handle_reveal(&self, args: sidvault_proto::message::RevealArgs) -> Response {
+        let Some(uv) = self.unlocked.as_ref() else {
+            return Response::Error(ErrorKind::VaultLocked);
+        };
+        let Some(id) = convert::entry_id_from_hex(&args.id) else {
+            return Response::Error(ErrorKind::EntryNotFound);
+        };
+        let Ok(secret) = uv.reveal(&id) else {
+            return Response::Error(ErrorKind::EntryNotFound);
+        };
+        let valeur = match args.field {
+            SecretField::Password => secret.password.clone(),
+            SecretField::Note => secret.note.clone(),
+            SecretField::TotpSeed => secret
+                .totp
+                .as_ref()
+                .map(|t| data_encoding::BASE32_NOPAD.encode(&t.secret)),
+        };
+        match valeur {
+            Some(v) => Response::Secret(RevealedSecret {
+                field: args.field,
+                value: SecretText::new(v),
+            }),
+            None => Response::Error(ErrorKind::EntryNotFound),
+        }
+    }
+
+    fn handle_totp(&self, args: sidvault_proto::message::TotpArgs) -> Response {
+        let Some(uv) = self.unlocked.as_ref() else {
+            return Response::Error(ErrorKind::VaultLocked);
+        };
+        let Some(id) = convert::entry_id_from_hex(&args.id) else {
+            return Response::Error(ErrorKind::EntryNotFound);
+        };
+        let Ok(secret) = uv.reveal(&id) else {
+            return Response::Error(ErrorKind::EntryNotFound);
+        };
+        let Some(config) = secret.totp.clone() else {
+            return Response::Error(ErrorKind::EntryNotFound);
+        };
+        let maintenant_s = self.clock.now_ms() / 1000;
+        match (
+            totp::totp_code(&config, maintenant_s),
+            totp::seconds_remaining(&config, maintenant_s),
+        ) {
+            (Ok(code), Ok(seconds_remaining)) => Response::Totp(TotpAnswer {
+                code,
+                seconds_remaining,
+            }),
+            _ => Response::Error(ErrorKind::InvalidGeneratorParams),
+        }
+    }
+
+    fn handle_generate_password(
+        &self,
+        args: sidvault_proto::message::GeneratePasswordArgs,
+    ) -> Response {
+        use sidvault_core::generator::{generate_password, PasswordPolicy};
+        let policy = PasswordPolicy {
+            length: args.length as usize,
+            lowercase: args.lowercase,
+            uppercase: args.uppercase,
+            digits: args.digits,
+            symbols: args.symbols,
+            exclude_ambiguous: args.exclude_ambiguous,
+        };
+        match generate_password(&policy, &mut OsRng) {
+            Ok(mot_de_passe) => Response::Generated(SecretText::new(mot_de_passe.to_string())),
+            Err(_) => Response::Error(ErrorKind::InvalidGeneratorParams),
+        }
+    }
+
+    fn handle_generate_passphrase(
+        &self,
+        args: sidvault_proto::message::GeneratePassphraseArgs,
+    ) -> Response {
+        use sidvault_core::generator::{generate_passphrase, PassphrasePolicy};
+        let policy = PassphrasePolicy {
+            word_count: args.word_count as usize,
+            separator: args.separator,
+            capitalize: args.capitalize,
+            append_digit: args.append_digit,
+        };
+        match generate_passphrase(&policy, &mut OsRng) {
+            Ok(phrase) => Response::Generated(SecretText::new(phrase.to_string())),
+            Err(_) => Response::Error(ErrorKind::InvalidGeneratorParams),
+        }
+    }
+
+    fn build_entry_secret(draft: &EntrySecretDraft) -> Result<EntrySecret, ErrorKind> {
+        let totp = match &draft.totp {
+            None => None,
+            Some(brouillon) => {
+                let algorithm = match brouillon.algorithm.to_lowercase().as_str() {
+                    "sha1" => TotpAlgorithm::Sha1,
+                    "sha256" => TotpAlgorithm::Sha256,
+                    "sha512" => TotpAlgorithm::Sha512,
+                    _ => return Err(ErrorKind::InvalidGeneratorParams),
+                };
+                let secret = totp::decode_base32_secret(brouillon.secret_base32.expose())
+                    .map_err(|_| ErrorKind::InvalidGeneratorParams)?;
+                Some(TotpConfig {
+                    secret: secret.to_vec(),
+                    digits: brouillon.digits,
+                    period_secs: brouillon.period_secs,
+                    algorithm,
+                })
+            }
+        };
+        Ok(EntrySecret {
+            password: draft.password.as_ref().map(|s| s.expose().to_owned()),
+            note: draft.note.as_ref().map(|s| s.expose().to_owned()),
+            totp,
+        })
+    }
+
+    fn persist(&mut self, correlation_id: u64) -> Result<(), Response> {
+        let Some(uv) = self.unlocked.as_mut() else {
+            return Err(Response::Error(ErrorKind::VaultLocked));
+        };
+        let bytes = uv.serialize(&mut OsRng).map_err(|erreur| {
+            journal::error_correlated(
+                correlation_id,
+                &format!("échec de sérialisation : {erreur:?}"),
+            );
+            Response::Error(ErrorKind::Internal)
+        })?;
+        store::write_vault_atomically(&self.paths, &bytes, self.clock.now_ms()).map_err(
+            |erreur| {
+                journal::error_correlated(
+                    correlation_id,
+                    &format!("échec d'écriture disque : {erreur}"),
+                );
+                Response::Error(ErrorKind::Internal)
+            },
+        )?;
+        self.vault_bytes = Some(bytes);
+        Ok(())
+    }
+
+    fn handle_upsert(
+        &mut self,
+        draft: EntryDraft,
+        is_update: bool,
+        correlation_id: u64,
+    ) -> Response {
+        let secret = match Self::build_entry_secret(&draft.secret) {
+            Ok(s) => s,
+            Err(e) => return Response::Error(e),
+        };
+
+        let (id, created_at) = if is_update {
+            let Some(hex) = &draft.id else {
+                return Response::Error(ErrorKind::EntryNotFound);
+            };
+            let Some(id) = convert::entry_id_from_hex(hex) else {
+                return Response::Error(ErrorKind::EntryNotFound);
+            };
+            let Some(uv) = self.unlocked.as_ref() else {
+                return Response::Error(ErrorKind::VaultLocked);
+            };
+            let Some(existante) = uv.list().iter().find(|m| m.id == id) else {
+                return Response::Error(ErrorKind::EntryNotFound);
+            };
+            (id, existante.created_at)
+        } else {
+            let maintenant = self.clock.now_ms();
+            (EntryId::generate(&mut OsRng), maintenant)
+        };
+
+        let maintenant = self.clock.now_ms();
+        let meta = EntryMeta {
+            id,
+            kind: convert::entry_kind_from_wire(draft.kind),
+            title: draft.title,
+            urls: draft.urls,
+            username: draft.username,
+            folder: draft.folder,
+            tags: draft.tags,
+            created_at,
+            updated_at: maintenant,
+        };
+
+        let Some(uv) = self.unlocked.as_mut() else {
+            return Response::Error(ErrorKind::VaultLocked);
+        };
+        if uv.upsert(meta, &secret, maintenant, &mut OsRng).is_err() {
+            return Response::Error(ErrorKind::Internal);
+        }
+
+        match self.persist(correlation_id) {
+            Ok(()) => Response::EntrySaved {
+                id: convert::entry_id_to_hex(&id),
+            },
+            Err(reponse) => reponse,
+        }
+    }
+
+    fn handle_delete(
+        &mut self,
+        args: sidvault_proto::message::DeleteArgs,
+        correlation_id: u64,
+    ) -> Response {
+        let Some(id) = convert::entry_id_from_hex(&args.id) else {
+            return Response::Error(ErrorKind::EntryNotFound);
+        };
+        {
+            let Some(uv) = self.unlocked.as_mut() else {
+                return Response::Error(ErrorKind::VaultLocked);
+            };
+            if uv.remove(&id).is_err() {
+                return Response::Error(ErrorKind::EntryNotFound);
+            }
+        }
+        match self.persist(correlation_id) {
+            Ok(()) => Response::Ok,
+            Err(reponse) => reponse,
+        }
+    }
+
+    fn dispatch_request(
+        &mut self,
+        class: TrustClass,
+        request: Request,
+        correlation_id: u64,
+        state_tx: &broadcast::Sender<VaultState>,
+    ) -> Response {
+        match request {
+            Request::Hello(_) => {
+                unreachable!("Hello est traité avant l'acteur, voir crate::dispatch")
+            }
+            Request::Status => Response::Status(self.status()),
+            Request::Lock => {
+                self.apply_event(LockEvent::Lock { class }, state_tx);
+                Response::Ok
+            }
+            Request::Unlock(args) => self.handle_unlock(args, correlation_id, state_tx),
+            Request::ListEntries(args) => self.handle_list_entries(args),
+            Request::ListKeyslots => self.handle_list_keyslots(),
+            Request::RevealSecret(args) => self.handle_reveal(args),
+            Request::TotpCode(args) => self.handle_totp(args),
+            Request::GeneratePassword(args) => self.handle_generate_password(args),
+            Request::GeneratePassphrase(args) => self.handle_generate_passphrase(args),
+            Request::CreateEntry(draft) => self.handle_upsert(draft, false, correlation_id),
+            Request::UpdateEntry(draft) => self.handle_upsert(draft, true, correlation_id),
+            Request::DeleteEntry(args) => self.handle_delete(args, correlation_id),
+        }
+    }
+
+    async fn run(
+        mut self,
+        mut rx: mpsc::Receiver<ActorMessage>,
+        state_tx: broadcast::Sender<VaultState>,
+        idle_check_period: Duration,
+    ) {
+        let mut ticker = tokio::time::interval(idle_check_period);
+        // Le premier tick d'un `interval` tokio est immédiat : le consommer
+        // avant la boucle évite un contrôle d'inactivité sans objet à
+        // l'instant zéro, alors que l'agent vient tout juste de démarrer.
+        ticker.tick().await;
+        loop {
+            tokio::select! {
+                _ = ticker.tick() => {
+                    self.check_idle(&state_tx);
+                }
+                message = rx.recv() => {
+                    match message {
+                        Some(ActorMessage::Client { class, request, correlation_id, reply }) => {
+                            if matches!(request, Request::Hello(_)) {
+                                let _ = reply.send(Response::Error(ErrorKind::Internal));
+                                continue;
+                            }
+                            let reponse = self.dispatch_request(class, request, correlation_id, &state_tx);
+                            let _ = reply.send(reponse);
+                        }
+                        None => break,
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Démarre l'acteur sur une tâche tokio dédiée et renvoie une poignée pour
+/// lui parler.
+pub fn spawn(
+    config: ActorConfig,
+    clock: Arc<dyn Clock>,
+    idle_source: Arc<dyn IdleSource>,
+    idle_check_period: Duration,
+) -> ActorHandle {
+    let (tx, rx) = mpsc::channel(64);
+    let (state_tx, _) = broadcast::channel(64);
+    let acteur = Actor::new(config, clock, idle_source);
+    let state_tx_tache = state_tx.clone();
+    tokio::spawn(acteur.run(rx, state_tx_tache, idle_check_period));
+    ActorHandle { tx, state_tx }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::TestClock;
+    use crate::idle::TestIdleSource;
+    use sidvault_core::crypto::kdf::Argon2Params;
+    use sidvault_core::rng::TestRng;
+    use sidvault_proto::message::{HelloArgs, UnlockArgs};
+    use sidvault_proto::SecretBlob;
+
+    const MDP: &[u8] = b"mot de passe de test pour l'acteur, assez long";
+    const KEYFILE: &[u8] = &[0x22; 32];
+
+    fn params() -> Argon2Params {
+        Argon2Params {
+            m_kib: 8192,
+            t: 1,
+            p: 1,
+        }
+    }
+
+    fn ecrire_un_coffre(paths: &VaultPaths) {
+        let mut rng = TestRng::new(1);
+        let (mut coffre, _) = UnlockedVault::create(MDP, KEYFILE, params(), 0, &mut rng).unwrap();
+        let octets = coffre.serialize(&mut rng).unwrap();
+        store::write_vault_atomically(paths, &octets, 1_700_000_000_000).unwrap();
+    }
+
+    fn spawn_pour_test(
+        dir: &std::path::Path,
+        idle_timeout_ms: u64,
+    ) -> (ActorHandle, TestClock, TestIdleSource) {
+        let paths = VaultPaths::at_root(dir.to_path_buf());
+        let clock = TestClock::new(1_700_000_000_000);
+        let idle = TestIdleSource::new(0);
+        let handle = spawn(
+            ActorConfig {
+                paths,
+                idle_timeout_ms,
+                manifest_mode: ManifestMode::Development,
+            },
+            Arc::new(clock.clone()),
+            Arc::new(idle.clone()),
+            Duration::from_millis(20),
+        );
+        (handle, clock, idle)
+    }
+
+    #[tokio::test]
+    async fn statut_sans_coffre() {
+        let dir = tempfile::tempdir().unwrap();
+        let (handle, _clock, _idle) = spawn_pour_test(dir.path(), 60_000);
+        let reponse = handle
+            .request(TrustClass::Terminal, Request::Status, 1)
+            .await;
+        match reponse {
+            Response::Status(info) => {
+                assert_eq!(info.state, VaultState::NoVault);
+                assert!(!info.vault_present);
+            }
+            autre => panic!("réponse inattendue : {autre:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn cycle_deverrouillage_liste_verrouillage() {
+        let dir = tempfile::tempdir().unwrap();
+        ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+        let (handle, _clock, _idle) = spawn_pour_test(dir.path(), 60_000);
+
+        assert_eq!(handle.current_state_via_status().await, VaultState::Locked);
+
+        let requete = Request::Unlock(UnlockArgs {
+            master_password: SecretText::new(String::from_utf8(MDP.to_vec()).unwrap()),
+            keyfile: SecretBlob::new(KEYFILE.to_vec()),
+        });
+        let reponse = handle.request(TrustClass::Terminal, requete, 2).await;
+        assert_eq!(reponse, Response::Unlocked);
+        assert_eq!(
+            handle.current_state_via_status().await,
+            VaultState::Unlocked
+        );
+
+        let liste = handle
+            .request(
+                TrustClass::Terminal,
+                Request::ListEntries(sidvault_proto::message::ListArgs {
+                    folder: None,
+                    tag: None,
+                    search: None,
+                }),
+                3,
+            )
+            .await;
+        assert_eq!(liste, Response::Entries(Vec::new()));
+
+        let verrouille = handle.request(TrustClass::Terminal, Request::Lock, 4).await;
+        assert_eq!(verrouille, Response::Ok);
+        assert_eq!(handle.current_state_via_status().await, VaultState::Locked);
+
+        let apres = handle
+            .request(
+                TrustClass::Terminal,
+                Request::ListEntries(sidvault_proto::message::ListArgs {
+                    folder: None,
+                    tag: None,
+                    search: None,
+                }),
+                5,
+            )
+            .await;
+        assert_eq!(apres, Response::Error(ErrorKind::VaultLocked));
+    }
+
+    #[tokio::test]
+    async fn un_mauvais_mot_de_passe_est_refuse_sans_deverrouiller() {
+        let dir = tempfile::tempdir().unwrap();
+        ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+        let (handle, _clock, _idle) = spawn_pour_test(dir.path(), 60_000);
+
+        let requete = Request::Unlock(UnlockArgs {
+            master_password: SecretText::new("mauvais mot de passe".to_owned()),
+            keyfile: SecretBlob::new(KEYFILE.to_vec()),
+        });
+        let reponse = handle.request(TrustClass::Terminal, requete, 1).await;
+        assert_eq!(reponse, Response::Error(ErrorKind::InvalidCredentials));
+        assert_eq!(handle.current_state_via_status().await, VaultState::Locked);
+    }
+
+    #[tokio::test]
+    async fn hello_n_est_jamais_traite_par_l_acteur() {
+        let dir = tempfile::tempdir().unwrap();
+        let (handle, _clock, _idle) = spawn_pour_test(dir.path(), 60_000);
+        let reponse = handle
+            .request(
+                TrustClass::Terminal,
+                Request::Hello(HelloArgs {
+                    protocol_version: 1,
+                }),
+                1,
+            )
+            .await;
+        assert_eq!(reponse, Response::Error(ErrorKind::Internal));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn l_inactivite_verrouille_en_session_avec_une_source_injectee() {
+        let dir = tempfile::tempdir().unwrap();
+        ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+        let (handle, _clock, idle) = spawn_pour_test(dir.path(), 1_000);
+
+        let requete = Request::Unlock(UnlockArgs {
+            master_password: SecretText::new(String::from_utf8(MDP.to_vec()).unwrap()),
+            keyfile: SecretBlob::new(KEYFILE.to_vec()),
+        });
+        assert_eq!(
+            handle.request(TrustClass::Terminal, requete, 1).await,
+            Response::Unlocked
+        );
+
+        let mut evenements = handle.subscribe_events();
+
+        // Sous le seuil : aucun verrouillage, même après plusieurs tours de
+        // contrôle périodique.
+        idle.set_idle_ms(500);
+        tokio::time::advance(Duration::from_millis(100)).await;
+        assert_eq!(
+            handle.current_state_via_status().await,
+            VaultState::Unlocked
+        );
+
+        // Au-dessus du seuil : verrouillage de session détecté au contrôle
+        // périodique suivant, sans qu'aucune horloge réelle n'ait tourné.
+        // Plusieurs petits pas plutôt qu'un seul grand saut : ce test ne
+        // cherche pas à épingler la phase exacte d'un `Interval` tokio sous
+        // horloge suspendue, seulement à observer qu'un contrôle
+        // périodique suivant détecte bien le dépassement.
+        idle.set_idle_ms(1_500);
+        let mut verrouille = false;
+        for _ in 0..10 {
+            tokio::time::advance(Duration::from_millis(20)).await;
+            if handle.current_state_via_status().await == VaultState::SessionLocked {
+                verrouille = true;
+                break;
+            }
+        }
+        assert!(
+            verrouille,
+            "le verrouillage de session n'a jamais été détecté"
+        );
+        assert_eq!(evenements.recv().await.unwrap(), VaultState::SessionLocked);
+    }
+}

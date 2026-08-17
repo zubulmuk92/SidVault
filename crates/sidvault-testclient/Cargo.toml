@@ -1,0 +1,21 @@
+[package]
+name = "sidvault-testclient"
+version = "0.1.0"
+description = "Client de test du protocole sidvault-proto, mode développement seul"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# Nom de binaire stable et codé en dur : c'est ce qui permet à l'agent de lui
+# attribuer la classe `Terminal` dans le manifeste de développement
+# (`docs/j2a-spec.md` §4.2.1, §9.1). Un test d'intégration cargo produirait un
+# nom suffixé d'un hachage, changeant à chaque compilation.
+[[bin]]
+name = "sidvault-testclient"
+path = "src/main.rs"
+
+[dependencies]
+sidvault-proto = { path = "../sidvault-proto" }
+data-encoding.workspace = true

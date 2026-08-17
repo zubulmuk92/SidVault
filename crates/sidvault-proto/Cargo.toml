@@ -1,0 +1,20 @@
+[package]
+name = "sidvault-proto"
+version = "0.1.0"
+description = "Protocole de pipe entre sidvault-agent et ses clients"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+ciborium.workspace = true
+serde.workspace = true
+serde_bytes.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
