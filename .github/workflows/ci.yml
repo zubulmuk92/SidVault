@@ -34,6 +34,29 @@ jobs:
       - run: cargo build --workspace --all-features
       - run: cargo test --workspace --all-features
 
+  # L'extension navigateur a sa propre suite, en dehors de cargo : sans ce job,
+  # elle pouvait casser sans qu'aucun signal ne se déclenche, et la CI restait
+  # verte sur un composant du produit livré. Elle couvre notamment le calcul
+  # d'origine et la détection de champs, c'est-à-dire la moitié navigateur de la
+  # défense anti-hameçonnage.
+  #
+  # `node --test` est intégré à Node depuis la 18 : l'extension n'a aucune
+  # dépendance de développement, et ce job n'installe donc rien. Il tourne sur
+  # Linux parce que rien de ce qu'il exécute n'est propre à Windows — aucun appel
+  # Win32, aucun chemin de registre.
+  extension:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # `npm test` plutôt que la commande dépliée : c'est le script de
+      # `package.json`, donc exactement ce qui est lancé en local. Une variante
+      # écrite ici divergerait un jour de celle que les développeurs exécutent.
+      - run: npm test
+        working-directory: extension
+
   supply-chain:
     runs-on: ubuntu-latest
     steps:
