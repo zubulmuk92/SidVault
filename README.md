@@ -61,9 +61,21 @@ relire les paramètres d'un générateur existant, et les réécrire aux valeurs
 standard casserait un générateur importé d'une URI `otpauth://` à huit
 chiffres ou en SHA-256.
 
+Et une **fenêtre de bureau**, `sidvault-ui` : liste filtrable, révélation d'un
+mot de passe sur clic explicite, code TOTP en direct avec son décompte,
+création, édition et suppression, génération de mots de passe et de phrases de
+passe, verrouillage immédiat. Elle revient d'elle-même à l'écran verrouillé
+quand l'agent se verrouille, en effaçant ce qui était affiché.
+
+Elle ne comporte **aucun champ de mot de passe maître**, par construction :
+elle s'appuie sur WebView2, et rien qui lie un moteur de rendu web n'a le droit
+de porter ce secret. Quand le coffre est verrouillé, elle demande à l'agent
+d'ouvrir sa propre fenêtre de déverrouillage, écrite en Win32 brut — le mot de
+passe est saisi là, dans le processus qui détient déjà la clé.
+
 ## Ce qui n'est pas encore livré
 
-- **L'interface graphique** et l'icône de barre système
+- **L'icône de barre système**
 - **L'extension navigateur** et le remplissage automatique
 - **Windows Hello / TPM** pour déverrouiller sans retaper le mot de passe
 - **L'impression du kit de récupération**

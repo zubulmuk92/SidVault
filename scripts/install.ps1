@@ -4,10 +4,10 @@
     Installe SidVault pour l'utilisateur courant, sans droits administrateur.
 
 .DESCRIPTION
-    Copie « sidvault.exe », « sidvault-agent.exe » et la licence dans un
-    préfixe d'installation, ajoute ce préfixe au PATH de l'utilisateur, et
-    inscrit l'agent au démarrage de session par un raccourci dans le dossier
-    Démarrage.
+    Copie « sidvault.exe », « sidvault-agent.exe », « sidvault-ui.exe » et la
+    licence dans un préfixe d'installation, ajoute ce préfixe au PATH de
+    l'utilisateur, et inscrit l'agent au démarrage de session par un raccourci
+    dans le dossier Démarrage.
 
     Rien n'est écrit hors du profil de l'utilisateur : ni le PATH machine, ni
     HKEY_LOCAL_MACHINE, ni « Program Files ». Aucun appel réseau.
@@ -62,7 +62,13 @@ $ErrorActionPreference = 'Stop'
 # livrer dans le préfixe d'installation élargirait donc la racine de confiance
 # de l'agent à un binaire de test, sans aucun bénéfice pour l'utilisateur.
 # --------------------------------------------------------------------------
-$BinairesInstalles = @('sidvault.exe', 'sidvault-agent.exe')
+#
+# « sidvault-ui.exe » doit en revanche être installé, et précisément **à côté**
+# de l'agent : ce même manifeste n'accorde la classe Renderer qu'aux binaires
+# situés sous la racine de confiance de l'agent, c'est-à-dire son propre
+# répertoire. Une fenêtre laissée dans `target\release` serait refusée par
+# l'agent installé.
+$BinairesInstalles = @('sidvault.exe', 'sidvault-agent.exe', 'sidvault-ui.exe')
 
 $NomRaccourci = 'SidVault Agent.lnk'
 
