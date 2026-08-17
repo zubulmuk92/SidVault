@@ -344,15 +344,22 @@ Appliquées côté agent, sans exception :
 
 Les homographes IDN (`xn--pypal-4ve.com` affiché comme `paypal.com`) sont traités gratuitement par ces règles, la comparaison opérant sur la forme punycode.
 
-#### Le point 6 corrige une asymétrie du modèle, et il n'est pas encore implémenté
+#### Le point 6 corrige une asymétrie du modèle, et il est désormais implémenté
 
-L'état livré est celui-ci : `FillCredential` verrouille un mot de passe derrière une égalité d'origine exacte et le refus des cadres tiers, tandis que `TotpCode` est **ouvert à toutes les classes** et ne porte qu'un identifiant d'entrée — aucune origine, donc aucune vérification. Or `ListEntries` est lui aussi ouvert à `Browser`, et c'est de là que viennent les identifiants.
+**L'asymétrie qu'il corrigeait, énoncée telle qu'elle était.** `FillCredential` verrouillait un mot de passe derrière une égalité d'origine exacte et le refus des cadres tiers, tandis que `TotpCode` était ouvert à toutes les classes et ne portait qu'un identifiant d'entrée — aucune origine, donc aucune vérification. Or `ListEntries` est lui aussi ouvert à `Browser`, et c'est de là que viennent les identifiants. Un client de cette classe pouvait donc énumérer le coffre, puis demander le code TOTP **vivant de n'importe quelle entrée**, en continu.
 
-Un client de classe `Browser` peut donc énumérer le coffre, puis demander le code TOTP **vivant de n'importe quelle entrée**, en continu. Le raisonnement qui avait ouvert `TotpCode` à toutes les classes était que le remplissage automatique en a besoin, et que le code n'est pas la graine ; il est exact et insuffisant. La graine est bien protégée — `RevealTotpConfig` est refusé à `Browser` — mais **c'est le code, et non la graine, qui sert à se connecter**. Protéger la graine tout en distribuant les codes revient à verrouiller la porte en laissant les clés sur le palier.
+Le raisonnement qui avait ouvert `TotpCode` à toutes les classes était que le remplissage automatique en a besoin, et que le code n'est pas la graine ; il était exact et insuffisant. La graine est bien protégée — `RevealTotpConfig` est refusé à `Browser` — mais **c'est le code, et non la graine, qui sert à se connecter**. Protéger la graine tout en distribuant les codes revenait à verrouiller la porte en laissant les clés sur le palier : une extension compromise, ou un programme local exploitant le chemin du député embrouillé (§5.2), obtenait l'inventaire du coffre et le second facteur de chaque entrée. Associé à un mot de passe obtenu ailleurs — hameçonnage, fuite d'un site — c'était une prise de contrôle de compte complète, authentification à deux facteurs comprise. La double authentification n'est plus un obstacle si l'un des deux facteurs se demande sans condition.
 
-Ce que cela donne, énoncé franchement : une extension compromise, ou un programme local exploitant le chemin du député embrouillé (§5.2), obtient l'inventaire du coffre et le second facteur de chaque entrée. Associé à un mot de passe obtenu ailleurs — hameçonnage, fuite d'un site — c'est une prise de contrôle de compte complète, authentification à deux facteurs comprise. La double authentification n'est plus un obstacle si l'un des deux facteurs se demande sans condition.
+**Ce qui est livré.** `TotpArgs` porte les deux mêmes origines que `FillArgs` — celle du cadre et celle du document de premier niveau — et `sidvault_agent::actor::handle_totp` applique à un client `Browser` **exactement** le verdict que `handle_fill_credential` applique au mot de passe : le même appel à `sidvault_agent::origin::verdict`, les mêmes sept règles, le même `ClientNotAllowed` indistinguable pour tous les refus, le même journal local pour les distinguer. Il n'existe pas de second comparateur, plus permissif, réservé au code ; un test épingle l'égalité des deux verdicts sur les mêmes entrées, de sorte qu'une divergence future entre les deux chemins échoue quel que soit son sens.
 
-La correction est la symétrie : pour un client `Browser`, `TotpCode` doit porter les deux origines comme `FillCredential`, et l'agent doit appliquer le même verdict avant de rendre un code. Les classes `Terminal` et `Renderer` continuent d'appeler ce message sans origine, comme elles appellent `RevealSecret` — ce sont elles qui affichent le coffre à son propriétaire.
+Deux points méritent d'être dits, parce qu'ils ne se déduisent pas du reste :
+
+- **Le message reste ouvert aux trois classes**, et le resserrer aurait été une erreur de diagnostic : cela n'aurait pas mieux protégé le code, cela aurait supprimé le remplissage du second facteur. Ce qui a changé n'est pas qui peut demander, c'est ce qu'il faut déclarer pour être servi.
+- **Les deux champs d'origine sont facultatifs sur le fil et obligatoires à l'usage.** Ils sont `#[serde(default)]` pour qu'un client compilé avant eux continue de se décoder, et une absence donne la chaîne **vide** — jamais comblée par l'autre origine, jamais interprétée comme « pas de page, donc pas de contrôle ». Un client `Browser` qui ne déclare rien est **refusé**, ce qui est la seule lecture possible : si l'omission valait dispense, omettre le champ serait le contournement que ce champ existe pour fermer. C'est la leçon déjà tirée sur `top_origin` au point 4, appliquée deux fois.
+
+**Les classes `Terminal` et `Renderer` appellent ce message sans origine**, comme elles appellent `RevealSecret` — ce sont elles qui affichent le coffre à son propriétaire, et `sidvault totp` comme la fenêtre de bureau continuent donc de fonctionner sans rien déclarer. Une origine venue d'elles est **refusée**, non ignorée : `docs/j2a-spec.md` §5.2 la tient pour *interdite* et non pour facultative, et ces classes n'ont aucune page dont elles pourraient honnêtement en déclarer une. Sur le chemin du remplissage, cette interdiction est appliquée en fermant tout le message à ces deux classes ; ici le message doit rester ouvert, donc elle se dit à la main. Ignorer plutôt que refuser ferait d'un même champ une valeur tantôt lue tantôt jetée selon le demandeur — donc une valeur qu'un remaniement futur pourrait recommencer à honorer sans que rien ne le signale — et n'apporterait aucune tolérance utile, aucun client livré n'en déclarant.
+
+**Ce que le journal en garde**, enfin : la classe du demandeur, les deux origines déclarées assainies, l'entrée visée et l'issue. Jamais le code, jamais sa longueur, jamais la graine — un code à usage unique est un secret au même titre qu'un mot de passe, et c'est le sens même de ce point 6.
 
 ### 6.3 Geste utilisateur obligatoire
 
@@ -385,6 +392,8 @@ Aucun enregistrement silencieux, dans aucun cas.
 ### 6.6 TOTP
 
 Après un remplissage réussi, si l'entrée porte un secret TOTP, l'extension propose le code à six chiffres pour le champ suivant. **Le code est calculé dans l'agent** ; le secret TOTP n'entre jamais dans le navigateur.
+
+Et il est servi sous les **mêmes** règles d'origine que le mot de passe (§6.2 point 6) : la demande porte les deux origines, l'agent les vérifie pour son propre compte, et un refus est indistinguable de celui d'un remplissage. Que le code périme en trente secondes ne le rend pas moins secret — c'est lui, et non la graine, qui sert à se connecter.
 
 ---
 

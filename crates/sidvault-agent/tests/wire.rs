@@ -745,6 +745,18 @@ async fn preparer_une_entree(
     username: Option<&str>,
     password: &str,
 ) -> String {
+    preparer_une_entree_avec_generateur(handle, urls, username, password, None).await
+}
+
+/// Même chose, avec un générateur TOTP facultatif. `graine_base32` à `None` donne
+/// une entrée sans second facteur.
+async fn preparer_une_entree_avec_generateur(
+    handle: &actor::ActorHandle,
+    urls: &[&str],
+    username: Option<&str>,
+    password: &str,
+    graine_base32: Option<&str>,
+) -> String {
     let mut terminal = connecter(handle.clone(), TrustClass::Terminal).await;
     assert_eq!(
         terminal
@@ -768,7 +780,12 @@ async fn preparer_une_entree(
             secret: EntrySecretDraft {
                 password: Some(SecretText::new(password.to_owned())),
                 note: None,
-                totp: None,
+                totp: graine_base32.map(|graine| sidvault_proto::message::TotpDraft {
+                    secret_base32: SecretText::new(graine.to_owned()),
+                    digits: 6,
+                    period_secs: 30,
+                    algorithm: "sha1".to_owned(),
+                }),
             },
         }))
         .await;
@@ -958,4 +975,354 @@ async fn un_identifiant_inconnu_se_distingue_d_un_refus_d_origine() {
             "id={inconnu:?}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// `TotpCode` : le second facteur, soumis aux mêmes règles que le mot de passe
+// (`docs/design.md` §6.2 point 6).
+//
+// Le message reste ouvert aux trois classes — un remplissage a besoin du code —
+// mais l'agent applique à un client `Browser` le verdict d'origine qu'il
+// applique déjà au remplissage, et **refuse** une origine déclarée par une
+// classe qui n'a pas de page. Les règles d'origine elles-mêmes sont testées,
+// tableau adverse compris, dans `sidvault_agent::origin` ; ce qui est vérifié
+// ici est qu'elles s'appliquent bien à ce message-là, à travers un vrai
+// dispatch, sur un vrai coffre déverrouillé.
+// ---------------------------------------------------------------------------
+
+/// Graine de test, celle du vecteur `GEZDGNBVGY3TQOJQ`.
+const GRAINE: &str = "GEZDGNBVGY3TQOJQ";
+
+/// Demande de code depuis un document de **premier niveau**.
+fn code_totp(origine: &str, id: &str) -> Request {
+    code_totp_en_cadre(origine, origine, id)
+}
+
+/// Demande de code depuis un cadre distinct du document de premier niveau.
+fn code_totp_en_cadre(cadre: &str, sommet: &str, id: &str) -> Request {
+    Request::TotpCode(sidvault_proto::message::TotpArgs {
+        id: id.to_owned(),
+        origin: cadre.to_owned(),
+        top_origin: sommet.to_owned(),
+    })
+}
+
+/// Demande de code **sans aucune origine**, telle qu'un client `Terminal` ou
+/// `Renderer` la formule — et telle que tout client compilé avant ces champs
+/// l'émettait.
+fn code_totp_sans_origine(id: &str) -> Request {
+    Request::TotpCode(sidvault_proto::message::TotpArgs::without_origin(
+        id.to_owned(),
+    ))
+}
+
+/// **Le tableau adverse du code TOTP**, rejoué à travers le dispatch réel : les
+/// mêmes cas hostiles que le remplissage, sur le même message, avec la même
+/// réponse indistinguable.
+///
+/// Deux cas comptent plus que les autres. Le **cadre tiers dont l'origine
+/// correspond pourtant à l'entrée** est le scénario que la règle existe pour
+/// couvrir. Et **l'absence d'origine** est le comportement livré jusqu'ici : ce
+/// chemin rendait un code valide à qui ne déclarait rien du tout.
+#[tokio::test]
+async fn aucune_origine_hostile_n_obtient_de_code_totp_par_le_fil() {
+    let dir = tempfile::tempdir().unwrap();
+    ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+    let handle = spawn_actor(dir.path());
+    let id = preparer_une_entree_avec_generateur(
+        &handle,
+        &["https://github.com/login"],
+        Some("moi"),
+        "s3cr3t",
+        Some(GRAINE),
+    )
+    .await;
+
+    let mut navigateur = connecter(handle.clone(), TrustClass::Browser).await;
+
+    // 1. Voisinage lexical, rétrogradation de schéma, et tout ce qui n'est pas
+    //    une origine : refusé, et refusé pareil.
+    for hostile in [
+        "https://evil-github.com",
+        "https://github.com.evil.net",
+        "https://login.github.com",
+        "http://github.com",
+        "https://github.com@evil.net",
+        "https://github.com/",
+        "https://github.com:8443",
+        "https://github.com..",
+        "https://\u{0433}ithub.com",
+        "github.com",
+        "",
+    ] {
+        assert_eq!(
+            navigateur.call(&code_totp(hostile, &id)).await,
+            Response::Error(ErrorKind::ClientNotAllowed),
+            "origine hostile servie ou distinguée : {hostile:?}"
+        );
+    }
+
+    // 2. Le cadre d'origine tierce, dans les deux sens — y compris celui où
+    //    l'origine du cadre correspond parfaitement à l'entrée.
+    for (cadre, sommet) in [
+        ("https://github.com", "https://evil.net"),
+        ("https://evil.net", "https://github.com"),
+        ("https://github.com", "https://pages.github.com"),
+    ] {
+        assert_eq!(
+            navigateur
+                .call(&code_totp_en_cadre(cadre, sommet, &id))
+                .await,
+            Response::Error(ErrorKind::ClientNotAllowed),
+            "cadre={cadre} sommet={sommet}"
+        );
+    }
+
+    // 3. L'origine de premier niveau absente : refusée, jamais supposée égale à
+    //    celle du cadre.
+    assert_eq!(
+        navigateur
+            .call(&code_totp_en_cadre("https://github.com", "", &id))
+            .await,
+        Response::Error(ErrorKind::ClientNotAllowed)
+    );
+
+    // 4. **Aucune origine du tout.** C'est le défaut que ce jalon ferme.
+    assert_eq!(
+        navigateur.call(&code_totp_sans_origine(&id)).await,
+        Response::Error(ErrorKind::ClientNotAllowed)
+    );
+
+    // 5. Et le cas légitime marche, sans quoi les quatre précédents ne
+    //    prouveraient rien. La casse et le point final désignent le même nom
+    //    DNS : ils sont servis, exactement comme pour un mot de passe.
+    for legitime in [
+        "https://github.com",
+        "https://GitHub.CoM",
+        "https://github.com.",
+        "https://github.com:443",
+    ] {
+        match navigateur.call(&code_totp(legitime, &id)).await {
+            Response::Totp(reponse) => {
+                assert_eq!(reponse.code.len(), 6, "{legitime}");
+                assert!(
+                    reponse.code.chars().all(|c| c.is_ascii_digit()),
+                    "{legitime}"
+                );
+            }
+            autre => panic!("origine légitime refusée : {legitime:?} → {autre:?}"),
+        }
+    }
+}
+
+/// Une entrée **sans URL** ne rend jamais de code à un client `Browser`, et le
+/// refus est indistinguable de celui d'une mauvaise origine.
+///
+/// C'est le cas que l'ancien comportement servait le plus volontiers : une
+/// entrée créée à la main, portant un générateur et aucune URL, livrait son
+/// second facteur à n'importe quelle page.
+#[tokio::test]
+async fn une_entree_sans_url_ne_rend_aucun_code_a_un_navigateur() {
+    let dir = tempfile::tempdir().unwrap();
+    ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+    let handle = spawn_actor(dir.path());
+    let id = preparer_une_entree_avec_generateur(&handle, &[], Some("moi"), "s3cr3t", Some(GRAINE))
+        .await;
+
+    let mut navigateur = connecter(handle.clone(), TrustClass::Browser).await;
+    assert_eq!(
+        navigateur.call(&code_totp("https://github.com", &id)).await,
+        Response::Error(ErrorKind::ClientNotAllowed)
+    );
+
+    // La même entrée, pour le propriétaire du coffre : servie. Le second facteur
+    // n'est pas devenu illisible, il est devenu inaccessible **depuis une page**.
+    let mut terminal = connecter(handle.clone(), TrustClass::Terminal).await;
+    match terminal.call(&code_totp_sans_origine(&id)).await {
+        Response::Totp(reponse) => assert_eq!(reponse.code.len(), 6),
+        autre => panic!("le CLI doit obtenir ce code : {autre:?}"),
+    }
+}
+
+/// Les classes qui n'ont pas de page obtiennent leur code **sans origine**, et
+/// se voient refuser une origine déclarée.
+///
+/// Les deux moitiés comptent, et ce test les tient ensemble :
+///
+///  - sans origine, servi : c'est ce qui fait que `sidvault totp` et la fenêtre
+///    de bureau continuent de fonctionner. Rendre les origines obligatoires pour
+///    tout le monde aurait cassé les deux surfaces qui montrent le coffre à son
+///    propriétaire ;
+///  - avec une origine, refusé : `docs/j2a-spec.md` §5.2 tient une origine
+///    déclarée par ces classes pour **interdite**, non pour facultative. Sur le
+///    chemin du remplissage, l'interdiction est appliquée en fermant tout le
+///    message ; ici le message doit rester ouvert, donc elle se dit à la main.
+///    Ignorer l'origine plutôt que la refuser ferait d'un même champ une valeur
+///    tantôt lue tantôt jetée selon le demandeur — donc une valeur qu'un
+///    remaniement futur pourrait recommencer à honorer sans que rien ne le
+///    signale.
+#[tokio::test]
+async fn un_terminal_et_un_renderer_obtiennent_un_code_sans_origine_et_jamais_avec() {
+    let dir = tempfile::tempdir().unwrap();
+    ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+    let handle = spawn_actor(dir.path());
+    let id = preparer_une_entree_avec_generateur(
+        &handle,
+        &["https://github.com"],
+        Some("moi"),
+        "s3cr3t",
+        Some(GRAINE),
+    )
+    .await;
+
+    for classe in [TrustClass::Terminal, TrustClass::Renderer] {
+        let mut client = connecter(handle.clone(), classe).await;
+
+        match client.call(&code_totp_sans_origine(&id)).await {
+            Response::Totp(reponse) => {
+                assert_eq!(reponse.code.len(), 6, "{classe:?}");
+                assert!(reponse.seconds_remaining <= 30, "{classe:?}");
+            }
+            autre => panic!("{classe:?} doit obtenir un code sans origine : {autre:?}"),
+        }
+
+        // Une origine, même **exacte**, est refusée : ces classes n'ont pas de
+        // page, donc rien de vrai à déclarer.
+        assert_eq!(
+            client.call(&code_totp("https://github.com", &id)).await,
+            Response::Error(ErrorKind::ClientNotAllowed),
+            "{classe:?} a pu déclarer une origine"
+        );
+        // Et le sommet seul ne passe pas davantage : le contrôle porte sur les
+        // deux champs, sans quoi il suffirait de n'en remplir qu'un.
+        assert_eq!(
+            client
+                .call(&code_totp_en_cadre("", "https://github.com", &id))
+                .await,
+            Response::Error(ErrorKind::ClientNotAllowed),
+            "{classe:?} a pu déclarer un sommet"
+        );
+
+        // La connexion survit : un refus est une décision métier, jamais une
+        // violation de transport (§5.1 point 4).
+        match client.call(&code_totp_sans_origine(&id)).await {
+            Response::Totp(_) => {}
+            autre => panic!("la connexion n'a pas survécu au refus : {autre:?}"),
+        }
+    }
+}
+
+/// La symétrie entière, en un seul test : ce qu'un `Browser` obtient du mot de
+/// passe, il l'obtient du code — et ce qui lui est refusé pour l'un lui est
+/// refusé pour l'autre, avec la même erreur.
+///
+/// C'est ce que `docs/design.md` §6.2 point 6 demande, énoncé comme une égalité
+/// plutôt que comme deux listes : une divergence future entre les deux chemins
+/// fait tomber ce test, quel que soit le sens de la divergence.
+#[tokio::test]
+async fn le_code_et_le_mot_de_passe_sont_accordes_et_refuses_ensemble() {
+    let dir = tempfile::tempdir().unwrap();
+    ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+    let handle = spawn_actor(dir.path());
+    let id = preparer_une_entree_avec_generateur(
+        &handle,
+        &["https://github.com"],
+        Some("moi"),
+        "s3cr3t",
+        Some(GRAINE),
+    )
+    .await;
+
+    let mut navigateur = connecter(handle.clone(), TrustClass::Browser).await;
+    for (cadre, sommet) in [
+        ("https://github.com", "https://github.com"),
+        ("https://github.com", "https://evil.net"),
+        ("https://evil-github.com", "https://evil-github.com"),
+        ("http://github.com", "http://github.com"),
+        ("https://github.com", ""),
+        ("", ""),
+    ] {
+        let remplissage = navigateur.call(&remplir_en_cadre(cadre, sommet, &id)).await;
+        let code = navigateur
+            .call(&code_totp_en_cadre(cadre, sommet, &id))
+            .await;
+
+        let remplissage_servi = matches!(remplissage, Response::Secret(_));
+        let code_servi = matches!(code, Response::Totp(_));
+        assert_eq!(
+            remplissage_servi, code_servi,
+            "cadre={cadre:?} sommet={sommet:?} : mot de passe servi={remplissage_servi}, \
+             code servi={code_servi} — les deux chemins ont divergé"
+        );
+        if !remplissage_servi {
+            assert_eq!(
+                remplissage, code,
+                "cadre={cadre:?} sommet={sommet:?} : deux refus différents"
+            );
+        }
+    }
+}
+
+/// Un code demandé sur un coffre verrouillé est refusé comme tout message
+/// exigeant l'état déverrouillé, et **avant** que la classe ou l'origine n'entre
+/// en jeu : `NoVault` et `Locked` ne se distinguent jamais.
+#[tokio::test]
+async fn un_code_totp_sur_coffre_verrouille_est_refuse_sans_regarder_l_origine() {
+    let dir = tempfile::tempdir().unwrap();
+    ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+    let handle = spawn_actor(dir.path());
+    let id = preparer_une_entree_avec_generateur(
+        &handle,
+        &["https://github.com"],
+        None,
+        "s3cr3t",
+        Some(GRAINE),
+    )
+    .await;
+
+    let mut terminal = connecter(handle.clone(), TrustClass::Terminal).await;
+    assert_eq!(terminal.call(&Request::Lock).await, Response::Ok);
+
+    let mut navigateur = connecter(handle.clone(), TrustClass::Browser).await;
+    // Une origine hostile **et** un coffre verrouillé : c'est le verrouillage qui
+    // répond, sinon un client apprendrait l'état du coffre par la forme du refus.
+    assert_eq!(
+        navigateur.call(&code_totp("https://evil.net", &id)).await,
+        Response::Error(ErrorKind::VaultLocked)
+    );
+    // Et une origine déclarée par un `Terminal`, elle aussi, cède le pas.
+    assert_eq!(
+        terminal.call(&code_totp("https://github.com", &id)).await,
+        Response::Error(ErrorKind::VaultLocked)
+    );
+}
+
+/// Une entrée **sans générateur** rend `EntryNotFound` une fois l'origine
+/// acceptée, jamais un refus d'origine : les deux se distinguent, et cette
+/// distinction n'apprend rien qu'un `ListEntries` — ouvert à `Browser` — ne dise
+/// déjà par `has_totp`.
+#[tokio::test]
+async fn une_entree_sans_generateur_se_distingue_d_un_refus_d_origine() {
+    let dir = tempfile::tempdir().unwrap();
+    ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+    let handle = spawn_actor(dir.path());
+    let id = preparer_une_entree(&handle, &["https://github.com"], Some("moi"), "s3cr3t").await;
+
+    let mut navigateur = connecter(handle.clone(), TrustClass::Browser).await;
+    assert_eq!(
+        navigateur.call(&code_totp("https://github.com", &id)).await,
+        Response::Error(ErrorKind::EntryNotFound)
+    );
+    assert_eq!(
+        navigateur.call(&code_totp("https://evil.net", &id)).await,
+        Response::Error(ErrorKind::ClientNotAllowed)
+    );
+    // Un identifiant inconnu est traité avant toute comparaison d'origine, comme
+    // pour le remplissage.
+    assert_eq!(
+        navigateur
+            .call(&code_totp("https://github.com", "pas-un-identifiant"))
+            .await,
+        Response::Error(ErrorKind::EntryNotFound)
+    );
 }

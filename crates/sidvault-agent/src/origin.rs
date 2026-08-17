@@ -108,6 +108,30 @@
 //! Une origine de premier niveau absente est **refusée**, jamais supposée
 //! égale à celle du cadre : la supposer offrirait à tout client un
 //! contournement gratuit consistant à omettre le champ.
+//!
+//! # Ces sept règles gouvernent **deux** messages, et pas un seul
+//!
+//! `FillCredential` d'abord, `TotpCode` ensuite — ce dernier depuis que
+//! `docs/design.md` §6.2 point 6 a été implémenté. Rien n'est spécialisé pour
+//! l'un ou pour l'autre : c'est [`verdict`], le même appel avec les mêmes
+//! entrées, qui décide dans les deux cas. Il n'existe **pas** de second
+//! comparateur, plus permissif, réservé au code à usage unique, et il ne doit
+//! jamais en exister — le nom des types de ce module (`FillVerdict`,
+//! `FillRefusal`) dit d'où ils viennent, pas à quoi ils se limitent.
+//!
+//! La raison de cette symétrie tient en une phrase : **c'est le code, et non la
+//! graine, qui sert à se connecter.** Protéger la graine — `RevealTotpConfig`
+//! est fermé à la classe `Browser` — tout en distribuant les codes revenait à
+//! verrouiller la porte en laissant les clés sur le palier. `ListEntries` étant
+//! lui aussi ouvert à `Browser`, un client de cette classe pouvait énumérer le
+//! coffre puis réclamer le second facteur vivant de chaque entrée, en continu.
+//!
+//! Ce que ce module ne décide pas, en revanche, c'est **quelles classes doivent
+//! déclarer une origine**. Il ne connaît pas `TrustClass` et n'a pas à le
+//! connaître : une origine obligatoire pour `Browser` et interdite pour
+//! `Terminal` et `Renderer` (`docs/j2a-spec.md` §5.2) est une règle sur le
+//! demandeur, pas sur les origines, et elle vit là où la classe est connue —
+//! `crate::actor`.
 
 /// Origine canonique : un schéma, un hôte, un port. Rien d'autre — jamais un
 /// chemin, jamais une requête, jamais un fragment.
@@ -149,7 +173,7 @@ impl Origin {
 /// Raison d'un refus de remplissage.
 ///
 /// Sert le **journal local** de l'agent, jamais la réponse au demandeur :
-/// `sidvault_proto::ErrorKind::ClientNotAllowed` est la même dans les quatre
+/// `sidvault_proto::ErrorKind::ClientNotAllowed` est la même dans les six
 /// cas, pour qu'une page hostile ne cartographie pas la règle par essais
 /// successifs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -633,6 +657,120 @@ mod tests {
         }
     }
 
+    /// **Le même tableau, lu du point de vue du code TOTP** (`docs/design.md`
+    /// §6.2 point 6).
+    ///
+    /// Il n'y a **rien à spécialiser** : `TotpCode` est arbitré par le même
+    /// [`verdict`], et ce test le prouve en réclamant, pour chaque cas hostile,
+    /// une égalité **avec le verdict du remplissage** plutôt qu'un simple refus.
+    /// C'est ce qui le rend utile plutôt que redondant : le jour où quelqu'un
+    /// écrirait un second comparateur pour le code — plus permissif, « parce
+    /// qu'un code périme en trente secondes » — cette égalité tomberait.
+    ///
+    /// Le nom des cas est celui de la consigne de ce jalon, et deux d'entre eux
+    /// ne sont **pas** des refus : un point final unique et une variation de
+    /// casse désignent le **même** nom DNS et la même origine (décisions 3 et 4
+    /// en tête de module). Ils figurent ici parce que le code doit se comporter
+    /// exactement comme le mot de passe — refuser ce que le mot de passe refuse,
+    /// **et servir ce qu'il sert**. Un matcher qui refuserait tout serait « sûr »
+    /// et inutilisable.
+    #[test]
+    fn le_code_totp_est_arbitre_par_le_meme_verdict_que_le_mot_de_passe() {
+        const ENREGISTREE: &[&str] = &["https://github.com"];
+        const SOMMET: &str = "https://github.com";
+
+        // Chaque ligne : cadre, sommet, URLs de l'entrée, verdict attendu.
+        let cas: &[(&str, &str, &[&str], FillVerdict)] = &[
+            // Voisinage lexical : le cœur du hameçonnage par nom de domaine.
+            (
+                "https://evil-github.com",
+                "https://evil-github.com",
+                ENREGISTREE,
+                FillVerdict::Refused(FillRefusal::DifferentOrigin),
+            ),
+            (
+                "https://github.com.evil.net",
+                "https://github.com.evil.net",
+                ENREGISTREE,
+                FillVerdict::Refused(FillRefusal::DifferentOrigin),
+            ),
+            // Point final : **un** est la forme absolue du même nom, donc servi ;
+            // **deux** laissent une étiquette vide, donc refusés.
+            (
+                "https://github.com.",
+                "https://github.com.",
+                ENREGISTREE,
+                FillVerdict::Allowed,
+            ),
+            (
+                "https://github.com..",
+                "https://github.com..",
+                ENREGISTREE,
+                FillVerdict::Refused(FillRefusal::UnreadableOrigin),
+            ),
+            // Variation de casse : la même origine, servie.
+            (
+                "https://GitHub.CoM",
+                "https://GITHUB.com",
+                ENREGISTREE,
+                FillVerdict::Allowed,
+            ),
+            // Rétrogradation de schéma contre une entrée en https.
+            (
+                "http://github.com",
+                "http://github.com",
+                ENREGISTREE,
+                FillVerdict::Refused(FillRefusal::SchemeNotHttps),
+            ),
+            // Cadre tiers dont l'origine correspond pourtant à l'entrée : le
+            // contrôle porte sur le contexte de la demande, et précède la
+            // comparaison au coffre.
+            (
+                "https://github.com",
+                "https://evil.net",
+                ENREGISTREE,
+                FillVerdict::Refused(FillRefusal::ThirdPartyFrame),
+            ),
+            // Origine de premier niveau absente : refusée, jamais supposée.
+            (
+                "https://github.com",
+                "",
+                ENREGISTREE,
+                FillVerdict::Refused(FillRefusal::MissingTopOrigin),
+            ),
+            // Entrée sans URL exploitable : aucun code, jamais.
+            (
+                "https://github.com",
+                SOMMET,
+                &[],
+                FillVerdict::Refused(FillRefusal::NoStoredUrl),
+            ),
+            // Aucune origine du tout — le cas du client compilé avant ces
+            // champs, ou de celui qui les omet exprès.
+            (
+                "",
+                "",
+                ENREGISTREE,
+                FillVerdict::Refused(FillRefusal::UnreadableOrigin),
+            ),
+            // Et le cas qui doit marcher, sans quoi le reste ne prouverait rien.
+            (
+                "https://github.com",
+                SOMMET,
+                ENREGISTREE,
+                FillVerdict::Allowed,
+            ),
+        ];
+
+        for (cadre, sommet, stockees, attendu) in cas {
+            let rendu = verdict(cadre, sommet, &urls(stockees));
+            assert_eq!(
+                rendu, *attendu,
+                "cadre={cadre:?} sommet={sommet:?} stockées={stockees:?}"
+            );
+        }
+    }
+
     /// Le pendant du test ci-dessus : les formes qui **doivent** remplir. Un
     /// matcher qui refuse tout serait « sûr » et inutilisable, et ce test
     /// est ce qui empêche d'y arriver par excès de zèle.
@@ -830,6 +968,8 @@ mod tests {
             FillRefusal::SchemeNotHttps,
             FillRefusal::NoStoredUrl,
             FillRefusal::DifferentOrigin,
+            FillRefusal::ThirdPartyFrame,
+            FillRefusal::MissingTopOrigin,
         ] {
             let libelle = raison.as_str();
             assert!(libelle.starts_with("refusé"), "{libelle}");

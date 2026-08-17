@@ -18,7 +18,8 @@
 //!
 //! # Une liste fermée de messages relayables
 //!
-//! Sept messages passent, et pas un de plus. Ce n'est pas une commodité : la
+//! Six messages passent, et pas un de plus — c'est le compte que vérifie
+//! `les_six_messages_relayables_se_traduisent`. Ce n'est pas une commodité : la
 //! classe `Browser` n'a le droit ni de `RevealSecret`, ni de `Unlock`, ni de
 //! `DeleteEntry` (`sidvault_proto::policy`), et un relais qui transmettrait
 //! ces demandes se contenterait de faire dire non à l'agent — tout en offrant
@@ -159,7 +160,20 @@ pub fn requete_agent(kind: &str, args: Option<&RawValue>) -> Result<Request, &'s
         "RequestUnlockWindow" => Ok(Request::RequestUnlockWindow),
 
         "ListEntries" => Ok(Request::ListEntries(champs::<ListArgs>(args)?)),
+
+        // `TotpCode` porte désormais **deux origines**, exactement comme
+        // `FillCredential`, et pour la même raison : un code à usage unique est
+        // le second facteur, donc l'agent le soumet aux mêmes règles d'origine
+        // pour la classe `Browser` (`docs/design.md` §6.2 point 6). Elles
+        // traversent ici **telles quelles**, comme celles du remplissage — ce
+        // relais ne les compare pas, ne les normalise pas, n'en comble aucune.
+        //
+        // Les deux champs sont `#[serde(default)]` côté protocole : une requête
+        // qui les omet traverse donc avec deux chaînes vides, et c'est l'agent
+        // qui la refuse. Combler ici offrirait précisément le contournement que
+        // ces champs existent pour fermer.
         "TotpCode" => Ok(Request::TotpCode(champs::<TotpArgs>(args)?)),
+
         "CreateEntry" => Ok(Request::CreateEntry(champs::<EntryDraft>(args)?)),
 
         // `UpdateEntry` est **délibérément absent**, et son absence est une
@@ -443,7 +457,13 @@ mod tests {
                 "ListEntries",
                 Some(r#"{"folder":null,"tag":null,"search":null}"#.to_owned()),
             ),
-            ("TotpCode", Some(r#"{"id":"0102"}"#.to_owned())),
+            (
+                "TotpCode",
+                Some(
+                    r#"{"id":"0102","origin":"https://exemple.fr","top_origin":"https://exemple.fr"}"#
+                        .to_owned(),
+                ),
+            ),
             (
                 "FillCredential",
                 Some(
@@ -555,6 +575,49 @@ mod tests {
         };
         assert_eq!(args.origin, "http://EXEMPLE.fr.");
         assert_eq!(args.top_origin, "https://autre.invalid");
+    }
+
+    /// Les deux origines d'un `TotpCode` traversent comme celles d'un
+    /// remplissage : **sans être touchées**, et une origine omise reste vide.
+    ///
+    /// C'est la même propriété, sur le message qui protège le second facteur
+    /// (`docs/design.md` §6.2 point 6). Le relais n'a pas à juger : combler
+    /// `top_origin` depuis `origin` offrirait à qui l'aurait lancé le
+    /// contournement consistant à omettre le champ, et corriger une origine
+    /// hostile déplacerait la décision de sécurité vers le composant le moins
+    /// fiable.
+    #[test]
+    fn les_origines_d_un_code_totp_traversent_sans_etre_touchees() {
+        let brut = RawValue::from_string(
+            r#"{"id":"0102","origin":"http://EXEMPLE.fr.","top_origin":"https://autre.invalid"}"#
+                .to_owned(),
+        )
+        .unwrap();
+        let Request::TotpCode(args) = requete_agent("TotpCode", Some(&brut)).unwrap() else {
+            panic!("mauvaise variante");
+        };
+        assert_eq!(args.origin, "http://EXEMPLE.fr.");
+        assert_eq!(args.top_origin, "https://autre.invalid");
+
+        // Une requête d'un client compilé avant ces champs : elle traverse, et
+        // c'est l'agent qui refuse — le relais ne devine rien.
+        let brut = RawValue::from_string(r#"{"id":"0102"}"#.to_owned()).unwrap();
+        let Request::TotpCode(args) = requete_agent("TotpCode", Some(&brut)).unwrap() else {
+            panic!("mauvaise variante");
+        };
+        assert_eq!(args.id, "0102");
+        assert_eq!(args.origin, "");
+        assert_eq!(args.top_origin, "");
+
+        // Et un cadre sans sommet ne comble pas le sommet.
+        let brut =
+            RawValue::from_string(r#"{"id":"0102","origin":"https://exemple.fr"}"#.to_owned())
+                .unwrap();
+        let Request::TotpCode(args) = requete_agent("TotpCode", Some(&brut)).unwrap() else {
+            panic!("mauvaise variante");
+        };
+        assert_eq!(args.origin, "https://exemple.fr");
+        assert_eq!(args.top_origin, "");
     }
 
     #[test]

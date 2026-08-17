@@ -122,13 +122,36 @@ pub fn is_allowed(kind: RequestKind, class: TrustClass) -> bool {
         // d'usage, jamais la matière qui la fabrique.
         K::RevealTotpConfig => matches!(class, C::Terminal | C::Renderer),
 
+        // **Ouvert aux trois classes, et cette ouverture est désormais
+        // conditionnelle — mais la condition ne vit pas dans cette table.**
+        //
+        // Un remplissage automatique a besoin du code, donc fermer ce message à
+        // `Browser` fermerait l'usage. Mais un code à usage unique est le second
+        // facteur d'authentification : c'est lui, et non la graine, qui sert à se
+        // connecter. Servi sans condition, il faisait de l'agent un oracle à
+        // seconds facteurs pour un client `Browser`, qui obtient déjà les
+        // identifiants d'entrée par `ListEntries`.
+        //
+        // La correction est la symétrie avec `FillCredential`, et elle est
+        // **inexprimable ici** : cette table est indexée par type de message et
+        // par classe, et ne voit ni les champs de la requête, ni les URLs de
+        // l'entrée. C'est donc `sidvault_agent::actor::handle_totp` qui, pour un
+        // client `Browser` et pour lui seul, applique
+        // `sidvault_agent::origin::verdict` avant de rendre un code — les mêmes
+        // règles, le même refus, que pour un mot de passe (`docs/design.md` §6.2
+        // point 6).
+        //
+        // Resserrer cette ligne à `Terminal | Renderer` serait donc une erreur
+        // de diagnostic : cela ne protégerait pas mieux le code, cela
+        // supprimerait le remplissage du second facteur.
+        K::TotpCode => true,
+
         // Ouverts à toutes les classes.
         K::Hello
         | K::Status
         | K::Lock
         | K::ListEntries
         | K::ListKeyslots
-        | K::TotpCode
         | K::GeneratePassword
         | K::GeneratePassphrase
         | K::CreateEntry
@@ -304,6 +327,37 @@ mod tests {
         // `is_terminal_only`, qui ne parle que du mot de passe maître et du
         // fichier-clé.
         assert!(!is_terminal_only(RequestKind::RevealTotpConfig));
+    }
+
+    /// `TotpCode` reste ouvert aux **trois** classes, et ce test existe pour que
+    /// personne ne « corrige » l'asymétrie du second facteur en le fermant à
+    /// `Browser` : cela ne protégerait pas le code, cela supprimerait le
+    /// remplissage du second facteur, qui est la raison d'être du message.
+    ///
+    /// Ce que la fermeture d'un message ne peut pas exprimer — un contrôle
+    /// d'origine — est appliqué par l'agent, pour la seule classe `Browser`
+    /// (`sidvault_agent::actor::handle_totp`, `docs/design.md` §6.2 point 6).
+    /// Cette table est indexée par message et par classe : elle ne voit ni les
+    /// champs de la requête, ni les URLs de l'entrée, donc elle ne peut pas
+    /// porter cette décision.
+    #[test]
+    fn le_code_totp_reste_ouvert_aux_trois_classes_et_sa_condition_vit_ailleurs() {
+        for classe in TrustClass::ALL {
+            assert!(
+                is_allowed(RequestKind::TotpCode, classe),
+                "{classe:?} doit pouvoir demander un code TOTP : la restriction \
+                 est un contrôle d'origine côté agent, pas une fermeture de message"
+            );
+        }
+        // Le code ne voyage que de l'agent vers le client : ce message ne porte
+        // ni mot de passe maître ni fichier-clé, donc il n'est pas réservé à
+        // `Terminal` au sens de `is_terminal_only`.
+        assert!(!is_terminal_only(RequestKind::TotpCode));
+        // Et il exige un coffre ouvert, comme le remplissage.
+        assert_eq!(
+            required_state(RequestKind::TotpCode),
+            RequiredState::Unlocked
+        );
     }
 
     /// Exactement les classes qui peuvent **écrire** un générateur

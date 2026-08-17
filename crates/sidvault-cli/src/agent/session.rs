@@ -156,8 +156,15 @@ impl AgentSession {
     /// Code TOTP courant d'une entrée. `Ok(None)` si elle ne porte pas de
     /// générateur — même indistinction que [`AgentSession::reveal`], levée par
     /// la même raison.
+    ///
+    /// **Sans origine, et ce n'est pas un oubli.** Depuis que `TotpCode` porte
+    /// les deux origines exigées par `docs/design.md` §6.2 point 6, l'agent les
+    /// impose à la classe `Browser` et les **interdit** aux classes `Terminal` et
+    /// `Renderer` (`docs/j2a-spec.md` §5.2). Ce client est de classe `Terminal` :
+    /// il n'a aucune page dont il pourrait déclarer l'origine, et une origine
+    /// écrite ici ferait refuser la demande — ce qui est le comportement voulu.
     pub fn totp_code(&mut self, id: &str) -> Result<Option<(String, u32)>, CliError> {
-        let requete = Request::TotpCode(TotpArgs { id: id.to_owned() });
+        let requete = Request::TotpCode(TotpArgs::without_origin(id.to_owned()));
         match self.appeler(requete)? {
             Response::Totp(reponse) => Ok(Some((reponse.code, reponse.seconds_remaining))),
             Response::Error(ErrorKind::EntryNotFound) => Ok(None),

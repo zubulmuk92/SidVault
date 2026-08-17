@@ -372,6 +372,11 @@ describe("code à usage unique — le même chemin, pour la même raison", () =>
     // de passe (docs/design.md §6.2 point 6).
     assert.equal(navigateur.texteDesEnvois().includes(code), false);
     riensSecretVersLesCadres(navigateur);
+
+    // Et ce succès n'est plus gratuit : le faux agent applique désormais à
+    // `TotpCode` le même verdict d'origine qu'à `FillCredential`, donc ce code
+    // n'a pu être servi que parce que le service worker a déclaré les deux
+    // origines. Le test suivant en fait la démonstration en sens inverse.
   });
 
   it("n'autorise le code que pour l'entrée cliquée", async () => {
@@ -402,6 +407,67 @@ describe("code à usage unique — le même chemin, pour la même raison", () =>
     });
     assert.equal(bonne.ok, true);
     assert.match(bonne.code, /^[0-9]{6}$/);
+  });
+
+  /*
+   * **Ce test est le discriminant du point 6 de docs/design.md §6.2.**
+   *
+   * L'agent — et donc le faux agent, qui l'imite à la lettre — vérifie
+   * maintenant l'origine d'un `TotpCode` **avant** de regarder si l'entrée porte
+   * un générateur. Les deux issues se distinguent donc, et c'est exactement ce
+   * qui rend ce test capable de voir ce qu'aucun autre ne voit :
+   *
+   *  - origines acceptées, entrée sans générateur → `EntryNotFound` ;
+   *  - origines absentes ou refusées → `ClientNotAllowed`.
+   *
+   * Un service worker qui aurait oublié de déclarer les deux origines — comme il
+   * le faisait avant ce jalon, `TotpCode` ne portant qu'un identifiant d'entrée —
+   * obtiendrait donc ici le second texte. C'est la preuve, par le comportement et
+   * non par la lecture du code, que la demande part avec ses origines.
+   */
+  it("déclare les deux origines : une entrée sans générateur répond « introuvable », pas « refusé »", async () => {
+    const navigateur = await prepare();
+    navigateur.ajouterCadre({ tabId: 1, frameId: 0, champs: champsAvecCodeUnique() });
+
+    // `sansTotp` est enregistrée sur l'origine de l'onglet, et ne porte aucun
+    // générateur : l'origine passe, le générateur manque.
+    const reponse = await navigateur.fenetre({
+      sujet: "codeTotp",
+      tabId: 1,
+      url: URL_ONGLET,
+      id: ENTREES.sansTotp,
+    });
+
+    assert.equal(reponse.ok, false);
+    assert.equal(reponse.texte, texteEchec("EntryNotFound"));
+    assert.notEqual(
+      reponse.texte,
+      texteEchec("ClientNotAllowed"),
+      "un refus d'origine ici voudrait dire que les origines ne sont pas parties",
+    );
+    riensSecretVersLesCadres(navigateur);
+  });
+
+  /*
+   * Le pendant : une entrée qui porte bien un générateur mais dont l'origine
+   * enregistrée n'est pas celle de l'onglet. Le code est refusé, et il l'est par
+   * **l'agent**, sur la même règle que le mot de passe — pas par la garde de
+   * l'extension, qui n'aurait rien à reprocher à une entrée de la liste.
+   */
+  it("ne rend aucun code pour une entrée dont l'origine ne correspond pas", async () => {
+    const navigateur = await prepare();
+    navigateur.ajouterCadre({ tabId: 1, frameId: 0, champs: champsAvecCodeUnique() });
+
+    const reponse = await navigateur.fenetre({
+      sujet: "codeTotp",
+      tabId: 1,
+      url: URL_ONGLET,
+      id: ENTREES.sousDomaine,
+    });
+
+    assert.equal(reponse.ok, false);
+    assert.equal(reponse.texte, texteEchec("ClientNotAllowed"));
+    riensSecretVersLesCadres(navigateur);
   });
 });
 

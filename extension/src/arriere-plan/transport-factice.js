@@ -22,6 +22,10 @@
  *    anti-hameçonnage, et elle vit dans l'agent : l'imiter ici permet de
  *    vérifier que l'extension se comporte correctement quand elle se fait
  *    refuser ;
+ *  - `TotpCode` subit **le même contrôle, par le même code** (`refusDOrigine`),
+ *    depuis que docs/design.md §6.2 point 6 est implémenté côté agent. Un faux
+ *    agent qui rendrait un code sans regarder l'origine laisserait passer, en
+ *    test, une extension qui oublie de la déclarer ;
  *  - un refus d'origine rend `ClientNotAllowed`, **la même erreur pour les
  *    quatre raisons de refus**, comme l'agent le fait à dessein pour qu'une page
  *    hostile ne cartographie pas la règle par essais successifs. Le faux agent
@@ -93,6 +97,47 @@ function origineDe(url) {
 }
 
 /**
+ * Le verdict d'origine, **une seule fois pour les deux messages qui le
+ * subissent** — `FillCredential` et `TotpCode`.
+ *
+ * C'est la forme qu'a l'agent : `sidvault_agent::origin::verdict` est appelé par
+ * `handle_fill_credential` et par `handle_totp`, et il n'existe pas de second
+ * comparateur, plus permissif, réservé au code à usage unique. Écrire ici deux
+ * copies du même contrôle serait le meilleur moyen de les laisser diverger.
+ *
+ * @returns {null | {ok: false, error: string}} `null` si l'origine est acceptée.
+ */
+function refusDOrigine(args, entree) {
+  const cadre = origineDe(String(args.origin ?? ""));
+
+  /*
+   * Règle 7 de `sidvault_agent::origin` : rien n'est servi dans une iframe
+   * d'origine tierce. Elle porte sur le **contexte de la demande** et précède
+   * donc la comparaison au coffre — une iframe `demo.sidvault.invalid` incrustée
+   * dans une page tierce est refusée même si son origine correspond parfaitement
+   * à l'entrée.
+   *
+   * Et une origine de premier niveau **absente est refusée**, jamais supposée
+   * égale à celle du cadre : la supposer offrirait un contournement gratuit
+   * consistant à omettre le champ.
+   */
+  const sommetBrut = typeof args.top_origin === "string" ? args.top_origin : "";
+  if (sommetBrut.length === 0) return { ok: false, error: "ClientNotAllowed" };
+  const sommet = origineDe(sommetBrut);
+  if (sommet === null || cadre === null || sommet !== cadre) {
+    return { ok: false, error: "ClientNotAllowed" };
+  }
+
+  // **La défense anti-hameçonnage, imitée telle qu'elle vit dans l'agent :
+  // correspondance exacte de l'origine, ou rien.** Le refus est
+  // `ClientNotAllowed`, indistinguable des autres raisons de refus.
+  const exacte = entree.urls.some((u) => origineDe(u) === cadre);
+  if (!exacte) return { ok: false, error: "ClientNotAllowed" };
+
+  return null;
+}
+
+/**
  * Crée un faux agent.
  *
  * @param {{etat?: string, delai?: number}} options
@@ -159,31 +204,8 @@ export function creerTransportFactice(options = {}) {
         // ce qui reste caché est le seul fait qui compte.
         if (!entree) return { ok: false, error: "EntryNotFound" };
 
-        const cadre = origineDe(String(args.origin ?? ""));
-
-        /*
-         * Règle 7 de `sidvault_agent::origin` : aucun remplissage dans une iframe
-         * d'origine tierce. Elle porte sur le **contexte de la demande** et
-         * précède donc la comparaison au coffre — une iframe `demo.sidvault.invalid`
-         * incrustée dans une page tierce est refusée même si son origine
-         * correspond parfaitement à l'entrée.
-         *
-         * Et une origine de premier niveau **absente est refusée**, jamais
-         * supposée égale à celle du cadre : la supposer offrirait un
-         * contournement gratuit consistant à omettre le champ.
-         */
-        const sommetBrut = typeof args.top_origin === "string" ? args.top_origin : "";
-        if (sommetBrut.length === 0) return { ok: false, error: "ClientNotAllowed" };
-        const sommet = origineDe(sommetBrut);
-        if (sommet === null || cadre === null || sommet !== cadre) {
-          return { ok: false, error: "ClientNotAllowed" };
-        }
-
-        // **La défense anti-hameçonnage, imitée telle qu'elle vit dans l'agent :
-        // correspondance exacte de l'origine, ou rien.** Le refus est
-        // `ClientNotAllowed`, indistinguable des autres raisons de refus.
-        const exacte = entree.urls.some((u) => origineDe(u) === cadre);
-        if (!exacte) return { ok: false, error: "ClientNotAllowed" };
+        const refus = refusDOrigine(args, entree);
+        if (refus !== null) return refus;
 
         if (typeof entree._motDePasse !== "string" || entree._motDePasse.length === 0) {
           return { ok: false, error: "EntryNotFound" };
@@ -202,6 +224,24 @@ export function creerTransportFactice(options = {}) {
         if (etat !== ETATS.deverrouille) return { ok: false, error: "VaultLocked" };
         const entree = entrees.find((e) => e.id === args.id);
         if (!entree) return { ok: false, error: "EntryNotFound" };
+
+        /*
+         * **Le même verdict d'origine que le remplissage, appelé au même
+         * endroit de la séquence** (docs/design.md §6.2 point 6).
+         *
+         * Ce n'était pas le cas, et ce n'était pas non plus le cas dans l'agent :
+         * `TotpCode` ne portait qu'un identifiant d'entrée. Or c'est le code, et
+         * non la graine, qui sert à se connecter — un faux agent qui rendrait un
+         * code sans vérifier l'origine laisserait passer, en test, une extension
+         * qui oublie de la déclarer, et le défaut ne se verrait qu'une fois
+         * l'agent réel en face.
+         *
+         * Il vient **avant** la lecture du générateur, comme dans l'agent : un
+         * refus d'origine n'a alors rien touché du corps secret de l'entrée.
+         */
+        const refus = refusDOrigine(args, entree);
+        if (refus !== null) return refus;
+
         if (!entree.has_totp) return { ok: false, error: "EntryNotFound" };
         // Aucune cryptographie : un nombre qui change avec l'horloge, pour que
         // l'enchaînement soit visible. Un vrai TOTP est calculé par l'agent.

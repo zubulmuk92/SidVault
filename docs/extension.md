@@ -189,6 +189,10 @@ FillCredential → { "origin": "https://exemple.fr",
                ← { "kind": "Secret", "field": "Password",
                    "value": "<mot de passe>", "username": "camille" | null }
 
+TotpCode       → { "id": "0102…0f10", "origin": "https://exemple.fr",
+                   "top_origin": "https://exemple.fr" }
+               ← { "kind": "Totp", "code": "123456", "seconds_remaining": 12 }
+
 ListEntries    → { "folder": null, "tag": null, "search": null }
                ← { "kind": "Entries", "entries": [ /* EntrySummary */ ] }
 
@@ -243,10 +247,11 @@ ne porte même pas de quoi savoir si une note existe : seul `has_totp` est expos
 
 Conséquence tirée : **l'extension ne modifie aucune entrée existante.** Voir §9.
 
-**3. Un refus d'origine est indistinguable des trois autres refus.** L'agent rend
-`ClientNotAllowed` pour ses quatre raisons de refus — origine illisible, origine
-non HTTPS, entrée sans URL exploitable, origine différente — afin qu'une page
-hostile ne cartographie pas la règle par essais successifs. Le texte affiché par
+**3. Un refus d'origine est indistinguable des cinq autres refus.** L'agent rend
+`ClientNotAllowed` pour ses six raisons de refus — origine illisible, origine non
+HTTPS, entrée sans URL exploitable, origine différente, cadre d'origine tierce,
+origine de premier niveau non déclarée — afin qu'une page hostile ne cartographie
+pas la règle par essais successifs. Le texte affiché par
 l'extension le dit donc comme tel : il nomme la cause la plus probable en
 précisant que c'est une probabilité, au lieu de rendre le texte général de
 `ClientNotAllowed` (« l'agent refuse cette opération à une extension »), qui
@@ -274,9 +279,24 @@ iframe tierce en se contentant de sauter sa propre vérification.
 
 L'extension calcule `top_origin` dans son service worker, depuis l'URL de
 l'onglet, et jamais depuis un contenu que la page contrôle. `origin`, lui, ne
-peut venir que du cadre lui-même. Une `top_origin` absente est **refusée** par
-l'agent, jamais supposée égale à celle du cadre : la supposer offrirait le
-contournement consistant à omettre le champ.
+peut venir que du cadre lui-même — `sender.origin`, que Chrome remplit. Une
+`top_origin` absente est **refusée** par l'agent, jamais supposée égale à celle
+du cadre : la supposer offrirait le contournement consistant à omettre le champ.
+
+**Et cela vaut désormais pour le code à usage unique aussi.** `TotpCode` porte les
+deux mêmes origines, le service worker les remplit de la même façon, et l'agent
+leur applique le même verdict pour la classe `Browser` (`docs/design.md` §6.2
+point 6). C'était le dernier endroit où une moitié de la défense vivait seule dans
+l'extension : le registre d'autorisations (§6) contraint les cadres d'une page,
+jamais un client qui parlerait au relais à sa place, et le message ne portant
+alors qu'un identifiant d'entrée, l'agent rendait un code sans rien vérifier.
+`ListEntries` livrant déjà l'inventaire à la même classe, ce chemin donnait le
+second facteur de chaque entrée du coffre. Un code périme en trente secondes,
+mais c'est lui — et non la graine — qui sert à se connecter.
+
+Le faux agent de développement (`transport-factice.js`) applique les deux
+contrôles par **le même code** (`refusDOrigine`), pour la même raison que l'agent :
+deux copies du même contrôle sont le meilleur moyen de les laisser diverger.
 
 ### Ce qui n'est jamais envoyé
 
@@ -426,7 +446,12 @@ est le minimum qu'il impose, et tout le reste est refermé.
 11. La fenêtre apprend ce qui a été rempli — jamais ce qui a été écrit.
 
 Le code TOTP suit exactement le même chemin, pour la même raison : c'est le code,
-et non la graine, qui sert à se connecter (`docs/design.md` §6.2 point 6).
+et non la graine, qui sert à se connecter (`docs/design.md` §6.2 point 6). Et
+depuis que ce point est implémenté côté agent, il suit le même chemin **jusque
+dans ce qu'il déclare** : la demande `TotpCode` porte les deux origines, remplies
+comme celles d'un remplissage — `top_origin` depuis l'URL de l'onglet, `origin`
+depuis `sender` — et l'agent la refuse si elles ne conviennent pas. Le service
+worker n'est donc plus le seul à tenir cette règle pour le second facteur.
 
 ### Les mots de passe et la console
 
@@ -875,6 +900,14 @@ Ce qui est couvert :
   n'interroge pas le coffre, et le code TOTP. À chaque test, tout ce qui est passé
   à `chrome.tabs.sendMessage` est fouillé à la recherche du mot de passe de
   démonstration ;
+- **les deux origines de `TotpCode`, prouvées par le comportement et non par la
+  lecture du code.** Le faux agent vérifie l'origine d'une demande de code
+  **avant** de regarder si l'entrée porte un générateur, exactement comme l'agent :
+  les deux issues se distinguent donc, et une entrée sans générateur sur la bonne
+  origine répond « introuvable » là où une demande sans origine répondrait
+  « refusé ». Un service worker qui aurait oublié de déclarer ses origines — ce
+  qu'il faisait avant ce jalon — échoue sur ce test. Le pendant est là aussi : une
+  entrée à générateur enregistrée sur une autre origine ne rend aucun code ;
 - **la garde structurelle** — le constructeur de messages vers la page refuse tout
   sujet hors liste, laisse tomber tout champ hors gabarit (un mot de passe glissé
   dans l'appel n'arrive nulle part), contraint la forme de chaque valeur, et ne
@@ -939,15 +972,18 @@ addition au protocole ou un composant qui n'existe pas.
 - ~~**L'amendement de `docs/design.md` §6.2 point 1**~~ — **fait** : le document
   liant prescrit l'égalité exacte de l'hôte, comme l'agent et l'extension
   l'appliquaient déjà (§8).
-- **Une origine sur `TotpCode`, pour la classe `Browser`.** `docs/design.md` §6.2
-  point 6 l'exige et dit lui-même que le code livré ne l'applique pas encore : le
-  message ne porte qu'un identifiant d'entrée, aucune origine, et l'agent ne fait
-  donc aucune vérification avant de rendre un code — alors que `ListEntries` livre
-  déjà l'inventaire à la même classe. L'extension a posé sa moitié de la défense
-  (un code n'est réclamable que pour l'entrée du clic, une fois, dix secondes, par
-  un cadre dont l'origine est celle de l'onglet), mais **une moitié n'est pas la
-  défense** : elle contraint les cadres d'une page, pas un client qui parlerait au
-  relais à sa place. La symétrie doit être appliquée par le décideur.
+- ~~**Une origine sur `TotpCode`, pour la classe `Browser`.**~~ **Fait** :
+  `TotpArgs` porte `origin` et `top_origin`, comme `FillArgs`, et l'agent applique
+  à un client `Browser` le même verdict d'origine qu'au mot de passe
+  (`docs/design.md` §6.2 point 6). Le message reste ouvert aux trois classes — le
+  resserrer n'aurait pas protégé le code, cela aurait supprimé le remplissage du
+  second facteur — mais un `Browser` qui ne déclare aucune origine est désormais
+  refusé, et les deux classes sans page (`Terminal`, `Renderer`) sont refusées si
+  elles en déclarent une. La garde de l'extension **reste en place** et n'est pas
+  devenue redondante : elle contraint les cadres d'une page, elle évite d'émettre
+  une demande qui serait refusée, et le service worker remplit maintenant les deux
+  champs depuis le navigateur — `top_origin` de l'URL de l'onglet, `origin` de
+  `sender`, exactement comme pour un remplissage (§6).
 - **L'exception https par entrée** que `docs/design.md` §6.2 point 2 autorise :
   aucune n'est implémentée, et une page http est refusée sans recours.
 - **L'icône dans le champ** du §10, si l'usage la réclame.
@@ -1062,6 +1098,15 @@ celle-ci, verrouillage poussé par l'agent et reçu sans avoir été demandé,
 `RevealSecret` non relayé, appelant hors liste refusé, agent absent nommé comme
 tel, empreinte refusée par l'agent nommée comme telle, préfixe de longueur
 absurde refusé sans allocation.
+
+Et, depuis que `TotpCode` porte ses origines : **code servi** sur l'origine
+exacte, avec son délai d'expiration et sans qu'aucune graine ne traverse le pont ;
+**refusé** dans un cadre d'origine tierce, sans origine de premier niveau, et —
+le cas qui compte — **sans aucune origine**, c'est-à-dire sous la forme exacte que
+toute requête prenait avant ce jalon. L'entrée à générateur qui rend ce parcours
+possible est créée par le CLI, jamais depuis le navigateur : une classe `Browser`
+n'envoie pas de graine, donc une entrée créée par l'extension n'en porte aucune et
+n'aurait jamais pu répondre autre chose que « introuvable ».
 
 **Non vérifié : le chemin complet depuis un vrai navigateur.** Ces essais
 écrivent les trames de native messaging directement sur l'entrée standard du

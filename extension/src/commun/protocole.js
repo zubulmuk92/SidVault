@@ -53,6 +53,14 @@ export const HOTE_NATIF = "ch.sidvault.proxy";
  * **`FillCredential`**, qui est même réservé à `Browser` et refusé aux deux
  * autres classes.
  *
+ * **`TotpCode` porte désormais les deux mêmes origines que `FillCredential`.**
+ * Le message reste ouvert aux trois classes — il faut bien qu'un remplissage
+ * obtienne un code — mais l'agent lui applique, pour la classe `Browser` et pour
+ * elle seule, le verdict d'origine qu'il applique au mot de passe
+ * (docs/design.md §6.2 point 6). Un code à usage unique est le second facteur :
+ * c'est lui, et non la graine, qui sert à se connecter, et une extension qui
+ * l'enverrait sans origine se ferait refuser.
+ *
  * Une seule **n'existe pas** et reste marquée dans `COUTURE_A_VALIDER` :
  * `OpenDesktopWindow`. Elle est ici parce que l'extension ne peut pas ouvrir
  * une fenêtre de bureau autrement, pas parce qu'elle est acquise.
@@ -242,13 +250,14 @@ export function texteEchec(code) {
  * Deux erreurs de l'agent y veulent dire autre chose que d'habitude, et les
  * rendre par leur texte général mentirait à l'utilisateur.
  *
- * `ClientNotAllowed` couvre les **quatre** raisons de refus d'origine de
+ * `ClientNotAllowed` couvre les **six** raisons de refus d'origine de
  * `sidvault_agent::origin::FillRefusal` — origine illisible, origine non HTTPS,
- * entrée sans URL exploitable, origine différente — regroupées à dessein pour
- * qu'une page hostile ne cartographie pas la règle par essais successifs. Seul
- * le journal local de l'agent les distingue. L'extension ne peut donc pas dire
- * laquelle s'applique, et ce texte ne le prétend pas : il nomme la cause la plus
- * probable en disant que c'est une probabilité.
+ * entrée sans URL exploitable, origine différente, cadre d'origine tierce,
+ * origine de premier niveau non déclarée — regroupées à dessein pour qu'une page
+ * hostile ne cartographie pas la règle par essais successifs. Seul le journal
+ * local de l'agent les distingue. L'extension ne peut donc pas dire laquelle
+ * s'applique, et ce texte ne le prétend pas : il nomme la cause la plus probable
+ * en disant que c'est une probabilité.
  *
  * `EntryNotFound` couvre trois cas côté agent : identifiant inconnu, entrée
  * illisible, et **entrée sans mot de passe** — ce dernier étant le plus probable

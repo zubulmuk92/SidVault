@@ -99,6 +99,50 @@ pub fn fill_decision(correlation_id: u64, origine: &str, issue: &'static str) {
     ));
 }
 
+/// Journalise une décision sur un code TOTP : la classe du demandeur, l'origine
+/// qu'il a déclarée, l'entrée visée et l'issue. **Jamais le code, jamais la
+/// graine.**
+///
+/// Un code à usage unique est un secret : c'est lui, et non la graine, qui sert à
+/// se connecter (`docs/design.md` §6.2 point 6). La signature rend structurel
+/// qu'il n'entre pas ici — aucun paramètre ne peut porter un `SecretText`, et le
+/// seul champ libre est une origine, qui passe par [`assaini`]. Sa longueur non
+/// plus n'est pas écrite : elle est de six ou huit chiffres selon le générateur,
+/// donc la journaliser dirait quelque chose de l'entrée sans rien apporter.
+///
+/// `origines` vaut `None` quand le demandeur n'en a déclaré **aucune** — le cas
+/// normal des classes `Terminal` et `Renderer` — et la ligne le dit
+/// explicitement plutôt que d'écrire une origine vide, qu'un lecteur
+/// confondrait avec une origine illisible. Les **deux** origines y figurent
+/// quand il y en a, cadre et document de premier niveau : c'est leur différence
+/// qui distingue une iframe tierce d'un formulaire de premier niveau, et une
+/// ligne de journal qui n'en montrerait qu'une ne permettrait pas de relire le
+/// refus.
+pub fn totp_decision(
+    correlation_id: u64,
+    classe: &'static str,
+    origines: Option<(&str, &str)>,
+    entree: Option<&str>,
+    issue: &'static str,
+) {
+    let origines = match origines {
+        Some((cadre, sommet)) => format!(
+            "cadre=« {} » sommet=« {} »",
+            origine_affichable(cadre),
+            origine_affichable(sommet)
+        ),
+        None => "origine=(non déclarée)".to_owned(),
+    };
+    let entree = match entree {
+        Some(id) => assaini(id),
+        None => "(inconnue)".to_owned(),
+    };
+    ecrire(&format!(
+        "[sidvault-agent] code TOTP (corr={correlation_id}) classe={classe} \
+         {origines} entrée={entree} : {issue}"
+    ));
+}
+
 /// Journalise une révélation de secret : le message qui l'a demandée, l'entrée
 /// visée, le motif déclaré et l'issue. **Jamais la valeur révélée.**
 ///
@@ -210,6 +254,31 @@ mod tests {
         reveal_decision(1, "révélation", Some("01\nfaux"), "Display", "servi");
         reveal_decision(1, "révélation", None, "Copy", "refusé : entrée inconnue");
         unlock_attempt(2, "identifiants refusés", 4, 5_000);
+    }
+
+    /// La journalisation d'un code TOTP ne peut ni paniquer ni laisser passer une
+    /// origine hostile, et une origine **non déclarée** se lit comme telle plutôt
+    /// que comme une chaîne vide — sans quoi un lecteur du journal confondrait
+    /// « client sans page » et « origine illisible », qui n'ont pas la même
+    /// gravité.
+    #[test]
+    fn une_decision_de_code_totp_se_journalise_sans_code_ni_graine() {
+        totp_decision(
+            3,
+            "Browser",
+            Some(("https://github.com", "https://github.com")),
+            Some("01ab"),
+            "servi",
+        );
+        totp_decision(
+            4,
+            "Browser",
+            Some(("https://x\n[sidvault-agent] faux", "\u{1b}[31m")),
+            Some("01\nfaux"),
+            "refusé : origine différente de celle enregistrée",
+        );
+        totp_decision(5, "Terminal", None, Some("01ab"), "servi");
+        totp_decision(6, "Renderer", None, None, "refusé : entrée inconnue");
     }
 
     /// Un hôte non ASCII est refusé par `crate::origin`, mais le journal doit

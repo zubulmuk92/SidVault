@@ -366,7 +366,28 @@ async function servirLeSecret(message, expediteur) {
   const { id, genre, origine } = controle.autorisation;
 
   if (genre === GENRES.codeUnique) {
-    const reponse = await demander(REQUETES.codeTotp, { id });
+    /*
+     * `sidvault_proto::message::TotpArgs` : ces trois champs, sous ces trois
+     * noms — les mêmes que `FillArgs`, à l'ordre près.
+     *
+     * **Le code suit le chemin du mot de passe jusque dans ce qu'il déclare.**
+     * Un code à usage unique est le second facteur : c'est lui, et non la
+     * graine, qui sert à se connecter, et l'agent le soumet donc aux mêmes
+     * règles d'origine (docs/design.md §6.2 point 6). Envoyer les deux origines
+     * n'est pas une politesse faite à l'agent : sans elles, il refuse.
+     *
+     * Les deux viennent du **navigateur**, jamais d'un champ de message ni d'un
+     * contenu de page : `top_origin` de l'URL de l'onglet, calculée quand la
+     * fenêtre s'est ouverte ; `origin` de l'expéditeur du message, tel que
+     * Chrome le remplit. Le registre a déjà refusé le cas où elles diffèrent —
+     * l'agent le refuse à son tour, et c'est bien ainsi : une moitié n'est pas
+     * la défense.
+     */
+    const reponse = await demander(REQUETES.codeTotp, {
+      id,
+      origin: origineDeLExpediteur(expediteur),
+      top_origin: origine,
+    });
     if (!reponse.ok) {
       registre.noterEchec(jeton, reponse.code);
       return { ok: false };
@@ -452,6 +473,13 @@ function texteDuRefusDePage(refus) {
  * cadres d'un onglet serait le même défaut, en plus petit — il n'est donc pas
  * diffusé non plus. Le service worker autorise, le cadre autorisé réclame, et il
  * n'obtient un code que pour l'entrée sur laquelle l'utilisateur a cliqué.
+ *
+ * **Et cette moitié-ci n'est plus la seule.** Elle contraignait les cadres d'une
+ * page, jamais un client qui parlerait au relais à la place de l'extension :
+ * `TotpCode` ne portait qu'un identifiant d'entrée, et l'agent rendait un code
+ * sans rien vérifier. Il porte maintenant les deux origines, et l'agent applique
+ * pour la classe `Browser` le verdict qu'il applique déjà au mot de passe — voir
+ * `servirLeSecret`, qui les remplit.
  */
 async function poserLeCodeTotp(demande) {
   const origine = origineOuEchec(demande.url);

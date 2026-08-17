@@ -195,8 +195,16 @@ impl Liaison {
     /// La graine ne sort pas de l'agent pour cet usage (`docs/design.md` §6.6) :
     /// c'est lui qui calcule, la fenêtre qui affiche. `Ok(None)` si l'entrée ne
     /// porte pas de générateur.
+    ///
+    /// **Sans origine, et ce n'est pas un oubli.** Depuis que `TotpCode` porte
+    /// les deux origines exigées par `docs/design.md` §6.2 point 6, l'agent les
+    /// impose à la classe `Browser` et les **interdit** aux classes `Terminal` et
+    /// `Renderer` (`docs/j2a-spec.md` §5.2). Que cette fenêtre linke un moteur de
+    /// rendu web ne lui donne aucune origine à déclarer : elle affiche le coffre
+    /// à son propriétaire, pas la page d'un site, et une origine écrite ici lui
+    /// vaudrait un refus — ce qui est le comportement voulu.
     pub fn totp(&mut self, id: &str) -> Result<Option<TotpAnswer>, UiError> {
-        let requete = Request::TotpCode(TotpArgs { id: id.to_owned() });
+        let requete = Request::TotpCode(TotpArgs::without_origin(id.to_owned()));
         match self.appeler(requete)? {
             Response::Totp(reponse) => Ok(Some(reponse)),
             Response::Error(ErrorKind::EntryNotFound) => Ok(None),

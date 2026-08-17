@@ -29,6 +29,18 @@
 //! l'origine enregistrée correspond exactement. C'est précisément la propriété à
 //! démontrer.
 //!
+//! # Le code TOTP suit le même chemin, et c'est neuf
+//!
+//! `TotpCode` porte désormais les deux mêmes origines que `FillCredential`, et
+//! l'agent leur applique le même verdict pour cette classe (`docs/design.md`
+//! §6.2 point 6). Cette sonde est le seul émetteur de classe `Browser` du dépôt :
+//! `sidvault-testclient` est de classe `Terminal` et n'émet aucune origine, la
+//! fenêtre de bureau est de classe `Renderer`. Les commandes `code` et
+//! `code-cadre` existent donc pour que la symétrie soit vérifiable contre un
+//! agent réel, depuis la seule classe à qui elle s'applique — y compris le cas
+//! qui compte le plus, `code-sans-origine`, qui reproduit exactement ce que tout
+//! client émettait avant ce jalon et à quoi l'agent répondait par un code.
+//!
 //! Usage : `<chemin-du-pipe>`, puis des commandes sur l'entrée standard, une par
 //! ligne :
 //!
@@ -36,13 +48,17 @@
 //! - `list` — identifiants et URLs des entrées, jamais un secret
 //! - `reveal <id>` — doit être refusé : cette classe n'y a pas droit
 //! - `remplir <origine> <id>`
+//! - `remplir-cadre <origine-cadre> <origine-sommet> <id>`
+//! - `code <origine> <id>`
+//! - `code-cadre <origine-cadre> <origine-sommet> <id>`
+//! - `code-sans-origine <id>` — doit être refusé
 //! - `quit`
 
 use std::fs::OpenOptions;
 use std::io::{BufRead, Read, Write};
 
 use sidvault_proto::codec::{encode_frame, FrameDecoder, EVENT_CORRELATION_ID};
-use sidvault_proto::message::{FillArgs, HelloArgs, ListArgs, RevealArgs, RevealReason};
+use sidvault_proto::message::{FillArgs, HelloArgs, ListArgs, RevealArgs, RevealReason, TotpArgs};
 use sidvault_proto::response::SecretField;
 use sidvault_proto::{Event, Request, Response, PROTOCOL_VERSION};
 
@@ -134,6 +150,43 @@ fn main() -> std::process::ExitCode {
                     continue;
                 }
             },
+            // Code TOTP depuis un document de premier niveau : les deux origines
+            // coïncident, comme pour `remplir`.
+            "code" => match (morceaux.next(), morceaux.next()) {
+                (Some(origine), Some(id)) => Request::TotpCode(TotpArgs {
+                    id: id.to_owned(),
+                    origin: origine.to_owned(),
+                    top_origin: origine.to_owned(),
+                }),
+                _ => {
+                    imprimer("ERR usage : code <origine> <id>");
+                    continue;
+                }
+            },
+            // Code TOTP depuis une iframe : les deux origines sont dictées
+            // séparément, pour éprouver le point 4 sur ce message-ci.
+            "code-cadre" => match (morceaux.next(), morceaux.next(), morceaux.next()) {
+                (Some(cadre), Some(sommet), Some(id)) => Request::TotpCode(TotpArgs {
+                    id: id.to_owned(),
+                    origin: cadre.to_owned(),
+                    top_origin: sommet.to_owned(),
+                }),
+                _ => {
+                    imprimer("ERR usage : code-cadre <origine-cadre> <origine-sommet> <id>");
+                    continue;
+                }
+            },
+            // **La forme exacte qu'émettait tout client avant ce jalon.** Un
+            // client de classe `Browser` qui ne déclare aucune origine doit être
+            // refusé ; c'est le défaut que ce message existe pour fermer, et le
+            // seul moyen de le vérifier est de pouvoir encore l'émettre.
+            "code-sans-origine" => match morceaux.next() {
+                Some(id) => Request::TotpCode(TotpArgs::without_origin(id.to_owned())),
+                None => {
+                    imprimer("ERR usage : code-sans-origine <id>");
+                    continue;
+                }
+            },
             inconnue => {
                 imprimer(&format!("ERR commande inconnue : {inconnue}"));
                 continue;
@@ -159,13 +212,23 @@ fn imprimer(ligne: &str) {
 
 /// Rend une réponse en une ligne.
 ///
-/// **Le mot de passe obtenu n'est imprimé que sous forme de longueur.** Cette
-/// sonde sert à démontrer qu'un remplissage a été servi ou refusé, pas à
-/// afficher un secret sur une sortie que quelqu'un recopiera dans un rapport ou
-/// qu'un journal de terminal conservera. La longueur suffit à distinguer « servi
-/// avec la bonne valeur » de « servi avec autre chose ».
+/// **Le mot de passe obtenu n'est imprimé que sous forme de longueur**, et le
+/// code TOTP de même. Cette sonde sert à démontrer qu'un secret a été servi ou
+/// refusé, pas à l'afficher sur une sortie que quelqu'un recopiera dans un
+/// rapport ou qu'un journal de terminal conservera. La longueur suffit à
+/// distinguer « servi » de « servi avec autre chose ».
+///
+/// Un code à usage unique **est** un secret, et c'est tout le sujet de ce jalon :
+/// c'est lui, et non la graine, qui sert à se connecter. Il a donc sa propre
+/// branche ici plutôt que de tomber dans le `Debug` générique du bas, qui
+/// l'imprimerait en clair.
 fn rendre(reponse: &Response) -> String {
     match reponse {
+        Response::Totp(totp) => format!(
+            "CODE longueur={} secondes_restantes={}",
+            totp.code.chars().count(),
+            totp.seconds_remaining
+        ),
         Response::Secret(secret) => format!(
             "REMPLI champ={:?} utilisateur={} longueur_mot_de_passe={}",
             secret.field,

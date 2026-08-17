@@ -28,6 +28,12 @@ const ORIGINE_ETRANGERE: &str = "chrome-extension://zyxwvutsrqponmlkzyxwvutsrqpo
 const MOT_DE_PASSE_MAITRE: &str = "Mdp-Test-2026";
 const MOT_DE_PASSE_ENTREE: &str = "s3cr3t-de-test";
 
+/// Graine du générateur TOTP de l'entrée à second facteur. **Inventée pour ces
+/// tests**, et jamais lue par le relais ni par l'extension : elle n'existe que
+/// pour qu'un code puisse réellement être calculé par l'agent, seul endroit du
+/// système où une graine entre.
+const GRAINE_ENTREE: &str = "GEZDGNBVGY3TQOJQ";
+
 /// Délai au-delà duquel on considère que le relais ne répondra pas. Généreux :
 /// un déverrouillage Argon2id occupe l'agent une seconde et demie.
 const DELAI: Duration = Duration::from_secs(30);
@@ -231,8 +237,20 @@ struct AgentReel {
     etiquette: String,
     pipe: String,
     keyfile_hex: String,
-    /// Identifiant de l'entrée « GitHub » créée avant le démarrage.
+    /// Identifiant de l'entrée « GitHub » créée avant le démarrage. **Sans
+    /// générateur TOTP** : c'est celle qui sert au remplissage.
     entree: String,
+    /// Identifiant d'une seconde entrée, sur la même origine, **portant un
+    /// générateur TOTP**.
+    ///
+    /// Elle existe pour que le chemin du code à usage unique soit exerçable de
+    /// bout en bout à travers le relais, ce que l'entrée précédente ne permet
+    /// pas : sans graine, toute demande de code s'arrête sur `EntryNotFound`
+    /// avant d'avoir rien prouvé sur les règles d'origine. Une entrée à graine
+    /// n'est pas créable depuis le navigateur — la classe `Browser` n'envoie
+    /// jamais de graine — donc elle est écrite ici, par le CLI, comme le coffre
+    /// lui-même.
+    entree_totp: String,
 }
 
 impl AgentReel {
@@ -262,13 +280,27 @@ impl AgentReel {
             ],
         );
         // « Entrée ajoutée : <identifiant> »
-        let entree = ajout
-            .rsplit(' ')
-            .next()
-            .expect("identifiant de l'entrée ajoutée")
-            .trim()
-            .to_owned();
-        assert_eq!(entree.len(), 32, "identifiant inattendu : {entree}");
+        let entree = identifiant_ajoute(&ajout);
+
+        // Seconde entrée, même origine, avec un générateur TOTP : c'est elle qui
+        // permet d'exercer `TotpCode` pour de vrai à travers le relais.
+        let ajout_totp = devtest(
+            &coffre,
+            &[
+                "add",
+                "--title",
+                "GitHub — second facteur",
+                "--username",
+                "moi",
+                "--password",
+                MOT_DE_PASSE_ENTREE,
+                "--url",
+                "https://github.com",
+                "--totp-secret",
+                GRAINE_ENTREE,
+            ],
+        );
+        let entree_totp = identifiant_ajoute(&ajout_totp);
 
         let keyfile = std::fs::read(dossier.join("vault.keyfile")).expect("lecture du fichier-clé");
         let etiquette = etiquette_unique();
@@ -293,6 +325,7 @@ impl AgentReel {
             pipe,
             keyfile_hex: hex(&keyfile),
             entree,
+            entree_totp,
         }
     }
 
@@ -361,6 +394,22 @@ fn attendre_le_pipe(nom: &str) {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Extrait l'identifiant d'un « Entrée ajoutée : <identifiant> ».
+fn identifiant_ajoute(ligne: &str) -> String {
+    let identifiant = ligne
+        .rsplit(' ')
+        .next()
+        .expect("identifiant de l'entrée ajoutée")
+        .trim()
+        .to_owned();
+    assert_eq!(
+        identifiant.len(),
+        32,
+        "identifiant inattendu : {identifiant}"
+    );
+    identifiant
 }
 
 /// Lance `sidvault-devtest` sur un coffre donné, et rend sa dernière ligne.
@@ -494,6 +543,13 @@ fn un_parcours_complet_contre_un_agent_reel() {
         // l'origine exacte. 4. Le même dans un cadre d'origine tierce.
         // 5. Sans origine de premier niveau. 6. Sur une autre origine.
         // 7. Un code TOTP sur une entrée qui n'en porte pas.
+        //
+        // Puis le code à usage unique, sur l'entrée qui porte un générateur, avec
+        // les mêmes quatre variantes que le remplissage (`docs/design.md` §6.2
+        // point 6) : 8. origine exacte — le seul cas servi. 9. cadre d'origine
+        // tierce dont l'origine correspond pourtant à l'entrée. 10. sans origine
+        // de premier niveau. 11. **sans aucune origine**, ce qui était le seul
+        // comportement possible avant ce jalon et rendait alors un code valide.
         relais.envoyer(r#"{"pont":1,"id":1,"kind":"Status","args":{}}"#);
         relais.envoyer(
             r#"{"pont":1,"id":2,"kind":"ListEntries","args":{"folder":null,"tag":null,"search":null}}"#,
@@ -515,11 +571,27 @@ fn un_parcours_complet_contre_un_agent_reel() {
             ENTREE = agent.entree
         ));
         relais.envoyer(&format!(
-            r#"{{"pont":1,"id":7,"kind":"TotpCode","args":{{"id":"{ENTREE}"}}}}"#,
+            r#"{{"pont":1,"id":7,"kind":"TotpCode","args":{{"id":"{ENTREE}","origin":"https://github.com","top_origin":"https://github.com"}}}}"#,
             ENTREE = agent.entree
         ));
+        relais.envoyer(&format!(
+            r#"{{"pont":1,"id":8,"kind":"TotpCode","args":{{"id":"{ENTREE}","origin":"https://github.com","top_origin":"https://github.com"}}}}"#,
+            ENTREE = agent.entree_totp
+        ));
+        relais.envoyer(&format!(
+            r#"{{"pont":1,"id":9,"kind":"TotpCode","args":{{"id":"{ENTREE}","origin":"https://github.com","top_origin":"https://malveillant.invalid"}}}}"#,
+            ENTREE = agent.entree_totp
+        ));
+        relais.envoyer(&format!(
+            r#"{{"pont":1,"id":10,"kind":"TotpCode","args":{{"id":"{ENTREE}","origin":"https://github.com"}}}}"#,
+            ENTREE = agent.entree_totp
+        ));
+        relais.envoyer(&format!(
+            r#"{{"pont":1,"id":11,"kind":"TotpCode","args":{{"id":"{ENTREE}"}}}}"#,
+            ENTREE = agent.entree_totp
+        ));
 
-        let recues = relais.reponses(7);
+        let recues = relais.reponses(11);
         let verrouille = recues.iter().any(|trame| trame["error"] == "VaultLocked");
         if verrouille {
             assert!(
@@ -570,7 +642,47 @@ fn un_parcours_complet_contre_un_agent_reel() {
             assert_eq!(refus["error"], "ClientNotAllowed", "réponse {rang}");
         }
 
+        // Une entrée sans générateur, origine acceptée : « introuvable », et non
+        // un refus d'origine. Les deux issues se distinguent, et cette
+        // distinction n'apprend rien qu'un `ListEntries` ne dise déjà par
+        // `has_totp`.
         assert_eq!(recues[6]["error"], "EntryNotFound");
+
+        // **Le code servi, à travers le relais, sur l'origine exacte.** C'est le
+        // second secret qu'une classe `Browser` peut obtenir, et le seul cas des
+        // quatre qui aboutit.
+        let code = &recues[7];
+        assert_eq!(code["ok"], true, "réponse inattendue : {code}");
+        assert_eq!(code["kind"], "Totp");
+        let chiffres = code["code"].as_str().expect("un code en chaîne");
+        assert_eq!(chiffres.len(), 6, "code inattendu");
+        assert!(
+            chiffres.chars().all(|c| c.is_ascii_digit()),
+            "code inattendu"
+        );
+        assert!(
+            code["seconds_remaining"].as_u64().unwrap_or(99) <= 30,
+            "délai inattendu : {code}"
+        );
+        // Et la graine ne traverse jamais le pont, sous aucune forme.
+        assert!(
+            !code.to_string().contains(GRAINE_ENTREE),
+            "une graine TOTP a traversé le relais"
+        );
+
+        // Les trois refus du code, indistinguables entre eux comme ceux du
+        // remplissage : cadre tiers, sommet non déclaré, aucune origine. Le
+        // dernier est celui qui compte — c'est exactement la requête que
+        // l'extension envoyait avant ce jalon, et l'agent y répondait par un code.
+        for (rang, refus) in recues.iter().enumerate().take(11).skip(8) {
+            assert_eq!(refus["ok"], false, "réponse {rang}");
+            assert_eq!(refus["error"], "ClientNotAllowed", "réponse {rang}");
+            assert!(
+                !refus.to_string().contains(GRAINE_ENTREE),
+                "réponse {rang} : une graine a fui dans un refus"
+            );
+        }
+
         assert_eq!(relais.fermer(), Some(0));
         return;
     }

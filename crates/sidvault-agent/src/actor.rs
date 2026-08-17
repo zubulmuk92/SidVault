@@ -186,6 +186,19 @@ fn nom_motif(motif: RevealReason) -> &'static str {
     }
 }
 
+/// Nom journalisable d'une classe de confiance.
+///
+/// Même raison que [`nom_motif`] : le journal écrit une valeur choisie ici, pas
+/// la sortie `Debug` d'un type du protocole ni une chaîne destinée au manifeste
+/// d'empreintes — deux choses qui peuvent changer pour leurs propres raisons.
+fn nom_classe(classe: TrustClass) -> &'static str {
+    match classe {
+        TrustClass::Terminal => "Terminal",
+        TrustClass::Renderer => "Renderer",
+        TrustClass::Browser => "Browser",
+    }
+}
+
 struct Actor {
     paths: VaultPaths,
     manifest_mode: ManifestMode,
@@ -653,17 +666,161 @@ impl Actor {
         })
     }
 
-    fn handle_totp(&self, args: sidvault_proto::message::TotpArgs) -> Response {
+    /// Sert un `TotpCode` : le second facteur, soumis aux **mêmes** règles
+    /// d'origine que le mot de passe pour un client `Browser`
+    /// (`docs/design.md` §6.2 point 6).
+    ///
+    /// # L'asymétrie que cette fonction ferme
+    ///
+    /// Ce message ne portait qu'un identifiant d'entrée, n'appliquait aucun
+    /// contrôle d'origine, et reste ouvert aux trois classes. Or `ListEntries`
+    /// est lui aussi ouvert à `Browser`, et c'est de là que viennent les
+    /// identifiants : un client de cette classe — extension compromise, ou
+    /// programme local empruntant le chemin du député embrouillé
+    /// (`docs/design.md` §5.2) — pouvait énumérer le coffre puis réclamer le code
+    /// **vivant** de chaque entrée, en continu. La graine était bien protégée
+    /// (`RevealTotpConfig` est fermé à `Browser`), mais **c'est le code, et non
+    /// la graine, qui sert à se connecter** : protéger l'une en distribuant
+    /// l'autre revenait à verrouiller la porte en laissant les clés sur le
+    /// palier.
+    ///
+    /// # Ce que la classe du demandeur décide, et ce qu'elle ne décide pas
+    ///
+    /// | Classe | Origines déclarées | Traitement |
+    /// |---|---|---|
+    /// | `Browser` | obligatoires | `crate::origin::verdict`, les sept mêmes règles que le remplissage |
+    /// | `Terminal`, `Renderer` | **interdites** | servi si les deux champs sont vides, refusé sinon |
+    ///
+    /// `Terminal` et `Renderer` sont les surfaces qui montrent le coffre à son
+    /// propriétaire : elles n'ont aucune page dont elles pourraient honnêtement
+    /// déclarer l'origine, et `docs/j2a-spec.md` §5.2 tient une origine venue
+    /// d'elles pour **interdite**, non pour facultative. Une origine qu'elles
+    /// déclareraient est donc **refusée**, jamais ignorée. Ignorer serait plus
+    /// permissif sans être plus utile : cela ferait d'un même champ une valeur
+    /// tantôt lue tantôt jetée selon le demandeur, donc une valeur qu'un
+    /// remaniement futur pourrait recommencer à honorer sans que rien ne le
+    /// signale. Refuser, à l'inverse, ne peut jamais accorder quoi que ce soit,
+    /// et fait apparaître au grand jour le client qui se trompe. Sur le chemin du
+    /// remplissage, la même interdiction est appliquée par la table
+    /// d'autorisation, qui ferme `FillCredential` à ces deux classes ; ici le
+    /// message doit rester ouvert, donc l'interdiction se dit à la main.
+    ///
+    /// # Ordre des contrôles, et pourquoi celui-là
+    ///
+    /// Le même que `handle_fill_credential`, à la ligne de classe près :
+    ///
+    /// 1. l'origine déclarée est-elle admissible pour cette classe ?
+    /// 2. l'identifiant désigne-t-il une entrée existante ?
+    /// 3. pour `Browser`, l'origine autorise-t-elle cette entrée ?
+    /// 4. l'entrée porte-t-elle un générateur, et calcule-t-il ?
+    ///
+    /// Le verdict d'origine précède donc toute lecture du corps secret : un refus
+    /// n'a jamais déchiffré la moindre graine, et ne peut pas en laisser une
+    /// copie derrière lui.
+    ///
+    /// # Ce que le demandeur apprend d'un refus
+    ///
+    /// Exactement ce qu'il apprend d'un remplissage refusé : `ClientNotAllowed`
+    /// pour tous les refus d'origine confondus, `EntryNotFound` pour une entrée
+    /// inconnue ou sans générateur. Seul le journal local les distingue, et il n'y
+    /// entre ni code ni graine (`crate::journal::totp_decision`).
+    fn handle_totp(
+        &self,
+        class: TrustClass,
+        args: sidvault_proto::message::TotpArgs,
+        correlation_id: u64,
+    ) -> Response {
+        let classe = nom_classe(class);
+        // Une chaîne vide veut dire « non déclarée », jamais « la même que
+        // l'autre » : c'est la leçon déjà tirée sur `FillArgs::top_origin`, et
+        // combler ici ferait de l'omission le contournement que ces champs
+        // existent pour fermer.
+        let origines = if args.origin.is_empty() && args.top_origin.is_empty() {
+            None
+        } else {
+            Some((args.origin.as_str(), args.top_origin.as_str()))
+        };
+
         let Some(uv) = self.unlocked.as_ref() else {
             return Response::Error(ErrorKind::VaultLocked);
         };
+
+        // Les classes sans page ne déclarent pas d'origine, et une origine
+        // déclarée par elles est refusée plutôt qu'ignorée : voir la
+        // documentation de cette fonction.
+        if class != TrustClass::Browser && origines.is_some() {
+            journal::totp_decision(
+                correlation_id,
+                classe,
+                origines,
+                None,
+                "refusé : origine déclarée par une classe qui n'a pas de page",
+            );
+            return Response::Error(ErrorKind::ClientNotAllowed);
+        }
+
         let Some(id) = convert::entry_id_from_hex(&args.id) else {
+            journal::totp_decision(
+                correlation_id,
+                classe,
+                origines,
+                None,
+                "refusé : entrée inconnue",
+            );
             return Response::Error(ErrorKind::EntryNotFound);
         };
+        let hex = convert::entry_id_to_hex(&id);
+        // Les métadonnées avant le corps secret : elles portent les URLs contre
+        // lesquelles l'origine se compare, et un identifiant inconnu ne déchiffre
+        // donc rien.
+        let Some(meta) = uv.list().iter().find(|m| m.id == id) else {
+            journal::totp_decision(
+                correlation_id,
+                classe,
+                origines,
+                Some(&hex),
+                "refusé : entrée inconnue",
+            );
+            return Response::Error(ErrorKind::EntryNotFound);
+        };
+
+        // La symétrie avec `handle_fill_credential` : le **même** verdict, sur
+        // les **mêmes** entrées. Un client `Browser` qui ne déclare aucune
+        // origine tombe ici sur `UnreadableOrigin` — refusé, comme il doit
+        // l'être, sans qu'aucun cas particulier n'ait à l'énoncer.
+        if class == TrustClass::Browser {
+            if let origin::FillVerdict::Refused(raison) =
+                origin::verdict(&args.origin, &args.top_origin, &meta.urls)
+            {
+                journal::totp_decision(
+                    correlation_id,
+                    classe,
+                    origines,
+                    Some(&hex),
+                    raison.as_str(),
+                );
+                return Response::Error(ErrorKind::ClientNotAllowed);
+            }
+        }
+
         let Ok(secret) = uv.reveal(&id) else {
+            journal::totp_decision(
+                correlation_id,
+                classe,
+                origines,
+                Some(&hex),
+                "refusé : entrée illisible",
+            );
             return Response::Error(ErrorKind::EntryNotFound);
         };
         let Some(config) = secret.totp.clone() else {
+            journal::totp_decision(
+                correlation_id,
+                classe,
+                origines,
+                Some(&hex),
+                "refusé : entrée sans générateur TOTP",
+            );
             return Response::Error(ErrorKind::EntryNotFound);
         };
         let maintenant_s = self.clock.now_ms() / 1000;
@@ -671,11 +828,23 @@ impl Actor {
             totp::totp_code(&config, maintenant_s),
             totp::seconds_remaining(&config, maintenant_s),
         ) {
-            (Ok(code), Ok(seconds_remaining)) => Response::Totp(TotpAnswer {
-                code,
-                seconds_remaining,
-            }),
-            _ => Response::Error(ErrorKind::InvalidGeneratorParams),
+            (Ok(code), Ok(seconds_remaining)) => {
+                journal::totp_decision(correlation_id, classe, origines, Some(&hex), "servi");
+                Response::Totp(TotpAnswer {
+                    code,
+                    seconds_remaining,
+                })
+            }
+            _ => {
+                journal::totp_decision(
+                    correlation_id,
+                    classe,
+                    origines,
+                    Some(&hex),
+                    "refusé : paramètres de générateur invalides",
+                );
+                Response::Error(ErrorKind::InvalidGeneratorParams)
+            }
         }
     }
 
@@ -867,7 +1036,7 @@ impl Actor {
             Request::ListKeyslots => self.handle_list_keyslots(),
             Request::RevealSecret(args) => self.handle_reveal(args, correlation_id),
             Request::RevealTotpConfig(args) => self.handle_reveal_totp_config(args, correlation_id),
-            Request::TotpCode(args) => self.handle_totp(args),
+            Request::TotpCode(args) => self.handle_totp(class, args, correlation_id),
             Request::GeneratePassword(args) => self.handle_generate_password(args),
             Request::GeneratePassphrase(args) => self.handle_generate_passphrase(args),
             Request::CreateEntry(draft) => self.handle_upsert(draft, false, correlation_id),

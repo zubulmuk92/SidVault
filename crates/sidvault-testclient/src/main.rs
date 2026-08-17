@@ -168,7 +168,10 @@ fn traiter_ligne(client: &mut Client, ligne: &str) -> std::io::Result<bool> {
 
         "totp" => {
             let id = mots.get(1).copied().unwrap_or("").to_owned();
-            client.call(&Request::TotpCode(TotpArgs { id }))?
+            // Sans origine : ce client est de classe `Terminal`, et l'agent
+            // **refuse** qu'une classe sans page en déclare une
+            // (`docs/j2a-spec.md` §5.2).
+            client.call(&Request::TotpCode(TotpArgs::without_origin(id)))?
         }
 
         "generate-password" => {

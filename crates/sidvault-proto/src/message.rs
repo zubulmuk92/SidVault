@@ -46,6 +46,16 @@ pub enum RequestKind {
     /// Révélation nominative d'un champ secret.
     RevealSecret,
     /// Calcul d'un code TOTP.
+    ///
+    /// **Soumis aux mêmes règles d'origine que [`Self::FillCredential`] quand
+    /// il vient d'un client `Browser`** (`docs/design.md` §6.2 point 6). Le
+    /// message reste ouvert aux trois classes — c'est `RevealTotpConfig`, la
+    /// graine, qui est fermé à `Browser` — mais un code à usage unique est le
+    /// second facteur d'authentification, et **c'est le code, non la graine, qui
+    /// sert à se connecter**. Le servir sans condition à une page revenait donc
+    /// à verrouiller la porte en laissant les clés sur le palier : `ListEntries`
+    /// est lui aussi ouvert à `Browser`, donc un client de cette classe pouvait
+    /// énumérer le coffre puis réclamer le code vivant de chaque entrée.
     TotpCode,
     /// Génération d'un mot de passe.
     GeneratePassword,
@@ -200,10 +210,70 @@ pub struct RevealArgs {
 }
 
 /// Champs de `TotpCode`.
+///
+/// # Deux origines, exactement comme [`FillArgs`], et pour la même raison
+///
+/// Un code à usage unique est le second facteur d'authentification : c'est lui,
+/// et non la graine, qui sert à se connecter. Un message qui ne portait qu'un
+/// identifiant d'entrée était donc, pour un client de classe `Browser`, un
+/// oracle à seconds facteurs — d'autant que `ListEntries` lui est ouvert et lui
+/// livre les identifiants. `docs/design.md` §6.2 point 6 exige la symétrie :
+/// pour cette classe, l'agent applique à `TotpCode` le verdict d'origine qu'il
+/// applique déjà au mot de passe (`sidvault_agent::origin`).
+///
+/// `origin` est l'origine du **cadre** portant le champ à remplir, `top_origin`
+/// celle du **document de premier niveau** — celle que l'utilisateur lit dans sa
+/// barre d'adresse. Toutes deux sont des **faits** rapportés par le navigateur,
+/// jamais des valeurs calculées par un script de page (§6.2 point 3), et il
+/// n'existe ici, comme sur [`FillArgs`], aucun champ où écrire un verdict
+/// pré-calculé.
+///
+/// # Pourquoi les deux champs sont `#[serde(default)]`, et ce que l'absence veut dire
+///
+/// Ce message existe depuis l'ossature initiale et trois clients livrés
+/// l'envoyaient sans origine : un client compilé avant ces champs ne les émet
+/// pas, et doit continuer à se décoder. Un champ absent donne donc la chaîne
+/// **vide**.
+///
+/// La leçon déjà tirée sur [`FillArgs::top_origin`] vaut ici deux fois, et c'est
+/// tout le sujet : une chaîne vide n'est **jamais** comblée — ni par l'autre
+/// origine, ni par « pas de page, donc pas de contrôle ». Si l'omission valait
+/// « aucune restriction », omettre le champ serait exactement le contournement
+/// que ce champ existe pour fermer. C'est l'agent qui tranche, en fonction de la
+/// classe de la connexion — obligatoires pour `Browser`, **interdites** pour
+/// `Terminal` et `Renderer`, qui n'ont aucune page dont elles pourraient
+/// honnêtement déclarer l'origine (`docs/j2a-spec.md` §5.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TotpArgs {
     /// Identifiant complet de l'entrée.
     pub id: String,
+    /// Origine du **cadre** qui porte le champ à remplir. Chaîne vide : non
+    /// déclarée — jamais « celle du sommet », jamais « aucune restriction ».
+    #[serde(default)]
+    pub origin: String,
+    /// Origine du **document de premier niveau**. Chaîne vide : non déclarée —
+    /// jamais « celle du cadre », jamais « le cadre est de premier niveau ».
+    #[serde(default)]
+    pub top_origin: String,
+}
+
+impl TotpArgs {
+    /// Demande de code **sans aucune origine déclarée**, telle qu'un client
+    /// `Terminal` ou `Renderer` doit la formuler.
+    ///
+    /// Ces deux classes n'ont pas de page : ce sont les surfaces qui montrent le
+    /// coffre à son propriétaire, et `docs/j2a-spec.md` §5.2 tient une origine
+    /// déclarée par elles pour **interdite**, non pour facultative. L'agent
+    /// refuse donc leur demande dès qu'elle porte une origine — d'où ce
+    /// constructeur, qui laisse les deux champs vides en un seul endroit plutôt
+    /// que trois fois de suite dans trois clients.
+    pub fn without_origin(id: String) -> Self {
+        Self {
+            id,
+            origin: String::new(),
+            top_origin: String::new(),
+        }
+    }
 }
 
 /// Champs de `RevealTotpConfig`.
@@ -374,7 +444,7 @@ pub enum Request {
     ListKeyslots,
     /// Révélation nominative.
     RevealSecret(RevealArgs),
-    /// Code TOTP.
+    /// Code TOTP, soumis aux règles d'origine pour un client `Browser`.
     TotpCode(TotpArgs),
     /// Génération d'un mot de passe.
     GeneratePassword(GeneratePasswordArgs),
@@ -525,6 +595,8 @@ mod tests {
             }),
             Request::TotpCode(TotpArgs {
                 id: "0102030405060708090a0b0c0d0e0f10".to_owned(),
+                origin: "https://banque.example".to_owned(),
+                top_origin: "https://banque.example".to_owned(),
             }),
             Request::GeneratePassword(GeneratePasswordArgs {
                 length: 24,
@@ -681,6 +753,79 @@ mod tests {
             args.top_origin, "",
             "un champ absent ne doit jamais être comblé par l'origine du cadre"
         );
+    }
+
+    /// `TotpCode` porte exactement les mêmes **faits** que `FillCredential`,
+    /// plus l'identifiant demandé : les deux origines que le navigateur
+    /// rapporte, et rien d'autre. Ce test échoue le jour où quelqu'un lui ajoute
+    /// un champ, et ce qu'il faut surtout ne jamais voir apparaître ici est le
+    /// même que sur `FillCredential` — un domaine enregistrable, un verdict
+    /// d'origine déjà calculé, ou un drapeau « pas de page, ne vérifie rien ».
+    #[test]
+    fn le_code_totp_ne_porte_que_des_faits_et_l_identifiant() {
+        let args = TotpArgs {
+            id: "0102030405060708090a0b0c0d0e0f10".to_owned(),
+            origin: "https://github.com".to_owned(),
+            top_origin: "https://github.com".to_owned(),
+        };
+        let mut octets = Vec::new();
+        ciborium::into_writer(&args, &mut octets).unwrap();
+        let clefs: std::collections::BTreeMap<String, String> =
+            ciborium::from_reader(&octets[..]).unwrap();
+        assert_eq!(
+            clefs.keys().cloned().collect::<Vec<_>>(),
+            vec![
+                "id".to_owned(),
+                "origin".to_owned(),
+                "top_origin".to_owned()
+            ],
+            "champs inattendus sur TotpCode : {:?}",
+            clefs.keys().collect::<Vec<_>>()
+        );
+    }
+
+    /// Un client compilé avant les deux origines de `TotpCode` n'émet qu'un
+    /// identifiant — trois clients livrés le faisaient. Le décodage doit alors
+    /// rendre deux chaînes **vides**, jamais l'une comblée par l'autre.
+    ///
+    /// C'est la moitié protocolaire du point 6 de `docs/design.md` §6.2 : si
+    /// l'omission signifiait « même origine » ou « aucune page, donc aucun
+    /// contrôle », omettre les champs serait le contournement que leur ajout
+    /// existe pour fermer.
+    #[test]
+    fn les_origines_omises_d_un_code_totp_se_decodent_vides() {
+        let mut ancien = std::collections::BTreeMap::new();
+        ancien.insert(
+            "id".to_owned(),
+            "0102030405060708090a0b0c0d0e0f10".to_owned(),
+        );
+        let mut octets = Vec::new();
+        ciborium::into_writer(&ancien, &mut octets).unwrap();
+
+        let args: TotpArgs = ciborium::from_reader(&octets[..]).unwrap();
+        assert_eq!(args.id, "0102030405060708090a0b0c0d0e0f10");
+        assert_eq!(args.origin, "", "un champ absent n'est jamais comblé");
+        assert_eq!(args.top_origin, "", "un champ absent n'est jamais comblé");
+
+        // Et un cadre déclaré sans sommet ne comble pas le sommet : c'est
+        // l'agent qui refuse, jamais le décodeur qui devine.
+        let mut partiel = std::collections::BTreeMap::new();
+        partiel.insert(
+            "id".to_owned(),
+            "0102030405060708090a0b0c0d0e0f10".to_owned(),
+        );
+        partiel.insert("origin".to_owned(), "https://github.com".to_owned());
+        let mut octets = Vec::new();
+        ciborium::into_writer(&partiel, &mut octets).unwrap();
+        let args: TotpArgs = ciborium::from_reader(&octets[..]).unwrap();
+        assert_eq!(args.origin, "https://github.com");
+        assert_eq!(args.top_origin, "");
+
+        // Le constructeur des classes sans page produit exactement la même
+        // chose que l'omission : aucune origine, dans aucun des deux champs.
+        let sans = TotpArgs::without_origin("0102030405060708090a0b0c0d0e0f10".to_owned());
+        assert_eq!(sans.origin, "");
+        assert_eq!(sans.top_origin, "");
     }
 
     /// `RequestUnlockWindow` ne doit porter aucun champ : son corps encodé
