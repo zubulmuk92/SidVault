@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <!--
+      Aucune balise ne pointe vers l'extérieur : pas de CDN, pas de police
+      distante, pas d'image distante. La Content-Security-Policy de
+      `tauri.conf.json` l'interdit de toute façon (`default-src 'none'`), et
+      c'est elle qui fait foi — ce commentaire ne fait que dire l'intention.
+
+      Ni style ni script en ligne : la CSP n'autorise pas `unsafe-inline`, donc
+      la feuille de style et le script sont deux fichiers voisins, embarqués
+      dans l'exécutable au moment de la compilation.
+    -->
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SidVault</title>
+    <link rel="stylesheet" href="app.css" />
+  </head>
+  <body>
+    <!-- Écran d'accueil : agent absent, coffre verrouillé, ou aucun coffre. -->
+    <main id="accueil" class="accueil" hidden>
+      <section class="carte-accueil">
+        <div class="ecusson" id="accueil-ecusson" aria-hidden="true"></div>
+        <h1 id="accueil-titre">SidVault</h1>
+        <p id="accueil-consigne" class="consigne"></p>
+        <p id="accueil-detail" class="detail-technique" hidden></p>
+        <div class="actions-accueil">
+          <!--
+            Ce bouton n'ouvre aucun champ de saisie dans cette page et n'en
+            ouvrira jamais : le mot de passe maître ne traverse pas un moteur de
+            rendu web (docs/design.md §7.1). Il demande à l'agent d'afficher sa
+            propre fenêtre native, par une requête qui ne porte aucun secret,
+            dans aucun sens. Il n'apparaît que sur l'écran verrouillé — sans
+            coffre, ou sans agent, il n'y a rien à déverrouiller.
+          -->
+          <button type="button" id="bouton-deverrouiller" class="primaire" hidden>
+            Déverrouiller…
+          </button>
+          <button type="button" id="bouton-reverifier" class="secondaire">
+            Revérifier
+          </button>
+        </div>
+        <p id="accueil-aide" class="aide" hidden></p>
+        <p id="accueil-manifeste" class="avertissement" hidden></p>
+        <p class="pipe" id="accueil-pipe"></p>
+      </section>
+    </main>
+
+    <!-- Coffre ouvert. -->
+    <div id="coffre" class="coffre" hidden>
+      <header class="barre">
+        <div class="marque">
+          <span class="ecusson petit" aria-hidden="true"></span>
+          <span>SidVault</span>
+        </div>
+        <div class="champ-recherche">
+          <input
+            type="search"
+            id="recherche"
+            placeholder="Rechercher un titre, un identifiant, un dossier…"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="Rechercher dans les entrées"
+          />
+        </div>
+        <div class="actions-barre">
+          <button type="button" id="bouton-nouvelle" class="primaire">
+            Nouvelle entrée
+          </button>
+          <button type="button" id="bouton-verrouiller" class="danger-discret">
+            Verrouiller
+          </button>
+        </div>
+      </header>
+
+      <div class="panneaux">
+        <section class="volet-liste" aria-label="Entrées du coffre">
+          <p class="compte" id="compte"></p>
+          <ul id="liste" class="liste"></ul>
+          <p id="liste-vide" class="vide" hidden>Aucune entrée ne correspond.</p>
+        </section>
+
+        <section class="volet-detail" id="detail" aria-live="polite">
+          <div class="detail-accueil" id="detail-accueil">
+            <p>Choisissez une entrée pour en voir le détail.</p>
+            <p class="aide">
+              Aucun secret n'est demandé à l'agent avant que vous ne le
+              réclamiez, entrée par entrée.
+            </p>
+          </div>
+          <article class="fiche" id="fiche" hidden></article>
+        </section>
+      </div>
+    </div>
+
+    <!-- Formulaire de création et de modification. -->
+    <div id="voile" class="voile" hidden>
+      <form id="formulaire" class="formulaire" autocomplete="off">
+        <h2 id="formulaire-titre">Nouvelle entrée</h2>
+
+        <div class="ligne">
+          <label for="f-titre">Titre</label>
+          <input type="text" id="f-titre" required autocomplete="off" />
+        </div>
+
+        <div class="ligne">
+          <label for="f-nature">Nature</label>
+          <select id="f-nature">
+            <option value="login">Identifiant de connexion</option>
+            <option value="secure-note">Note sécurisée</option>
+          </select>
+        </div>
+
+        <div class="ligne">
+          <label for="f-identifiant">Identifiant</label>
+          <input type="text" id="f-identifiant" autocomplete="off" />
+        </div>
+
+        <div class="ligne">
+          <label for="f-mot-de-passe">Mot de passe</label>
+          <div class="groupe-mot-de-passe">
+            <!--
+              `type="password"` masque la saisie à l'écran ; il ne protège rien
+              d'autre, et ce champ n'est pré-rempli en modification que si vous
+              demandez explicitement à remplacer la valeur existante.
+            -->
+            <input
+              type="password"
+              id="f-mot-de-passe"
+              autocomplete="new-password"
+            />
+            <button type="button" id="f-voir" class="discret" title="Afficher">
+              Afficher
+            </button>
+          </div>
+        </div>
+
+        <p class="conserve" id="f-conserve" hidden>
+          Le mot de passe actuel est conservé : il n'est pas relu dans cette
+          fenêtre. Tapez une valeur ici, ou tirez-en une, pour le remplacer.
+        </p>
+
+        <fieldset class="generateur">
+          <legend>Générer — par l'agent, jamais par cette fenêtre</legend>
+          <div class="generateur-onglets">
+            <button type="button" class="onglet actif" id="onglet-aleatoire">
+              Aléatoire
+            </button>
+            <button type="button" class="onglet" id="onglet-phrase">
+              Phrase de passe
+            </button>
+          </div>
+
+          <div id="reglages-aleatoire" class="reglages">
+            <label class="curseur">
+              Longueur <output id="g-longueur-valeur">20</output>
+              <input type="range" id="g-longueur" min="8" max="128" value="20" />
+            </label>
+            <div class="classes">
+              <label><input type="checkbox" id="g-minuscules" checked /> abc</label>
+              <label><input type="checkbox" id="g-majuscules" checked /> ABC</label>
+              <label><input type="checkbox" id="g-chiffres" checked /> 123</label>
+              <label><input type="checkbox" id="g-symboles" checked /> !#$</label>
+              <label
+                ><input type="checkbox" id="g-ambigus" /> Écarter 0O1lI|</label
+              >
+            </div>
+          </div>
+
+          <div id="reglages-phrase" class="reglages" hidden>
+            <label class="curseur">
+              Mots <output id="g-mots-valeur">6</output>
+              <input type="range" id="g-mots" min="3" max="12" value="6" />
+            </label>
+            <div class="classes">
+              <label for="g-separateur">Séparateur</label>
+              <input type="text" id="g-separateur" value="." maxlength="1" size="1" />
+              <label><input type="checkbox" id="g-capitales" /> Capitales</label>
+              <label><input type="checkbox" id="g-chiffre-final" /> Chiffre final</label>
+            </div>
+          </div>
+
+          <button type="button" id="bouton-generer" class="secondaire">
+            Tirer un mot de passe
+          </button>
+        </fieldset>
+
+        <div class="ligne">
+          <label for="f-urls">URLs <span class="aide">une par ligne</span></label>
+          <textarea id="f-urls" rows="2" spellcheck="false"></textarea>
+        </div>
+
+        <div class="ligne deux">
+          <div>
+            <label for="f-dossier">Dossier</label>
+            <input type="text" id="f-dossier" list="dossiers" autocomplete="off" />
+            <datalist id="dossiers"></datalist>
+          </div>
+          <div>
+            <label for="f-etiquettes"
+              >Étiquettes <span class="aide">séparées par des virgules</span></label
+            >
+            <input type="text" id="f-etiquettes" autocomplete="off" />
+          </div>
+        </div>
+
+        <div class="ligne">
+          <label for="f-note">Note</label>
+          <textarea id="f-note" rows="3"></textarea>
+        </div>
+        <p class="conserve" id="f-conserve-note" hidden>
+          La note actuelle est conservée. Écrivez ici pour la remplacer.
+        </p>
+
+        <div class="ligne">
+          <label for="f-totp"
+            >Générateur TOTP
+            <span class="aide">graine Base32 ou URI otpauth://</span></label
+          >
+          <input type="text" id="f-totp" autocomplete="off" spellcheck="false" />
+        </div>
+        <p class="conserve" id="f-totp-avertissement" hidden></p>
+
+        <p id="formulaire-erreur" class="erreur" hidden></p>
+
+        <div class="actions-formulaire">
+          <button type="submit" class="primaire" id="bouton-enregistrer">
+            Enregistrer
+          </button>
+          <button type="button" class="discret" id="bouton-annuler">
+            Annuler
+          </button>
+        </div>
+      </form>
+    </div>
+
+    <div id="messages" class="messages" aria-live="polite"></div>
+
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,41 @@
+{
+  "productName": "SidVault",
+  "version": "0.1.0",
+  "identifier": "io.github.zubulmuk92.sidvault",
+  "build": {
+    "frontendDist": "ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "principale",
+        "title": "SidVault",
+        "width": 1060,
+        "height": 720,
+        "minWidth": 760,
+        "minHeight": 540,
+        "center": true,
+        "resizable": true,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,OptimizationHints,OptimizationGuideModelDownloading,Translate,MediaRouter,InterestFeedContentSuggestions,CalculateNativeWinOcclusion --disable-background-networking --disable-component-update --disable-domain-reliability --disable-sync --disable-breakpad --disable-crash-reporter --no-pings --no-first-run --no-default-browser-check --no-service-autorun --metrics-recording-only"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'; frame-src 'none'; child-src 'none'; object-src 'none'; media-src 'none'; worker-src 'none'; manifest-src 'none'",
+      "freezePrototype": true,
+      "assetProtocol": {
+        "enable": false,
+        "scope": []
+      }
+    }
+  },
+  "bundle": {
+    "active": false,
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico"],
+    "publisher": "SidVault",
+    "shortDescription": "Gestionnaire de mots de passe local",
+    "copyright": "Copyright (C) 2026 les contributeurs de SidVault",
+    "licenseFile": "../../LICENSE"
+  }
+}

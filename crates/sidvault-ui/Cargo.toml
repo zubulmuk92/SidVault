@@ -1,0 +1,56 @@
+[package]
+name = "sidvault-ui"
+version = "0.1.0"
+description = "Fenêtre de bureau de SidVault, client du coffre déjà déverrouillé"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "sidvault_ui"
+path = "src/lib.rs"
+
+# Le nom du binaire n'est pas décoratif : le manifeste d'empreintes de l'agent
+# n'accorde la classe `Renderer` qu'au fichier nommé exactement
+# `sidvault-ui.exe` (`crates/sidvault-agent/src/manifest.rs`, `KNOWN_CLIENTS`).
+# Renommer ce binaire le ferait refuser à la connexion.
+[[bin]]
+name = "sidvault-ui"
+path = "src/bin/sidvault-ui.rs"
+
+[dependencies]
+# Protocole du pipe, et **rien de plus** du projet : cette fenêtre linke
+# WebView2, elle est donc de classe `Renderer` (`docs/design.md` §5.2 point 3),
+# et ne doit surtout pas dépendre de `sidvault-core` — la cryptographie du
+# coffre n'a aucune raison d'être présente dans l'image d'un processus qui
+# héberge un moteur de rendu web. Aucune dépendance vers `sidvault-cli` non
+# plus : le presse-papiers Win32 est réécrit ici (`src/clipboard.rs`), pour ne
+# pas lier un client au code d'un autre.
+sidvault-proto = { path = "../sidvault-proto" }
+serde = { workspace = true }
+tauri = { version = "2", default-features = false, features = ["wry", "common-controls-v6"] }
+zeroize = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+# Uniquement le SID de l'utilisateur courant (il nomme le pipe de l'agent) et
+# le presse-papiers avec ses marqueurs d'exclusion (`docs/design.md` §7.4).
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Threading",
+] }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dev-dependencies]
+# Uniquement pour épingler la forme exacte de ce qui traverse l'IPC vers la page :
+# un test qui compare le JSON produit attrape un renommage de champ que personne
+# n'aurait vu autrement. `serde_json` arrive déjà dans le graphe par `tauri`.
+serde_json = "1"

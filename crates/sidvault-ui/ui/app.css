@@ -1,0 +1,714 @@
+/*
+ * Feuille de style de la fenêtre SidVault.
+ *
+ * Aucune police téléchargée, aucune ressource distante : la pile de polices
+ * ci-dessous n'énumère que ce que Windows fournit déjà, et la seule image est
+ * le fichier voisin `logo.png`, embarqué dans l'exécutable. La
+ * Content-Security-Policy interdit de toute façon tout chargement extérieur.
+ *
+ * Deux thèmes, choisis par le système (`prefers-color-scheme`) : un
+ * gestionnaire de mots de passe s'ouvre souvent le soir, et imposer un fond
+ * blanc éclatant n'est pas une décision de style mais une gêne.
+ */
+
+:root {
+  color-scheme: light dark;
+
+  --fond: #f4f4f6;
+  --fond-volet: #ffffff;
+  --fond-creux: #ececed;
+  --trait: #dcdce1;
+  --trait-fort: #c3c3cb;
+  --texte: #1c1c20;
+  --texte-doux: #5c5c68;
+  --texte-faible: #86868f;
+  --accent: #8a6a33;
+  --accent-fond: #f1e6d2;
+  --danger: #a32c22;
+  --danger-fond: #f8e4e2;
+  --succes: #2c6b47;
+  --ombre: 0 1px 2px rgba(20, 20, 24, 0.08), 0 8px 24px rgba(20, 20, 24, 0.06);
+  --rayon: 10px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fond: #17171a;
+    --fond-volet: #1e1e22;
+    --fond-creux: #26262b;
+    --trait: #303038;
+    --trait-fort: #43434e;
+    --texte: #ececef;
+    --texte-doux: #a8a8b4;
+    --texte-faible: #7c7c88;
+    --accent: #d7b273;
+    --accent-fond: #322a1c;
+    --danger: #e8837a;
+    --danger-fond: #3a2220;
+    --succes: #7fc39b;
+    --ombre: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 30px rgba(0, 0, 0, 0.3);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/*
+ * L'attribut `hidden` doit l'emporter sur les règles `display` de ce fichier.
+ *
+ * Ce n'est pas une précaution décorative : `[hidden] { display: none }` vient de
+ * la feuille de style du moteur de rendu, et **n'importe quelle** règle
+ * d'auteur portant `display` la bat, quelle que soit sa spécificité. Sans cette
+ * ligne, `.voile { display: flex }` laisse le formulaire de saisie affiché
+ * par-dessus tout l'écran alors que le code le croit fermé — et comme ce voile
+ * est en `position: fixed; inset: 0`, il masque aussi bien l'écran d'accueil que
+ * la liste. C'est exactement ce qui est arrivé à la première exécution.
+ */
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--fond);
+  color: var(--texte);
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  /* La fenêtre n'est pas une page web : rien à sélectionner par glissement
+     accidentel dans la chrome, et pas de menu contextuel de navigateur. */
+  user-select: none;
+}
+
+h1,
+h2,
+h3 {
+  font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  margin: 0;
+}
+
+button {
+  font: inherit;
+  cursor: pointer;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  padding: 6px 13px;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.primaire {
+  background: var(--accent);
+  color: var(--fond-volet);
+  font-weight: 600;
+}
+
+.primaire:hover {
+  filter: brightness(1.08);
+}
+
+.secondaire {
+  background: var(--fond-creux);
+  border-color: var(--trait);
+  color: var(--texte);
+}
+
+.secondaire:hover {
+  border-color: var(--trait-fort);
+}
+
+.discret {
+  background: transparent;
+  color: var(--texte-doux);
+  border-color: var(--trait);
+}
+
+.discret:hover {
+  color: var(--texte);
+  border-color: var(--trait-fort);
+}
+
+.danger-discret {
+  background: transparent;
+  color: var(--danger);
+  border-color: var(--trait);
+}
+
+.danger-discret:hover {
+  background: var(--danger-fond);
+  border-color: var(--danger);
+}
+
+input[type="text"],
+input[type="password"],
+input[type="search"],
+textarea,
+select {
+  font: inherit;
+  color: var(--texte);
+  background: var(--fond-volet);
+  border: 1px solid var(--trait);
+  border-radius: 7px;
+  padding: 6px 9px;
+  width: 100%;
+  user-select: text;
+}
+
+textarea {
+  resize: vertical;
+  font-family: inherit;
+}
+
+/* ---------- Écusson ---------- */
+
+.ecusson {
+  width: 84px;
+  height: 84px;
+  margin: 0 auto 14px;
+  background: url("logo.png") center / contain no-repeat;
+}
+
+.ecusson.petit {
+  width: 22px;
+  height: 22px;
+  margin: 0;
+}
+
+/* ---------- Écran d'accueil ---------- */
+
+.accueil {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  padding: 24px;
+}
+
+.carte-accueil {
+  background: var(--fond-volet);
+  border: 1px solid var(--trait);
+  border-radius: 14px;
+  box-shadow: var(--ombre);
+  padding: 32px 34px 24px;
+  max-width: 620px;
+  text-align: center;
+}
+
+.carte-accueil h1 {
+  font-size: 20px;
+  margin-bottom: 10px;
+}
+
+.consigne {
+  color: var(--texte-doux);
+  margin: 0 0 18px;
+  text-align: left;
+}
+
+.actions-accueil {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+}
+
+.aide {
+  color: var(--texte-faible);
+  font-size: 12.5px;
+}
+
+.detail-technique {
+  background: var(--fond-creux);
+  border-radius: var(--rayon);
+  color: var(--texte-doux);
+  font-size: 12.5px;
+  margin: 0 0 16px;
+  padding: 8px 11px;
+  text-align: left;
+}
+
+.avertissement {
+  background: var(--accent-fond);
+  border-radius: var(--rayon);
+  color: var(--texte-doux);
+  font-size: 12.5px;
+  margin: 16px 0 0;
+  padding: 9px 12px;
+  text-align: left;
+}
+
+.pipe {
+  color: var(--texte-faible);
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 11px;
+  margin: 16px 0 0;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Coffre ouvert ---------- */
+
+.coffre {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.barre {
+  align-items: center;
+  background: var(--fond-volet);
+  border-bottom: 1px solid var(--trait);
+  display: flex;
+  gap: 14px;
+  padding: 10px 14px;
+}
+
+.marque {
+  align-items: center;
+  display: flex;
+  font-weight: 600;
+  gap: 8px;
+  letter-spacing: -0.01em;
+}
+
+.champ-recherche {
+  flex: 1;
+  max-width: 460px;
+}
+
+.actions-barre {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.panneaux {
+  display: grid;
+  grid-template-columns: minmax(260px, 340px) 1fr;
+  min-height: 0;
+  flex: 1;
+}
+
+.volet-liste {
+  border-right: 1px solid var(--trait);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.compte {
+  color: var(--texte-faible);
+  font-size: 11.5px;
+  letter-spacing: 0.04em;
+  margin: 0;
+  padding: 12px 16px 6px;
+  text-transform: uppercase;
+}
+
+.liste {
+  list-style: none;
+  margin: 0;
+  padding: 0 8px 16px;
+}
+
+.entree {
+  border: 1px solid transparent;
+  border-radius: var(--rayon);
+  cursor: pointer;
+  display: block;
+  padding: 9px 11px;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+}
+
+.entree:hover {
+  background: var(--fond-creux);
+}
+
+.entree[aria-current="true"] {
+  background: var(--fond-volet);
+  border-color: var(--trait-fort);
+}
+
+.entree-titre {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 600;
+}
+
+.entree-sous {
+  color: var(--texte-faible);
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jeton {
+  background: var(--accent-fond);
+  border-radius: 5px;
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 1px 5px;
+}
+
+.vide {
+  color: var(--texte-faible);
+  padding: 8px 16px;
+}
+
+/* ---------- Volet de détail ---------- */
+
+.volet-detail {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 22px 26px;
+}
+
+.detail-accueil {
+  color: var(--texte-doux);
+  margin-top: 12vh;
+  text-align: center;
+}
+
+.fiche h2 {
+  font-size: 19px;
+}
+
+.chapeau {
+  align-items: baseline;
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+
+.meta-dates {
+  color: var(--texte-faible);
+  font-size: 12px;
+  margin: 0 0 18px;
+}
+
+.bloc {
+  border-top: 1px solid var(--trait);
+  padding: 14px 0;
+}
+
+.bloc-etiquette {
+  color: var(--texte-faible);
+  font-size: 11.5px;
+  letter-spacing: 0.04em;
+  margin-bottom: 6px;
+  text-transform: uppercase;
+}
+
+.valeur {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.valeur.pre {
+  white-space: pre-wrap;
+}
+
+.valeur.vide-doux {
+  color: var(--texte-faible);
+  user-select: none;
+}
+
+.secret {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.secret-valeur {
+  background: var(--fond-creux);
+  border-radius: 7px;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 14px;
+  min-height: 30px;
+  overflow-wrap: anywhere;
+  padding: 5px 9px;
+  user-select: text;
+}
+
+.secret-masque {
+  color: var(--texte-faible);
+  letter-spacing: 0.18em;
+  user-select: none;
+}
+
+.actions-fiche {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 18px;
+  border-top: 1px solid var(--trait);
+}
+
+.actions-fiche .espace {
+  margin-left: auto;
+}
+
+/* ---------- TOTP ---------- */
+
+.totp {
+  align-items: center;
+  display: flex;
+  gap: 12px;
+}
+
+.totp-code {
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 24px;
+  letter-spacing: 0.06em;
+  user-select: text;
+}
+
+.anneau {
+  height: 34px;
+  width: 34px;
+  flex: none;
+}
+
+.anneau circle {
+  fill: none;
+  stroke-width: 3;
+}
+
+.anneau .piste {
+  stroke: var(--trait);
+}
+
+.anneau .part {
+  stroke: var(--accent);
+  stroke-linecap: round;
+  transform: rotate(-90deg);
+  transform-origin: 50% 50%;
+  transition: stroke-dashoffset 500ms linear;
+}
+
+.totp-secondes {
+  color: var(--texte-faible);
+  font-size: 12.5px;
+}
+
+/* ---------- Formulaire ---------- */
+
+.voile {
+  align-items: flex-start;
+  background: rgba(10, 10, 12, 0.55);
+  display: flex;
+  inset: 0;
+  justify-content: center;
+  overflow-y: auto;
+  padding: 28px 16px;
+  position: fixed;
+}
+
+.formulaire {
+  background: var(--fond-volet);
+  border: 1px solid var(--trait);
+  border-radius: 14px;
+  box-shadow: var(--ombre);
+  max-width: 620px;
+  padding: 22px 24px;
+  width: 100%;
+}
+
+.formulaire h2 {
+  font-size: 17px;
+  margin-bottom: 14px;
+}
+
+.ligne {
+  margin-bottom: 12px;
+}
+
+.ligne.deux {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: 1fr 1fr;
+}
+
+.ligne label,
+.reglages label {
+  display: block;
+  color: var(--texte-doux);
+  font-size: 12.5px;
+  margin-bottom: 4px;
+}
+
+.groupe-mot-de-passe {
+  display: flex;
+  gap: 8px;
+}
+
+.conserve {
+  background: var(--fond-creux);
+  border-radius: var(--rayon);
+  color: var(--texte-doux);
+  font-size: 12.5px;
+  margin: -4px 0 12px;
+  padding: 8px 11px;
+}
+
+.generateur {
+  border: 1px solid var(--trait);
+  border-radius: var(--rayon);
+  margin: 0 0 14px;
+  padding: 12px 14px;
+}
+
+.generateur legend {
+  color: var(--texte-faible);
+  font-size: 11.5px;
+  letter-spacing: 0.03em;
+  padding: 0 5px;
+  text-transform: uppercase;
+}
+
+.generateur-onglets {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.onglet {
+  background: transparent;
+  border-color: var(--trait);
+  color: var(--texte-doux);
+  font-size: 12.5px;
+  padding: 4px 10px;
+}
+
+.onglet.actif {
+  background: var(--accent-fond);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.reglages {
+  margin-bottom: 10px;
+}
+
+.curseur {
+  align-items: center;
+  display: flex;
+  gap: 10px;
+}
+
+.curseur output {
+  font-family: Consolas, "Cascadia Mono", monospace;
+  min-width: 2.5ch;
+}
+
+.curseur input[type="range"] {
+  accent-color: var(--accent);
+  flex: 1;
+}
+
+.classes {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: 8px;
+}
+
+.classes label {
+  align-items: center;
+  display: flex;
+  gap: 5px;
+  margin: 0;
+}
+
+.classes input[type="checkbox"] {
+  accent-color: var(--accent);
+}
+
+.classes input[type="text"] {
+  width: 3.5ch;
+  text-align: center;
+}
+
+.actions-formulaire {
+  display: flex;
+  gap: 10px;
+  padding-top: 6px;
+}
+
+.erreur {
+  background: var(--danger-fond);
+  border-radius: var(--rayon);
+  color: var(--danger);
+  margin: 0 0 12px;
+  padding: 9px 12px;
+}
+
+/* ---------- Messages passagers ---------- */
+
+.messages {
+  bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  left: 50%;
+  position: fixed;
+  transform: translateX(-50%);
+  width: min(620px, calc(100% - 32px));
+  z-index: 10;
+}
+
+.message {
+  animation: apparition 140ms ease-out;
+  background: var(--fond-volet);
+  border: 1px solid var(--trait-fort);
+  border-radius: var(--rayon);
+  box-shadow: var(--ombre);
+  padding: 10px 13px;
+}
+
+.message.succes {
+  border-color: var(--succes);
+}
+
+.message.echec {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+@keyframes apparition {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0ms !important;
+    transition-duration: 0ms !important;
+  }
+}

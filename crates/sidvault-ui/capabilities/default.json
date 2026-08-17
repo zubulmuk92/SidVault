@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Permissions accordées à la fenêtre principale. Volontairement réduites au strict nécessaire : seul le système d'événements de Tauri est ouvert, parce que la fenêtre doit apprendre par un événement que l'agent vient de se verrouiller. Les commandes définies par cette application ne passent pas par ce fichier ; tout le reste du noyau Tauri — presse-papiers, système de fichiers, dialogues, shell, HTTP — reste fermé, et rien ici ne peut donc ouvrir un accès réseau ou disque à la page.",
+  "local": true,
+  "windows": ["principale"],
+  "permissions": ["core:event:default"]
+}

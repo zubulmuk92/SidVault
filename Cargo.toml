@@ -6,6 +6,7 @@ members = [
     "crates/sidvault-proto",
     "crates/sidvault-agent",
     "crates/sidvault-testclient",
+    "crates/sidvault-ui",
 ]
 exclude = ["fuzz"]
 

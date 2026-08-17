@@ -1,0 +1,458 @@
+//! Les commandes que la page peut appeler, et rien d'autre.
+//!
+//! # Ce que cette frontière garantit
+//!
+//! Chaque commande est une porte nommée, et l'ensemble de ces portes est la
+//! **totalité** de ce que le moteur de rendu peut faire. Trois conséquences,
+//! toutes voulues :
+//!
+//! - **Aucune commande ne reçoit de secret en argument, sauf celles où le
+//!   propriétaire vient de le taper** (le mot de passe d'une entrée qu'il crée,
+//!   la graine TOTP qu'il colle). C'est une règle de conception, pas une
+//!   coïncidence : Tauri journalise les arguments de commande dans certaines
+//!   configurations de trace, et un secret passé là où cela peut arriver serait
+//!   écrit sur disque. [`copier`] en est l'illustration — elle prend un
+//!   identifiant d'entrée, jamais le mot de passe : c'est l'arrière-plan qui le
+//!   demande à l'agent et le dépose dans le presse-papiers, sans jamais le faire
+//!   traverser la page.
+//! - **Aucune commande ne révèle un secret que la page n'a pas nommément
+//!   demandé.** La liste ne transporte que des métadonnées ; il faut un
+//!   [`reveler`] explicite, déclenché par un clic, pour qu'un mot de passe entre
+//!   dans le document.
+//! - **Aucune commande ne décide d'une autorisation.** Toutes s'adressent à
+//!   l'agent, qui décide (`docs/design.md` §5.1). Rien n'est mis en cache ici.
+//!
+//! # Pourquoi `#[tauri::command(async)]` partout
+//!
+//! Une commande synchrone ordinaire s'exécute sur le fil qui dessine la fenêtre.
+//! Or ces commandes attendent l'agent sur un pipe, et le presse-papiers de
+//! Windows peut se faire attendre près d'une seconde quand un gestionnaire
+//! d'historique le détient. Sur le fil de dessin, cela se verrait comme une
+//! interface figée. L'attribut `async` sur une fonction synchrone demande à Tauri
+//! de l'exécuter hors de ce fil.
+
+use tauri::State;
+use zeroize::Zeroizing;
+
+use sidvault_proto::message::RevealReason;
+
+use crate::agent::liaison::{Liaison, UnlockWindowRequest};
+use crate::clipboard::Clipboard;
+use crate::errors::UiError;
+use crate::etat::AgentStatus;
+use crate::saisie::{self, EntryForm, PassphraseFormOptions, PasswordFormOptions};
+use crate::vue::{CopyReceipt, EntryList, EntryRow, SecretFieldUi, TotpRow};
+use crate::{filtre, moniteur};
+
+/// État partagé par toutes les commandes.
+///
+/// **Aucun `Debug`**, ici comme dans [`Clipboard`] : ce type atteint un secret en
+/// attente d'effacement, et un `Debug` dérivé finirait un jour dans un message de
+/// diagnostic (`docs/design.md` §8).
+pub struct Etat {
+    /// Connexion de requêtes vers l'agent. Un seul verrou : le protocole ne
+    /// pipeline pas, et deux requêtes concurrentes sur la même connexion
+    /// mélangeraient leurs trames.
+    pub liaison: std::sync::Mutex<Liaison>,
+    /// Presse-papiers et son effacement programmé.
+    pub clipboard: Clipboard,
+    /// Pourquoi le nom du pipe n'a pas pu être construit, le cas échéant.
+    ///
+    /// Sans SID, il n'y a pas de nom de pipe et donc aucun agent à contacter. La
+    /// fenêtre s'ouvre quand même pour le dire : un échec silencieux au démarrage
+    /// laisserait son propriétaire devant un exécutable qui ne fait rien.
+    pipe_failure: Option<UiError>,
+}
+
+impl Etat {
+    /// Construit l'état à partir du nom de pipe résolu, ou de la raison de son
+    /// échec.
+    pub fn new(pipe: Result<String, UiError>) -> Self {
+        let (nom_pipe, pipe_failure) = match pipe {
+            Ok(nom) => (nom, None),
+            Err(erreur) => ("(nom du pipe non résolu)".to_owned(), Some(erreur)),
+        };
+        Self {
+            liaison: std::sync::Mutex::new(Liaison::new(nom_pipe)),
+            clipboard: Clipboard::new(),
+            pipe_failure,
+        }
+    }
+
+    /// Emprunte la liaison, en se moquant de l'empoisonnement du verrou.
+    ///
+    /// Un fil qui panique en tenant ce verrou empoisonne le `Mutex` ; refuser de
+    /// continuer condamnerait la fenêtre pour une panique qui n'a pas corrompu
+    /// la connexion — au pire elle l'a laissée à un état que la reconnexion
+    /// répare.
+    fn liaison(&self) -> std::sync::MutexGuard<'_, Liaison> {
+        self.liaison.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// État de l'agent et écran à afficher.
+///
+/// **Ne renvoie jamais d'erreur** : un agent absent n'est pas une panne de la
+/// fenêtre, c'est un état qu'elle doit décrire. C'est aussi la commande que la
+/// page rappelle après chaque événement de l'agent, et celle que le bouton
+/// « revérifier » de l'écran d'accueil déclenche.
+#[tauri::command(async)]
+pub fn etat_agent(etat: State<'_, Etat>) -> AgentStatus {
+    let mut liaison = etat.liaison();
+    let pipe = liaison.pipe_name().to_owned();
+    if let Some(erreur) = &etat.pipe_failure {
+        return AgentStatus::unreachable(pipe, erreur);
+    }
+    match liaison.status() {
+        Ok(info) => {
+            let version = liaison.agent_version().unwrap_or_default().to_owned();
+            AgentStatus::from_agent(info.state, info.manifest_mode, version, pipe)
+        }
+        Err(erreur) => AgentStatus::unreachable(pipe, &erreur),
+    }
+}
+
+/// Liste filtrée des entrées. **Métadonnées seulement.**
+#[tauri::command(async)]
+pub fn lister_entrees(etat: State<'_, Etat>, recherche: String) -> Result<EntryList, UiError> {
+    let toutes = etat.liaison().list_entries()?;
+    let total = toutes.len();
+    let folders = filtre::folders(&toutes);
+    let entries = filtre::filter(toutes, &recherche)
+        .iter()
+        .map(EntryRow::from_summary)
+        .collect();
+    Ok(EntryList {
+        entries,
+        folders,
+        total,
+    })
+}
+
+/// Révèle un champ secret d'une entrée, sur demande nominative.
+///
+/// `Ok(None)` signifie « cette entrée ne porte pas ce champ ». La valeur rendue
+/// entre dans le document : c'est le geste explicite du propriétaire qui
+/// l'autorise, et la page l'efface dès que le volet se referme ou que le coffre
+/// se verrouille (`ui/app.js`).
+#[tauri::command(async)]
+pub fn reveler(
+    etat: State<'_, Etat>,
+    id: String,
+    champ: SecretFieldUi,
+) -> Result<Option<String>, UiError> {
+    let valeur = etat
+        .liaison()
+        .reveal(&id, champ.to_wire(), RevealReason::Display)?;
+    // Le `Zeroizing` est démonté ici parce que la valeur doit être sérialisée
+    // vers la page : ce qui est effacé est le tampon intermédiaire, pas la copie
+    // que le moteur de rendu détiendra ensuite. Cette limite est réelle et vaut
+    // d'être dite — un moteur de rendu web ne rend pas la mémoire d'une chaîne
+    // sur commande — c'est précisément pourquoi rien d'autre qu'un champ demandé
+    // nommément n'y entre.
+    Ok(valeur.map(|v| (*v).clone()))
+}
+
+/// Copie un champ secret dans le presse-papiers, sans le faire passer par la
+/// page.
+///
+/// C'est ici que se joue la règle du §7.4 : le secret est demandé à l'agent,
+/// déposé par les appels Win32 de [`crate::clipboard`] avec ses marqueurs
+/// d'exclusion, et effacé après vingt secondes s'il est toujours là. La page
+/// n'apprend que le délai.
+#[tauri::command(async)]
+pub fn copier(
+    etat: State<'_, Etat>,
+    id: String,
+    champ: SecretFieldUi,
+) -> Result<CopyReceipt, UiError> {
+    let valeur = etat
+        .liaison()
+        .reveal(&id, champ.to_wire(), RevealReason::Copy)?
+        .ok_or(UiError::Coffre(sidvault_proto::ErrorKind::EntryNotFound))?;
+    let rapport = etat.clipboard.copy_secret(&valeur)?;
+    drop(valeur);
+    Ok(CopyReceipt::new(champ, rapport.clear_after_secs))
+}
+
+/// Code TOTP courant d'une entrée, calculé par l'agent.
+///
+/// La page rappelle cette commande chaque seconde tant que le volet de détail
+/// est ouvert sur une entrée qui porte un générateur. C'est délibérément l'agent
+/// qui recalcule à chaque fois, plutôt qu'un décompte tenu dans la page : le pas
+/// TOTP se mesure sur l'horloge, et une page qui décompte elle-même dérive dès
+/// que l'onglet est mis en veille par le système — elle afficherait alors un code
+/// périmé avec un décompte rassurant. Le coût est un aller-retour par seconde sur
+/// un pipe local, c'est-à-dire rien.
+#[tauri::command(async)]
+pub fn code_totp(etat: State<'_, Etat>, id: String) -> Result<Option<TotpRow>, UiError> {
+    Ok(etat.liaison().totp(&id)?.as_ref().map(TotpRow::from_answer))
+}
+
+/// Mot de passe tiré par le générateur de l'agent.
+#[tauri::command(async)]
+pub fn generer_mot_de_passe(
+    etat: State<'_, Etat>,
+    options: PasswordFormOptions,
+) -> Result<String, UiError> {
+    let args = saisie::password_args(options)?;
+    let valeur = etat.liaison().generate_password(args)?;
+    Ok((*valeur).clone())
+}
+
+/// Phrase de passe tirée par le générateur de l'agent.
+#[tauri::command(async)]
+pub fn generer_phrase_de_passe(
+    etat: State<'_, Etat>,
+    options: PassphraseFormOptions,
+) -> Result<String, UiError> {
+    let args = saisie::passphrase_args(options)?;
+    let valeur = etat.liaison().generate_passphrase(args)?;
+    Ok((*valeur).clone())
+}
+
+/// Crée ou remplace une entrée.
+///
+/// # Les deux cas délicats de la modification
+///
+/// `UpdateEntry` remplace **tout** le corps secret de l'entrée
+/// (`crates/sidvault-agent/src/actor.rs`, `handle_upsert`). Deux conséquences
+/// que cette commande traite explicitement plutôt que de les laisser se produire
+/// en silence :
+///
+/// 1. **Le mot de passe et la note absents du formulaire sont redemandés à
+///    l'agent** avant d'assembler le brouillon. C'est ce qui permet de renommer
+///    une entrée sans que son mot de passe soit jamais entré dans la page — et
+///    ce qui évite que le renommer l'efface.
+/// 2. **Un générateur TOTP existant ne peut pas être conservé.** Le protocole
+///    rend la graine (`RevealSecret { TotpSeed }`) mais ni le nombre de chiffres,
+///    ni le pas, ni la fonction de condensation : les réécrire aux valeurs
+///    standard casserait un générateur importé d'une URI `otpauth://` à huit
+///    chiffres ou en SHA-256, et son propriétaire ne le découvrirait qu'au moment
+///    de se connecter. La modification est donc **refusée** à moins que le
+///    formulaire ne porte un générateur complet destiné à remplacer l'ancien. Un
+///    avertissement ne répare pas un second facteur perdu.
+#[tauri::command(async)]
+pub fn enregistrer_entree(etat: State<'_, Etat>, formulaire: EntryForm) -> Result<String, UiError> {
+    let mut liaison = etat.liaison();
+
+    let Some(id) = formulaire.id.clone() else {
+        // Création : rien à conserver, tout vient du formulaire.
+        let brouillon = saisie::entry_draft(
+            &formulaire,
+            formulaire.password.clone(),
+            formulaire.note.clone(),
+        )?;
+        return liaison.create_entry(brouillon);
+    };
+
+    // Modification. L'entrée porte-t-elle un générateur TOTP ? La question se
+    // pose à l'agent, jamais à la page : celle-ci pourrait avoir une liste
+    // périmée, et un `has_totp` faux ferait disparaître un second facteur.
+    let existante = liaison
+        .list_entries()?
+        .into_iter()
+        .find(|e| e.id == id)
+        .ok_or(UiError::Coffre(sidvault_proto::ErrorKind::EntryNotFound))?;
+    if existante.has_totp && formulaire.totp.trim().is_empty() {
+        return Err(UiError::TotpNonModifiable);
+    }
+
+    let password = match &formulaire.password {
+        Some(saisi) => Some(saisi.clone()),
+        None => conserver(&mut liaison, &id, SecretFieldUi::Password)?,
+    };
+    let note = match &formulaire.note {
+        Some(saisi) => Some(saisi.clone()),
+        None => conserver(&mut liaison, &id, SecretFieldUi::Note)?,
+    };
+
+    let brouillon = saisie::entry_draft(&formulaire, password, note)?;
+    liaison.update_entry(brouillon)
+}
+
+/// Relit un champ que le formulaire a laissé inchangé, pour le replacer tel quel
+/// dans le brouillon. La valeur ne sort jamais de ce processus.
+fn conserver(
+    liaison: &mut Liaison,
+    id: &str,
+    champ: SecretFieldUi,
+) -> Result<Option<String>, UiError> {
+    let valeur: Option<Zeroizing<String>> =
+        liaison.reveal(id, champ.to_wire(), RevealReason::ManualFallback)?;
+    Ok(valeur.map(|v| (*v).clone()))
+}
+
+/// Supprime une entrée. La page en demande confirmation avant d'appeler.
+#[tauri::command(async)]
+pub fn supprimer_entree(etat: State<'_, Etat>, id: String) -> Result<(), UiError> {
+    etat.liaison().delete_entry(&id)
+}
+
+/// Referme le coffre immédiatement.
+///
+/// Le presse-papiers est vidé du même geste s'il contient encore un secret
+/// copié : verrouiller en laissant un mot de passe dans le presse-papiers
+/// donnerait une impression de fermeture que rien ne soutient.
+#[tauri::command(async)]
+pub fn verrouiller(etat: State<'_, Etat>) -> Result<(), UiError> {
+    etat.clipboard.flush_now();
+    etat.liaison().lock()
+}
+
+/// Issue d'une demande de déverrouillage, telle que la page la reçoit.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct UnlockOutcome {
+    /// Le coffre est-il ouvert à présent ?
+    pub unlocked: bool,
+    /// Phrase à afficher. Jamais vide, y compris en cas de succès.
+    pub message: String,
+}
+
+/// Demande le déverrouillage — c'est-à-dire demande à l'agent d'ouvrir **sa**
+/// fenêtre native, jamais de recevoir un secret d'ici.
+///
+/// # Le seul chemin de déverrouillage que cette fenêtre puisse emprunter
+///
+/// La requête ne porte aucun champ, dans aucun sens (`docs/design.md` §7.1) : le
+/// mot de passe maître est saisi dans une fenêtre qui appartient à l'agent, en
+/// Win32 pur, et ne quitte jamais son processus. Cette commande n'apprend donc
+/// que deux choses — le coffre s'est-il ouvert, et quoi dire sinon.
+///
+/// **Elle attend un geste humain.** L'agent ne répond qu'une fois sa fenêtre
+/// refermée ; il n'y a pas de délai de garde ici, et il n'en faut pas : c'est
+/// l'agent qui referme la sienne au bout de son propre délai d'inactivité.
+///
+/// Ne renvoie jamais d'erreur : un refus, une annulation ou un agent plus ancien
+/// que cette fenêtre sont des informations à raconter, pas des pannes.
+#[tauri::command(async)]
+pub fn demander_deverrouillage(etat: State<'_, Etat>) -> UnlockOutcome {
+    match etat.liaison().demander_la_fenetre_de_deverrouillage() {
+        UnlockWindowRequest::Unlocked => UnlockOutcome {
+            unlocked: true,
+            message: "Le coffre est ouvert.".to_owned(),
+        },
+        UnlockWindowRequest::StillLocked => UnlockOutcome {
+            unlocked: false,
+            message: "La fenêtre de déverrouillage de l'agent s'est refermée sans ouvrir le \
+                      coffre."
+                .to_owned(),
+        },
+        UnlockWindowRequest::NotInProtocol => UnlockOutcome {
+            unlocked: false,
+            message: "L'agent qui tourne est plus ancien que cette fenêtre : il ne sait pas \
+                      afficher sa fenêtre de déverrouillage sur demande. Mettez-le à jour, ou \
+                      déverrouillez depuis un terminal avec « sidvault list »."
+                .to_owned(),
+        },
+        UnlockWindowRequest::Refused(erreur) => UnlockOutcome {
+            unlocked: false,
+            message: erreur.message(),
+        },
+    }
+}
+
+/// Traduit une notification du fil de surveillance en événement pour la page.
+///
+/// Vit ici, à côté des commandes, parce que c'est la même frontière : ce qui
+/// traverse vers le moteur de rendu est exactement ces deux champs — un genre et
+/// un écran. Jamais l'état interne de l'agent, jamais un identifiant d'entrée,
+/// jamais un déclencheur de verrouillage.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AgentEvent {
+    /// `joignable`, `etat` ou `perdu`.
+    pub kind: &'static str,
+    /// Écran à afficher, quand la notification en porte un.
+    pub screen: Option<crate::etat::Screen>,
+}
+
+impl AgentEvent {
+    /// Nom de l'événement écouté par la page.
+    pub const NAME: &'static str = "sidvault:agent";
+
+    /// Projette une notification du moniteur.
+    pub fn from_notification(notification: moniteur::Notification) -> Self {
+        match notification {
+            moniteur::Notification::AgentJoignable => Self {
+                kind: "joignable",
+                screen: None,
+            },
+            moniteur::Notification::Etat(state) => Self {
+                kind: "etat",
+                screen: Some(crate::etat::screen_for(state)),
+            },
+            moniteur::Notification::AgentPerdu => Self {
+                kind: "perdu",
+                screen: Some(crate::etat::Screen::AgentAbsent),
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::etat::Screen;
+    use sidvault_proto::VaultState;
+
+    #[test]
+    fn un_verrouillage_de_l_agent_devient_un_ecran_verrouille() {
+        let evenement =
+            AgentEvent::from_notification(moniteur::Notification::Etat(VaultState::Locked));
+        assert_eq!(evenement.kind, "etat");
+        assert_eq!(evenement.screen, Some(Screen::Locked));
+    }
+
+    #[test]
+    fn un_verrouillage_de_session_ne_se_distingue_pas_pour_la_page() {
+        let session =
+            AgentEvent::from_notification(moniteur::Notification::Etat(VaultState::SessionLocked));
+        assert_eq!(session.screen, Some(Screen::Locked));
+    }
+
+    #[test]
+    fn la_perte_de_l_agent_ramene_a_l_ecran_d_accueil() {
+        let perdu = AgentEvent::from_notification(moniteur::Notification::AgentPerdu);
+        assert_eq!(perdu.kind, "perdu");
+        assert_eq!(perdu.screen, Some(Screen::AgentAbsent));
+    }
+
+    #[test]
+    fn une_reconnexion_ne_pretend_aucun_ecran_et_fait_redemander_l_etat() {
+        // La page doit rappeler `etat_agent` : le moniteur, lui, ne connaît pas
+        // l'état — il vient seulement de retrouver quelqu'un à qui parler.
+        let joignable = AgentEvent::from_notification(moniteur::Notification::AgentJoignable);
+        assert_eq!(joignable.kind, "joignable");
+        assert!(joignable.screen.is_none());
+    }
+
+    /// Un nom de pipe non résolu ouvre tout de même la fenêtre, et l'écran
+    /// d'accueil porte la raison exacte plutôt qu'un « aucun agent » trompeur.
+    #[test]
+    fn un_pipe_non_resolu_donne_un_ecran_qui_dit_pourquoi() {
+        let etat = Etat::new(Err(UiError::PipeNonResolu("SID illisible".to_owned())));
+        let erreur = etat.pipe_failure.expect("l'échec doit être conservé");
+        let detail = erreur.message();
+        assert!(detail.contains("SID illisible"), "{detail}");
+        // Et l'écran qui en découle porte bien cette raison, sans la redire deux
+        // fois par une double enveloppe.
+        let statut = crate::etat::AgentStatus::unreachable("pipe".to_owned(), &erreur);
+        assert_eq!(statut.failure.as_deref(), Some(detail.as_str()));
+    }
+
+    #[test]
+    fn un_pipe_resolu_ne_porte_aucun_echec() {
+        let etat = Etat::new(Ok(r"\\.\pipe\sidvault-S-1-5-21-1".to_owned()));
+        assert!(etat.pipe_failure.is_none());
+        assert_eq!(etat.liaison().pipe_name(), r"\\.\pipe\sidvault-S-1-5-21-1");
+    }
+
+    #[test]
+    fn l_evenement_porte_exactement_deux_champs() {
+        let json = serde_json::to_string(&AgentEvent::from_notification(
+            moniteur::Notification::Etat(VaultState::Unlocked),
+        ))
+        .unwrap();
+        assert_eq!(json, r#"{"kind":"etat","screen":"unlocked"}"#);
+    }
+}
