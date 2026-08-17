@@ -26,9 +26,33 @@ pub enum Error {
     #[error("aucun keyslot ne correspond aux facteurs fournis")]
     NoMatchingKeyslot,
 
-    /// Une vérification d'authenticité AEAD a échoué.
+    /// Un keyslot du bon type existe mais aucun ne s'ouvre avec les facteurs
+    /// fournis (mot de passe, fichier-clé ou secret de machine incorrect).
+    ///
+    /// Portée volontairement restreinte à la seule phase de résolution des
+    /// facteurs (`resoudre_cle_de_coffre`, `crate::vault`) : elle ne dit
+    /// rien, et n'a jamais rien dit, sur l'état du contenu chiffré du
+    /// coffre une fois la clé retrouvée — c'est [`Error::VaultCorrupted`]
+    /// qui couvre cette phase distincte depuis que `LockedVault::unlock`
+    /// les sépare (`docs/j2a-spec.md` §2.5).
     #[error("le fichier coffre a été modifié ou endommagé depuis la dernière ouverture")]
     IntegrityFailure,
+
+    /// La clé de coffre a été retrouvée avec succès à partir d'un keyslot,
+    /// mais le contenu chiffré du coffre ne s'authentifie pas ensuite :
+    /// l'index a échoué à l'authentification AEAD, ou l'index et les
+    /// enregistrements d'entrée décrivent des ensembles différents.
+    ///
+    /// À ne jamais confondre avec [`Error::IntegrityFailure`], qui ne dit
+    /// rien sur la validité des facteurs fournis : cette variante-ci ne
+    /// peut être atteinte qu'après qu'un keyslot s'est correctement ouvert,
+    /// donc quiconque l'observe détient déjà la clé de coffre — elle ne
+    /// révèle rien de plus à un attaquant qui ne la détiendrait pas. C'est
+    /// cette distinction qui permet de proposer une restauration de
+    /// sauvegarde en toute confiance, ce qu'un simple `IntegrityFailure` ne
+    /// permettait pas (`docs/j2a-spec.md` §2.5, §5.3).
+    #[error("le coffre a été déverrouillé mais son contenu est corrompu ou incohérent")]
+    VaultCorrupted,
 
     /// Les paramètres Argon2 sont hors des bornes admises.
     #[error("paramètres de dérivation invalides")]

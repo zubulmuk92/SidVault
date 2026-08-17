@@ -211,17 +211,33 @@ impl LockedVault {
     /// fournis — les deux mêmes issues que
     /// [`UnlockedVault::verify_credentials`], via [`resoudre_cle_de_coffre`],
     /// le helper que les deux partagent.
+    ///
+    /// Une fois un keyslot ouvert, deux échecs distincts restent possibles
+    /// et rapportent tous deux [`Error::VaultCorrupted`], jamais
+    /// [`Error::IntegrityFailure`] : l'index chiffré n'authentifie pas, ou
+    /// l'index et les corps d'entrées décrivent des ensembles différents.
+    /// Ces deux phases n'existent que dans `unlock` — `verify_credentials`
+    /// s'arrête avant, à la comparaison de la clé — donc lui seul peut
+    /// renvoyer cette troisième variante (spec `docs/j2a-spec.md` §2.5).
     pub fn unlock(self, credentials: &Credentials) -> Result<UnlockedVault> {
         let aad_core = self.header.aad_core();
 
         let vault_key = resoudre_cle_de_coffre(&self.header.keyslots, credentials, &aad_core)?;
 
+        // La clé de coffre est déjà retrouvée à ce point : tout échec
+        // ci-dessous est une corruption du contenu, jamais un mauvais
+        // facteur, et ne doit donc jamais remonter en `IntegrityFailure`,
+        // qui redeviendrait ambigu entre les deux causes (spec §2.5).
         let metas = open_index(
             &vault_key,
             &self.header.aad_index(),
             &self.header.index_nonce,
             &self.index_ciphertext,
-        )?;
+        )
+        .map_err(|erreur| match erreur {
+            Error::IntegrityFailure => Error::VaultCorrupted,
+            autre => autre,
+        })?;
 
         let nb_records = self.records.len();
         let records: BTreeMap<EntryId, EntryRecord> =
@@ -231,11 +247,15 @@ impl LockedVault {
         // comparaison, un fichier portant deux fois le même corps passerait
         // le contrôle de cohérence en n'en gardant qu'un. L'index et les
         // corps doivent décrire exactement le même ensemble, sans doublon.
+        // La clé de coffre est déjà retrouvée ici aussi : cette incohérence
+        // est elle aussi une corruption du contenu, pas un problème de
+        // structure du fichier détectable sans clé — `VaultCorrupted`, pas
+        // `Malformed`.
         if nb_records != records.len()
             || records.len() != metas.len()
             || metas.iter().any(|m| !records.contains_key(&m.id))
         {
-            return Err(Error::Malformed);
+            return Err(Error::VaultCorrupted);
         }
 
         Ok(UnlockedVault {
@@ -382,9 +402,12 @@ impl UnlockedVault {
     /// Renvoie [`Error::NoMatchingKeyslot`] si aucun keyslot de ce type de
     /// facteurs n'existe dans ce coffre, et [`Error::IntegrityFailure`] si un
     /// keyslot de ce type existe mais que les facteurs fournis sont
-    /// incorrects — les deux mêmes issues que [`LockedVault::unlock`], sans
-    /// qu'une troisième ne s'y ajoute : les deux méthodes s'appuient sur le
-    /// même helper, [`resoudre_cle_de_coffre`].
+    /// incorrects — les deux mêmes issues que [`LockedVault::unlock`] pour
+    /// ces deux mêmes causes, puisque les deux méthodes s'appuient sur le
+    /// même helper, [`resoudre_cle_de_coffre`]. Cette méthode ne peut en
+    /// revanche jamais renvoyer [`Error::VaultCorrupted`] : elle s'arrête à
+    /// la comparaison de clé et n'atteint jamais l'index ni les corps
+    /// d'entrées, seule zone où cette troisième variante peut apparaître.
     ///
     /// La comparaison entre la clé obtenue et celle déjà tenue par cette
     /// instance se fait en temps constant ([`Key`] implémente `PartialEq`
@@ -766,6 +789,32 @@ mod tests {
         );
     }
 
+    /// Régression ciblée par cette révision : un index corrompu, ouvert
+    /// avec les **bons** facteurs, ne doit jamais se confondre avec un
+    /// mauvais mot de passe. La clé de coffre s'obtient normalement ici —
+    /// la mutation ne porte que sur `index_ciphertext`, accessible depuis ce
+    /// module puisque `tests` en est un sous-module — donc l'échec ne peut
+    /// venir que de la phase suivante : l'authentification de l'index.
+    #[test]
+    fn un_index_corrompu_avec_les_bons_facteurs_est_un_vault_corrupted() {
+        let mut rng = TestRng::new(32);
+        let (mut coffre, _) = nouveau(&mut rng);
+        coffre
+            .upsert(meta(&mut rng, "A"), &secret("x"), T0, &mut rng)
+            .unwrap();
+        let octets = coffre.serialize(&mut rng).unwrap();
+
+        let mut verrouille = LockedVault::parse(&octets).unwrap();
+        verrouille.index_ciphertext[0] ^= 0x01;
+
+        assert_eq!(
+            verrouille.unlock(&creds()).unwrap_err(),
+            Error::VaultCorrupted,
+            "un index corrompu ouvert avec les bons facteurs a été confondu avec un mauvais mot \
+             de passe"
+        );
+    }
+
     #[test]
     fn une_recuperation_sans_slot_de_recuperation_est_no_matching_keyslot() {
         // Le slot Recovery a été retiré : présenter une clé de récupération,
@@ -788,7 +837,11 @@ mod tests {
     /// Garde-fou contre la régression corrigée ici : `unlock` et
     /// `verify_credentials` doivent rapporter exactement la même variante
     /// d'erreur pour les mêmes mauvais facteurs, puisqu'ils s'appuient
-    /// désormais tous les deux sur [`resoudre_cle_de_coffre`].
+    /// désormais tous les deux sur [`resoudre_cle_de_coffre`]. Ce test ne
+    /// porte que sur cette phase commune : `verify_credentials` ne peut
+    /// jamais atteindre `VaultCorrupted` (voir sa documentation), donc rien
+    /// ici ne pourrait — ni ne doit — vérifier un accord sur cette
+    /// troisième variante.
     #[test]
     fn unlock_et_verify_credentials_s_accordent_sur_les_memes_mauvais_facteurs() {
         let mut rng = TestRng::new(31);
@@ -1106,6 +1159,15 @@ mod tests {
     /// est parfaitement cohérent avec lui-même. Sans lier `generation` à
     /// l'AAD de l'index, ce test échouerait : décrémenter un simple champ
     /// structurel n'aurait aucun effet sur le déchiffrement.
+    ///
+    /// Les facteurs fournis ici sont les **bons** : le keyslot s'ouvre sans
+    /// difficulté, et seule l'authentification de l'index échoue ensuite à
+    /// cause de l'AAD qui ne correspond plus. C'est donc exactement la
+    /// phase que [`Error::VaultCorrupted`] couvre, pas un mot de passe
+    /// incorrect : avant cette révision, ce test attendait à tort
+    /// `IntegrityFailure`, ce qui aurait fait traiter un retour en arrière
+    /// avéré comme une simple erreur de saisie (spec `docs/j2a-spec.md`
+    /// §2.5).
     #[test]
     fn decrementer_la_generation_dans_le_fichier_est_detecte() {
         let mut rng = TestRng::new(26);
@@ -1129,7 +1191,7 @@ mod tests {
         let resultat = LockedVault::parse(&octets).unwrap().unlock(&creds());
         assert_eq!(
             resultat.unwrap_err(),
-            Error::IntegrityFailure,
+            Error::VaultCorrupted,
             "une génération antérieure épinglée dans le fichier n'a pas été détectée"
         );
     }
@@ -1196,11 +1258,14 @@ mod tests {
         // entry_count est un u32 LE à l'offset 80 de l'en-tête.
         altere[80..84].copy_from_slice(&2u32.to_le_bytes());
 
+        // La clé de coffre s'obtient normalement avant ce contrôle : c'est
+        // une corruption du contenu déjà déverrouillé, pas un défaut de
+        // structure détectable sans clé — `VaultCorrupted`, pas `Malformed`.
         assert_eq!(
             LockedVault::parse(&altere)
                 .and_then(|v| v.unlock(&creds()))
                 .unwrap_err(),
-            Error::Malformed,
+            Error::VaultCorrupted,
             "un corps dupliqué passe le contrôle de cohérence"
         );
     }
