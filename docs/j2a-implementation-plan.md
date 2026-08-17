@@ -1036,8 +1036,11 @@ mod tests {
     }
 
     /// Un exemple par variante, réutilisé par le corpus de la tâche 5.
+    ///
+    /// Le corps définitif est écrit au Step 4 de cette tâche, en entier. À
+    /// cette étape, il rend un vecteur vide : c'est ce qui fait **échouer**
+    /// les deux tests ci-dessus, ce qui est le but de l'étape.
     pub(crate) fn exemples() -> Vec<Request> {
-        // ... voir Step 4 ...
         Vec::new()
     }
 }
