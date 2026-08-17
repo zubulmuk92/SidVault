@@ -165,4 +165,27 @@ une fois l'import vérifié.
 
 ## Licence
 
-À déterminer avant la publication.
+GNU General Public License, version 3 ou ultérieure. Le texte intégral est
+dans [`LICENSE`](LICENSE).
+
+```
+Copyright (C) 2026 les contributeurs de SidVault
+
+Ce programme est un logiciel libre : vous pouvez le redistribuer et le
+modifier selon les termes de la GNU General Public License telle que publiée
+par la Free Software Foundation, en version 3 de cette licence ou, à votre
+choix, toute version ultérieure.
+
+Ce programme est distribué dans l'espoir qu'il sera utile, mais SANS AUCUNE
+GARANTIE, sans même la garantie implicite de QUALITÉ MARCHANDE ou
+D'ADÉQUATION À UN USAGE PARTICULIER. Voyez la GNU General Public License
+pour plus de détails.
+
+Vous devriez avoir reçu une copie de la GNU General Public License avec ce
+programme. Sinon, voyez <https://www.gnu.org/licenses/>.
+```
+
+Ce choix est délibéré pour un gestionnaire de mots de passe : la GPL oblige
+quiconque distribue une version modifiée à en publier le code source. Une
+variante fermée, éventuellement dotée d'une porte dérobée, ne peut donc pas
+circuler légalement sous ce nom.
