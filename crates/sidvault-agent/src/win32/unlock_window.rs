@@ -340,6 +340,16 @@ fn amener_au_premier_plan(fenetre: HWND, focus: HWND) {
             && tid_precedent != tid_nous
             && AttachThreadInput(tid_nous, tid_precedent, 1) != 0;
 
+        // **Deux appels, et le premier n'est pas redondant.** Windows ignore le
+        // `nCmdShow` du tout premier `ShowWindow` d'un processus : il applique
+        // à la place le `wShowWindow` du `STARTUPINFO` que son lanceur a fourni.
+        // Or l'agent est lancé par un raccourci du dossier Démarrage, et un
+        // raccourci porte un état d'affichage — « minimisé » ou « masqué ».
+        // Cette fenêtre étant la première que l'agent crée, un seul appel la
+        // ferait donc apparaître minimisée, ou pas du tout : l'utilisateur
+        // cliquerait « Déverrouiller… » dans l'interface et ne verrait rien.
+        // Le premier appel consomme l'état hérité, le second impose le nôtre.
+        ShowWindow(fenetre, SW_SHOW);
         ShowWindow(fenetre, SW_SHOW);
         SetWindowPos(fenetre, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
         SetWindowPos(fenetre, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);

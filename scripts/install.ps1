@@ -190,11 +190,22 @@ function New-RaccourciAgent {
         $raccourci.TargetPath = $Cible
         $raccourci.WorkingDirectory = $Repertoire
         $raccourci.Description = 'Agent résident SidVault — démarre verrouillé'
-        # 7 = fenêtre réduite : l'agent est aujourd'hui un exécutable console
-        # et affiche son journal. Tant qu'il n'a pas son icône de barre
-        # système, le réduire évite une fenêtre en pleine figure à chaque
-        # ouverture de session.
-        $raccourci.WindowStyle = 7
+        # 1 = fenêtre normale, et c'est délibéré.
+        #
+        # Ce raccourci portait « 7 » (réduite), pour éviter une fenêtre console
+        # en pleine figure à chaque ouverture de session. L'agent ferme
+        # désormais lui-même la console que Windows lui crée quand il est
+        # lancé autrement que depuis un terminal : il n'y a plus de fenêtre à
+        # réduire.
+        #
+        # Surtout, « 7 » était devenu nuisible. Windows ignore le `nCmdShow` du
+        # premier `ShowWindow` d'un processus et applique l'état d'affichage
+        # que son lanceur a fourni — celui de ce raccourci. La première fenêtre
+        # que l'agent crée étant sa fenêtre de déverrouillage native, elle
+        # apparaissait réduite : on cliquait « Déverrouiller… » dans
+        # l'interface et rien ne semblait se produire. L'agent se protège
+        # maintenant aussi de ce cas, mais rien ne justifie de le provoquer.
+        $raccourci.WindowStyle = 1
         $raccourci.Save()
     }
     finally {

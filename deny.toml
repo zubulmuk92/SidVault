@@ -2,7 +2,32 @@
 yanked = "deny"
 
 [licenses]
-allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "ISC", "Unicode-3.0", "GPL-3.0-or-later"]
+# Chaque licence listée ici doit être compatible avec la GPLv3 sous laquelle
+# SidVault est distribué : la combiner à du code GPLv3 dans un même binaire
+# doit être permis par les deux textes.
+#
+# Les trois dernières sont arrivées avec l'arbre de dépendances de Tauri
+# (`crates/sidvault-ui`) :
+#   - MPL-2.0 : `cssparser`, `cssparser-macros`, `dtoa-short`, `option-ext`,
+#     `selectors`. La MPL 2.0 §3.3 autorise explicitement la redistribution
+#     d'un exécutable combiné sous une licence secondaire, la GPL en faisant
+#     nommément partie (§1.12).
+#   - Zlib : `foldhash`. Permissive, sans clause incompatible.
+#   - Apache-2.0 WITH LLVM-exception : `target-lexicon`. L'exception LLVM
+#     lève précisément la clause de brevet qui rend l'Apache 2.0 seule
+#     incompatible avec la GPLv2 ; avec la GPLv3 la combinaison est de toute
+#     façon permise.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "GPL-3.0-or-later",
+    "MPL-2.0",
+    "Zlib",
+    "Apache-2.0 WITH LLVM-exception",
+]
 confidence-threshold = 0.9
 
 [bans]

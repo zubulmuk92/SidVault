@@ -6,7 +6,8 @@
 
 Gestionnaire de mots de passe local pour Windows. Le coffre est un fichier
 unique sur votre disque, chiffré de bout en bout. Aucun serveur, aucun compte,
-aucun appel réseau — jamais.
+et aucun code de ce projet n'ouvre de connexion réseau — avec une réserve sur
+la fenêtre graphique, énoncée plus bas.
 
 > ### État : en développement, pas encore audité
 >
@@ -110,6 +111,19 @@ droits peut lire la mémoire de vos processus. Les mesures prévues (durée de v
 minimale des secrets en mémoire, verrouillage sur inactivité, exclusion de
 l'historique du presse-papiers) relèvent la difficulté ; elles ne constituent
 pas une frontière de sécurité.
+
+**La fenêtre graphique n'atteint pas le zéro réseau**, et il vaut mieux le
+lire ici que le découvrir dans un analyseur de trafic. Le CLI et l'agent
+n'ouvrent aucune connexion : ils ne lient rien qui puisse en ouvrir une. La
+fenêtre, elle, s'appuie sur WebView2, le moteur de rendu de Windows, et son
+processus navigateur contacte une adresse Microsoft environ une seconde après
+son démarrage. Ce n'est pas du code de ce projet, la page elle-même ne peut
+rien atteindre — tous ses fichiers sont embarqués et sa politique de sécurité
+de contenu interdit tout chargement distant — mais le processus est bien lancé
+par l'application. Les drapeaux de désactivation de WebView2 ont été essayés
+et ne suppriment pas ces connexions ; seule une stratégie WebView2 ou Edge
+appliquée à la machine y parvient. **Si le zéro réseau absolu vous importe,
+utilisez le CLI et n'installez pas la fenêtre.**
 
 **Ne protège pas** contre un retour en arrière du fichier par un attaquant
 local déterminé. Détecter la substitution d'un coffre par une de ses versions
