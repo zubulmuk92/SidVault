@@ -5,10 +5,12 @@
 //! (`docs/j2a-implementation-plan.md`, contraintes globales). Rien en dehors
 //! de ces sous-modules n'appelle une fonction Win32 directement.
 
+pub mod console;
 pub mod idle;
 pub mod instance;
 pub mod process;
 pub mod security;
+pub mod unlock_window;
 
 /// Encode une chaîne Rust en chaîne large terminée par un zéro, pour les
 /// API Win32 qui attendent un `PCWSTR`.

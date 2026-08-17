@@ -27,6 +27,17 @@ pub const VAULT_FILE_NAME: &str = "vault.svault";
 /// Nom du dossier de rotation des sauvegardes.
 pub const BACKUPS_DIR_NAME: &str = "backups";
 
+/// Nom du fichier-clé par défaut, à côté du coffre.
+///
+/// **Duplique délibérément `sidvault_cli::paths::DEFAULT_KEYFILE_NAME`** :
+/// pour la même raison que le reste de ce module, l'agent ne dépend pas de
+/// `sidvault-cli`. La valeur ne sert ici qu'à **proposer** un chemin dans la
+/// fenêtre de déverrouillage native ; aucune décision de sécurité n'en
+/// dépend, et un utilisateur qui range son fichier-clé ailleurs saisit son
+/// chemin. Si les deux constantes divergeaient, la seule conséquence serait
+/// un champ pré-rempli à tort — visible immédiatement, jamais silencieux.
+pub const DEFAULT_KEYFILE_NAME: &str = "vault.keyfile";
+
 /// Chemins résolus pour cette exécution de l'agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultPaths {
@@ -61,6 +72,13 @@ impl VaultPaths {
     /// Dossier de rotation des sauvegardes.
     pub fn backups_dir(&self) -> PathBuf {
         self.root.join(BACKUPS_DIR_NAME)
+    }
+
+    /// Chemin de fichier-clé **proposé** par la fenêtre de déverrouillage
+    /// native. Jamais lu sans que l'utilisateur ait validé la fenêtre : ce
+    /// n'est qu'une suggestion d'emplacement, pas une source d'identifiants.
+    pub fn default_keyfile(&self) -> PathBuf {
+        self.root.join(DEFAULT_KEYFILE_NAME)
     }
 }
 

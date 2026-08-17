@@ -11,12 +11,21 @@
 //! `sidvault-testclient`.
 //!
 //! **Délibérément différé**, pour que l'absence ne passe pas pour un oubli :
-//! les messages `CreateVault`, `ConfirmVaultCreation`, `RequestUnlockWindow`,
-//! `CopyToClipboard`, `AddKeyslot`, `RemoveKeyslot`, `ChangeMasterPassword`
-//! et `RenewRecoveryKey`, ainsi que leurs conséquences directes — l'état
+//! les messages `CreateVault`, `ConfirmVaultCreation`, `CopyToClipboard`,
+//! `AddKeyslot`, `RemoveKeyslot`, `ChangeMasterPassword` et
+//! `RenewRecoveryKey`, ainsi que leurs conséquences directes — l'état
 //! « création en attente », le profil Argon2 négocié, la limitation de débit,
 //! la détection de conflit d'écriture et le pipelining des requêtes. La
 //! création de coffre reste donc du ressort du CLI en mode direct.
+//!
+//! **Livré depuis** : `RequestUnlockWindow` et la fenêtre de déverrouillage
+//! native qu'il fait apparaître (`crate::unlock_prompt`,
+//! `crate::win32::unlock_window`). C'est ce message, et lui seul, qui donne
+//! une voie de déverrouillage à un client qui linke un moteur de rendu web —
+//! interdit de porter le mot de passe maître par `docs/design.md` §7.1.
+//! Restent différées ses voisines : la limitation de débit des tentatives, et
+//! l'icône de barre système qui ferait apparaître la même fenêtre sans qu'un
+//! client la demande.
 //!
 //! `panic = "abort"` en profil release (`docs/design.md` §8) : un fichier de
 //! vidage mémoire contiendrait la clé de coffre en clair. Ce crate ne
@@ -37,6 +46,7 @@ pub mod manifest;
 pub mod pipe;
 pub mod run;
 pub mod store;
+pub mod unlock_prompt;
 pub mod verify;
 pub mod win32;
 

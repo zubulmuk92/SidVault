@@ -30,13 +30,28 @@ zeroize.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
+    # `Win32_Graphics_Gdi` : la police système de la fenêtre de
+    # déverrouillage (`LOGFONTW`, `CreateFontIndirectW`) et sa couleur de
+    # fond. Aucune de ces déclarations n'entraîne de moteur de rendu web —
+    # c'est GDI, pas un navigateur (`docs/design.md` §7.1).
+    "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
+    # `Win32_System_Console` : `GetConsoleProcessList` et `FreeConsole`, qui
+    # décident au démarrage si la console attachée nous appartient
+    # (`crate::win32::console`).
+    "Win32_System_Console",
+    # `Win32_System_LibraryLoader` : `GetModuleHandleW`, pour l'instance de
+    # module que réclament `RegisterClassW` et `CreateWindowExW`.
+    "Win32_System_LibraryLoader",
     "Win32_System_Pipes",
     "Win32_System_Threading",
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
+    # `Win32_UI_Controls` : `EM_SETLIMITTEXT`, qui borne la saisie du champ
+    # de mot de passe.
+    "Win32_UI_Controls",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }

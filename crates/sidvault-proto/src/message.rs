@@ -2,13 +2,19 @@
 //!
 //! **Ensemble réduit pour cette ossature (« spine »).** `docs/j2a-spec.md`
 //! §5.2 catalogue vingt et un messages ; cette crate n'en implémente que
-//! treize — ceux que demande la mission de ce jalon. Les huit messages
-//! différés (`RequestUnlockWindow`, `CreateVault`, `ConfirmVaultCreation`,
-//! `CopyToClipboard`, `AddKeyslot`, `RemoveKeyslot`, `ChangeMasterPassword`,
-//! `RenewRecoveryKey`) sont listés dans le rapport de ce jalon, avec la
-//! raison de chaque report. Aucun d'eux n'a de trace ici : ni variante
-//! d'énumération, ni champ, ni branche de correspondance — ils entreront
-//! avec leurs propres types le jour où un jalon les prendra.
+//! quatorze — les treize de l'ossature initiale, plus
+//! `RequestUnlockWindow` depuis que l'agent possède sa fenêtre de
+//! déverrouillage native. Les sept messages encore différés (`CreateVault`,
+//! `ConfirmVaultCreation`, `CopyToClipboard`, `AddKeyslot`, `RemoveKeyslot`,
+//! `ChangeMasterPassword`, `RenewRecoveryKey`) n'ont aucune trace ici : ni
+//! variante d'énumération, ni champ, ni branche de correspondance — ils
+//! entreront avec leurs propres types le jour où un jalon les prendra.
+//!
+//! **Les variantes s'ajoutent en fin d'énumération, jamais au milieu.** Les
+//! énumérations de ce module s'encodent par **nom** de variante en CBOR (ce
+//! que fait `serde` pour une énumération sans `#[repr]` ni indice explicite),
+//! donc insérer une variante ne décale rien sur le fil ; mais réordonner ou
+//! renommer casserait la compatibilité binaire avec un client déjà compilé.
 
 use serde::{Deserialize, Serialize};
 
@@ -49,11 +55,16 @@ pub enum RequestKind {
     UpdateEntry,
     /// Suppression d'une entrée.
     DeleteEntry,
+    /// Demande à l'agent de faire apparaître sa **propre** fenêtre de
+    /// déverrouillage native. Ne porte aucun secret, dans aucun sens
+    /// (`docs/j2a-spec.md` §5.2) : c'est ce qui en fait la seule voie de
+    /// déverrouillage d'un client qui linke un moteur de rendu web.
+    RequestUnlockWindow,
 }
 
 impl RequestKind {
-    /// Les treize requêtes de cette ossature, pour les tests exhaustifs.
-    pub const ALL: [RequestKind; 13] = [
+    /// Les quatorze requêtes de cette ossature, pour les tests exhaustifs.
+    pub const ALL: [RequestKind; 14] = [
         Self::Hello,
         Self::Status,
         Self::Lock,
@@ -67,6 +78,7 @@ impl RequestKind {
         Self::CreateEntry,
         Self::UpdateEntry,
         Self::DeleteEntry,
+        Self::RequestUnlockWindow,
     ];
 }
 
@@ -268,6 +280,16 @@ pub enum Request {
     UpdateEntry(EntryDraft),
     /// Suppression d'une entrée.
     DeleteEntry(DeleteArgs),
+    /// Demande d'apparition de la fenêtre de déverrouillage native de
+    /// l'agent.
+    ///
+    /// **Sans champ, et ce n'est pas une simplification provisoire.** Le
+    /// message ne transporte ni identifiant, ni mot de passe, ni chemin de
+    /// fichier-clé, ni indication de ce qu'il faudra saisir : il demande, et
+    /// c'est tout (`docs/j2a-spec.md` §5.2). C'est cette absence de charge
+    /// utile qui le rend inoffensif pour un client de classe `Renderer` ou
+    /// `Browser`, dans les deux sens.
+    RequestUnlockWindow,
 }
 
 fn encoder<T: Serialize>(valeur: &T) -> Result<Vec<u8>, CodecError> {
@@ -297,6 +319,7 @@ impl Request {
             Self::CreateEntry(_) => RequestKind::CreateEntry,
             Self::UpdateEntry(_) => RequestKind::UpdateEntry,
             Self::DeleteEntry(_) => RequestKind::DeleteEntry,
+            Self::RequestUnlockWindow => RequestKind::RequestUnlockWindow,
         }
     }
 
@@ -313,7 +336,9 @@ impl Request {
             Self::GeneratePassphrase(a) => encoder(a)?,
             Self::CreateEntry(a) | Self::UpdateEntry(a) => encoder(a)?,
             Self::DeleteEntry(a) => encoder(a)?,
-            Self::Status | Self::Lock | Self::ListKeyslots => Vec::new(),
+            Self::Status | Self::Lock | Self::ListKeyslots | Self::RequestUnlockWindow => {
+                Vec::new()
+            }
         };
         encoder(&RequestEnvelope {
             kind: self.kind(),
@@ -343,6 +368,10 @@ impl Request {
             RequestKind::CreateEntry => Self::CreateEntry(decoder(payload)?),
             RequestKind::UpdateEntry => Self::UpdateEntry(decoder(payload)?),
             RequestKind::DeleteEntry => Self::DeleteEntry(decoder(payload)?),
+            // Sans champ : la charge utile n'est pas lue du tout, et une
+            // charge utile non vide qu'un client aurait quand même joint est
+            // ignorée plutôt que refusée — il n'y a rien à interpréter.
+            RequestKind::RequestUnlockWindow => Self::RequestUnlockWindow,
         })
     }
 }
@@ -397,6 +426,7 @@ mod tests {
             Request::DeleteEntry(DeleteArgs {
                 id: "0102030405060708090a0b0c0d0e0f10".to_owned(),
             }),
+            Request::RequestUnlockWindow,
         ]
     }
 
@@ -423,8 +453,25 @@ mod tests {
     }
 
     #[test]
-    fn le_catalogue_declare_treize_requetes() {
-        assert_eq!(RequestKind::ALL.len(), 13);
+    fn le_catalogue_declare_quatorze_requetes() {
+        assert_eq!(RequestKind::ALL.len(), 14);
+    }
+
+    /// `RequestUnlockWindow` ne doit porter aucun champ : son corps encodé
+    /// est une enveloppe à charge utile **vide**. Ce test échouerait le jour
+    /// où quelqu'un lui ajouterait un champ — y compris un champ apparemment
+    /// anodin comme un motif ou un identifiant de fenêtre — ce qui est
+    /// exactement la revue qu'on veut déclencher (`docs/j2a-spec.md` §5.2).
+    #[test]
+    fn la_demande_de_fenetre_n_a_aucune_charge_utile() {
+        let corps = Request::RequestUnlockWindow.encode().unwrap();
+        let enveloppe = Request::decode_envelope(&corps).unwrap();
+        assert_eq!(enveloppe.kind, RequestKind::RequestUnlockWindow);
+        assert!(
+            enveloppe.payload.is_empty(),
+            "charge utile inattendue : {:02x?}",
+            enveloppe.payload
+        );
     }
 
     #[test]

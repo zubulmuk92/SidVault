@@ -11,10 +11,12 @@ use crate::actor::{self, ActorConfig};
 use crate::idle::IdleSource;
 use crate::manifest::DevManifest;
 use crate::store::VaultPaths;
+use crate::unlock_prompt::{ActorUnlockAttempt, PromptSettings, UnlockPrompt};
 use crate::win32::idle::SystemIdleSource;
 use crate::win32::instance::acquire_single_instance;
 use crate::win32::security::current_user_sid_string;
-use crate::{clock, journal, pipe, store};
+use crate::win32::unlock_window::Win32UnlockWindow;
+use crate::{clock, journal, pipe, store, unlock_prompt, win32};
 
 /// Délai d'inactivité par défaut en état déverrouillé : dix minutes
 /// (`docs/j2a-spec.md` §2.6). Aucune configuration externe dans cette
@@ -57,7 +59,21 @@ impl StartupOptions {
 /// et bloque jusqu'à l'arrêt du service (normalement jamais, sauf échec
 /// irrécupérable).
 pub fn main(args: Vec<String>) -> std::process::ExitCode {
+    // Avant tout le reste, y compris la première ligne de journal : si la
+    // console a été créée pour nous — raccourci du dossier Démarrage,
+    // Explorateur —, elle est fermée sans avoir rien affiché. Si elle
+    // appartient à un shell, elle est conservée et tout ce qui suit s'y écrit
+    // (`crate::win32::console`).
+    let console = win32::console::release_console_if_ours();
+
     let options = StartupOptions::parse(&args);
+
+    if let win32::console::ConsoleDisposition::Inherited { attached_processes } = console {
+        journal::info(&format!(
+            "journal actif sur la sortie d'erreur de ce terminal ({attached_processes} processus \
+             attachés à la console)"
+        ));
+    }
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -155,6 +171,8 @@ async fn run(options: StartupOptions) -> std::process::ExitCode {
     let systeme_horloge = Arc::new(clock::SystemClock);
     let systeme_inactivite: Arc<dyn IdleSource> = Arc::new(SystemIdleSource);
 
+    let keyfile_par_defaut = paths.default_keyfile();
+
     let handle = actor::spawn(
         ActorConfig {
             paths,
@@ -166,10 +184,26 @@ async fn run(options: StartupOptions) -> std::process::ExitCode {
         IDLE_CHECK_PERIOD,
     );
 
+    // Fenêtre de déverrouillage native (`docs/design.md` §7.1). Construite
+    // **après** l'acteur, dont elle a besoin pour lui soumettre le
+    // déverrouillage, et avant le serveur de pipe, qui la remet à chaque
+    // connexion.
+    let prompt = UnlockPrompt::new(
+        Arc::new(Win32UnlockWindow),
+        Arc::new(ActorUnlockAttempt::new(
+            handle.clone(),
+            tokio::runtime::Handle::current(),
+        )),
+        PromptSettings {
+            keyfile_default: keyfile_par_defaut,
+            inactivity_timeout: unlock_prompt::INACTIVITY_TIMEOUT,
+        },
+    );
+
     let nom_pipe = pipe::pipe_name(&sid, &options.instance_tag);
     journal::info(&format!("écoute sur {nom_pipe}"));
 
-    match pipe::serve(&nom_pipe, Arc::new(manifest), handle).await {
+    match pipe::serve(&nom_pipe, Arc::new(manifest), handle, prompt).await {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
             journal::warn(&format!("le serveur de pipe s'est arrêté : {e}"));

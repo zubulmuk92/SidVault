@@ -17,6 +17,8 @@
 //! concurrent est la diffusion des événements `StateChanged`, qui peut
 //! s'intercaler entre deux réponses.
 
+use std::sync::Arc;
+
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{broadcast, mpsc};
 
@@ -29,6 +31,7 @@ use sidvault_proto::{
 };
 
 use crate::actor::ActorHandle;
+use crate::unlock_prompt::UnlockPrompt;
 
 enum Outcome {
     Continue,
@@ -103,6 +106,7 @@ async fn handle_request(
     frame: DecodedFrame,
     class: TrustClass,
     actor: &ActorHandle,
+    prompt: &Arc<UnlockPrompt>,
     tx_out: &mpsc::Sender<Vec<u8>>,
 ) -> Outcome {
     let corr = frame.correlation_id;
@@ -155,7 +159,15 @@ async fn handle_request(
         }
     };
 
-    let reponse = actor.request(class, request, corr).await;
+    // `RequestUnlockWindow` ne passe pas par l'acteur : il ouvre la fenêtre
+    // native de l'agent et **attend ici**, sur la tâche de cette connexion.
+    // L'acteur reste libre pendant tout ce temps, donc les autres clients
+    // continuent d'être servis — c'est la seule requête du catalogue dont le
+    // temps de réponse dépend d'un geste humain (`crate::unlock_prompt`).
+    let reponse = match request {
+        Request::RequestUnlockWindow => prompt.serve_request(actor, class, corr).await,
+        autre => actor.request(class, autre, corr).await,
+    };
     if send_response(tx_out, corr, &reponse).await.is_err() {
         return Outcome::Close;
     }
@@ -166,6 +178,7 @@ async fn read_loop<R>(
     mut lecture: R,
     class: TrustClass,
     actor: &ActorHandle,
+    prompt: &Arc<UnlockPrompt>,
     tx_out: &mpsc::Sender<Vec<u8>>,
 ) where
     R: AsyncRead + Unpin,
@@ -179,7 +192,7 @@ async fn read_loop<R>(
             match decodeur.try_decode() {
                 Ok(Some(trame)) => {
                     let issue = if poignee_de_main_faite {
-                        handle_request(trame, class, actor, tx_out).await
+                        handle_request(trame, class, actor, prompt, tx_out).await
                     } else {
                         let issue = handle_hello(trame, tx_out).await;
                         if matches!(issue, Outcome::Continue) {
@@ -212,8 +225,12 @@ async fn read_loop<R>(
 /// `class` a été établie **avant** cet appel, à l'acceptation de la
 /// connexion, par le manifeste et l'empreinte du binaire (`crate::verify`) —
 /// jamais auto-déclarée par le flux lui-même.
-pub async fn run_connection<S>(stream: S, class: TrustClass, actor: ActorHandle)
-where
+pub async fn run_connection<S>(
+    stream: S,
+    class: TrustClass,
+    actor: ActorHandle,
+    prompt: Arc<UnlockPrompt>,
+) where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
     let (lecture, mut ecriture) = tokio::io::split(stream);
@@ -253,7 +270,7 @@ where
         }
     });
 
-    read_loop(lecture, class, &actor, &tx_out).await;
+    read_loop(lecture, class, &actor, &prompt, &tx_out).await;
 
     drop(tx_out);
     tache_evenements.abort();

@@ -21,6 +21,7 @@ use windows_sys::Win32::System::Pipes::{
 
 use crate::actor::ActorHandle;
 use crate::manifest::DevManifest;
+use crate::unlock_prompt::UnlockPrompt;
 use crate::verify;
 use crate::win32::{process, security, to_wide_null};
 
@@ -92,7 +93,12 @@ fn create_pipe_instance(
 /// Ne retourne qu'en cas d'échec irrécupérable de création du pipe — chaque
 /// échec de connexion individuelle (client rejeté, erreur transitoire) est
 /// géré sans faire échouer la boucle.
-pub async fn serve(name: &str, manifest: Arc<DevManifest>, actor: ActorHandle) -> io::Result<()> {
+pub async fn serve(
+    name: &str,
+    manifest: Arc<DevManifest>,
+    actor: ActorHandle,
+    prompt: Arc<UnlockPrompt>,
+) -> io::Result<()> {
     let sid = security::current_user_sid_string()?;
     let (attributs, _garde_descripteur) = security::pipe_security_attributes(&sid)?;
 
@@ -116,7 +122,7 @@ pub async fn serve(name: &str, manifest: Arc<DevManifest>, actor: ActorHandle) -
         let suivante = create_pipe_instance(name, &attributs, false)?;
         let courante = std::mem::replace(&mut serveur, suivante);
 
-        match verify_and_dispatch(courante, &manifest, &actor).await {
+        match verify_and_dispatch(courante, &manifest, &actor, &prompt).await {
             Ok(()) => {}
             Err(erreur) => {
                 crate::journal::warn(&format!("connexion rejetée : {erreur}"));
@@ -129,6 +135,7 @@ async fn verify_and_dispatch(
     serveur: NamedPipeServer,
     manifest: &DevManifest,
     actor: &ActorHandle,
+    prompt: &Arc<UnlockPrompt>,
 ) -> Result<(), verify::VerifyError> {
     let raw = serveur.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
     // SAFETY: `raw` provient de `NamedPipeServer::as_raw_handle` sur une
@@ -140,8 +147,9 @@ async fn verify_and_dispatch(
     let verifie = verify::verify_client_pid(pid, manifest)?;
 
     let actor = actor.clone();
+    let prompt = Arc::clone(prompt);
     tokio::spawn(async move {
-        crate::dispatch::run_connection(serveur, verifie.class, actor).await;
+        crate::dispatch::run_connection(serveur, verifie.class, actor, prompt).await;
     });
     Ok(())
 }

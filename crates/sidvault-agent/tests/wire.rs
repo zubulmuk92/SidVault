@@ -4,6 +4,7 @@
 //! transport réel : ces tests exercent `sidvault_agent::dispatch::run_connection`
 //! sur `tokio::io::duplex`, sans pipe nommé ni processus.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,6 +12,9 @@ use sidvault_agent::actor::{self, ActorConfig};
 use sidvault_agent::clock::TestClock;
 use sidvault_agent::idle::{IdleSource, TestIdleSource};
 use sidvault_agent::store::VaultPaths;
+use sidvault_agent::unlock_prompt::{
+    ActorUnlockAttempt, PromptOutcome, PromptRequest, PromptSettings, UnlockPrompt, UnlockWindow,
+};
 use sidvault_core::crypto::kdf::Argon2Params;
 use sidvault_core::rng::TestRng;
 use sidvault_core::UnlockedVault;
@@ -99,12 +103,82 @@ impl Client {
     }
 }
 
+/// Fenêtre de déverrouillage feinte : referme aussitôt, comme si
+/// l'utilisateur avait annulé. Suffit à toutes les connexions qui ne
+/// s'intéressent pas à la fenêtre.
+struct FenetreAnnulee;
+
+impl UnlockWindow for FenetreAnnulee {
+    fn show_modal(&self, _request: PromptRequest) -> PromptOutcome {
+        PromptOutcome::Cancelled
+    }
+}
+
+/// Fenêtre feinte qui « saisit » un mot de passe et un fichier-clé, une fois
+/// autorisée à valider.
+///
+/// C'est le seul endroit de ces tests où des identifiants sont fournis à la
+/// fenêtre : ils y entrent par le même chemin que la saisie réelle
+/// (`UnlockAttempt`), jamais par une trame du protocole — ce qui est
+/// exactement la propriété que `docs/design.md` §7.1 exige.
+struct FenetreQuiSaisit {
+    mot_de_passe: String,
+    fichier_cle: Vec<u8>,
+    ouvertures: Arc<AtomicU32>,
+    /// Signale que la fenêtre est ouverte.
+    ouverte: std::sync::mpsc::Sender<()>,
+    /// Attend avant de valider, pour que le test observe la fenêtre ouverte.
+    feu_vert: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl UnlockWindow for FenetreQuiSaisit {
+    fn show_modal(&self, request: PromptRequest) -> PromptOutcome {
+        self.ouvertures.fetch_add(1, Ordering::SeqCst);
+        let _ = self.ouverte.send(());
+        if let Some(rx) = self.feu_vert.lock().unwrap().take() {
+            let _ = rx.recv();
+        }
+        if request
+            .attempt
+            .try_unlock(&self.mot_de_passe, &self.fichier_cle)
+        {
+            PromptOutcome::Unlocked
+        } else {
+            PromptOutcome::Cancelled
+        }
+    }
+}
+
+fn prompt_avec(fenetre: Arc<dyn UnlockWindow>, actor: &actor::ActorHandle) -> Arc<UnlockPrompt> {
+    UnlockPrompt::new(
+        fenetre,
+        Arc::new(ActorUnlockAttempt::new(
+            actor.clone(),
+            tokio::runtime::Handle::current(),
+        )),
+        PromptSettings {
+            keyfile_default: std::path::PathBuf::from(r"C:\rien\vault.keyfile"),
+            inactivity_timeout: Duration::from_secs(30),
+        },
+    )
+}
+
 async fn connecter(actor: actor::ActorHandle, classe: TrustClass) -> Client {
+    let prompt = prompt_avec(Arc::new(FenetreAnnulee), &actor);
+    connecter_avec(actor, classe, prompt).await
+}
+
+async fn connecter_avec(
+    actor: actor::ActorHandle,
+    classe: TrustClass,
+    prompt: Arc<UnlockPrompt>,
+) -> Client {
     let (cote_client, cote_serveur) = tokio::io::duplex(8192);
     tokio::spawn(sidvault_agent::dispatch::run_connection(
         cote_serveur,
         classe,
         actor,
+        prompt,
     ));
     let mut client = Client {
         flux: cote_client,
@@ -135,11 +209,13 @@ fn spawn_actor(dir: &std::path::Path) -> actor::ActorHandle {
 async fn hello_avec_mauvaise_version_est_refuse_et_ferme() {
     let dir = tempfile::tempdir().unwrap();
     let handle = spawn_actor(dir.path());
+    let prompt = prompt_avec(Arc::new(FenetreAnnulee), &handle);
     let (mut cote_client, cote_serveur) = tokio::io::duplex(4096);
     tokio::spawn(sidvault_agent::dispatch::run_connection(
         cote_serveur,
         TrustClass::Terminal,
         handle,
+        prompt,
     ));
 
     let corps = Request::Hello(HelloArgs {
@@ -256,11 +332,13 @@ async fn p3_tout_message_exigeant_le_deverrouillage_repond_pareil_dans_les_etats
 async fn une_trame_hors_bornes_ferme_sans_reponse() {
     let dir = tempfile::tempdir().unwrap();
     let handle = spawn_actor(dir.path());
+    let prompt = prompt_avec(Arc::new(FenetreAnnulee), &handle);
     let (mut cote_client, cote_serveur) = tokio::io::duplex(4096);
     tokio::spawn(sidvault_agent::dispatch::run_connection(
         cote_serveur,
         TrustClass::Terminal,
         handle,
+        prompt,
     ));
 
     // Longueur annoncée absurde : `docs/j2a-spec.md` §5.1 point 1 exige une
@@ -282,11 +360,13 @@ async fn une_trame_hors_bornes_ferme_sans_reponse() {
 async fn un_corps_indecodable_recoit_malformedframe_puis_ferme() {
     let dir = tempfile::tempdir().unwrap();
     let handle = spawn_actor(dir.path());
+    let prompt = prompt_avec(Arc::new(FenetreAnnulee), &handle);
     let (mut cote_client, cote_serveur) = tokio::io::duplex(4096);
     tokio::spawn(sidvault_agent::dispatch::run_connection(
         cote_serveur,
         TrustClass::Terminal,
         handle,
+        prompt,
     ));
 
     // Corps de longueur valide (>= 8) mais pas un `RequestEnvelope` CBOR.
@@ -408,4 +488,209 @@ async fn un_evenement_statechanged_est_diffuse_a_une_autre_connexion_deja_ouvert
             break;
         }
     }
+}
+
+/// Le scénario que `docs/design.md` §7.1 rend nécessaire : un client de
+/// classe `Renderer`, à qui `Unlock` est refusé, obtient un coffre
+/// déverrouillé en demandant la fenêtre native de l'agent — et **aucun
+/// identifiant ne traverse le protocole** pour cela.
+///
+/// Runtime multifil, comme celui du binaire réel (`sidvault_agent::run`) : le
+/// thread de la fenêtre soumet le déverrouillage à l'acteur depuis l'extérieur
+/// du runtime, ce qui exige un runtime que d'autres threads puissent faire
+/// avancer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn un_renderer_deverrouille_par_la_fenetre_native_sans_porter_d_identifiants() {
+    let dir = tempfile::tempdir().unwrap();
+    ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+    let handle = spawn_actor(dir.path());
+
+    let (tx_ouverte, _rx_ouverte) = std::sync::mpsc::channel();
+    let fenetre = Arc::new(FenetreQuiSaisit {
+        mot_de_passe: String::from_utf8(MDP.to_vec()).unwrap(),
+        fichier_cle: KEYFILE.to_vec(),
+        ouvertures: Arc::new(AtomicU32::new(0)),
+        ouverte: tx_ouverte,
+        feu_vert: std::sync::Mutex::new(None),
+    });
+    let prompt = prompt_avec(fenetre, &handle);
+
+    let mut client = connecter_avec(handle.clone(), TrustClass::Renderer, prompt).await;
+
+    // Ce que ce client ne peut pas faire.
+    let refuse = client
+        .call(&Request::Unlock(UnlockArgs {
+            master_password: SecretText::new(String::from_utf8(MDP.to_vec()).unwrap()),
+            keyfile: SecretBlob::new(KEYFILE.to_vec()),
+        }))
+        .await;
+    assert_eq!(refuse, Response::Error(ErrorKind::ClientNotAllowed));
+
+    // Ce qu'il peut faire à la place, et qui aboutit.
+    assert_eq!(
+        client.call(&Request::RequestUnlockWindow).await,
+        Response::Unlocked
+    );
+
+    match client.call(&Request::Status).await {
+        Response::Status(info) => assert_eq!(info.state, VaultState::Unlocked),
+        autre => panic!("réponse inattendue : {autre:?}"),
+    }
+
+    // Il accède ensuite au coffre déverrouillé comme n'importe quel client,
+    // sans avoir jamais vu le mot de passe maître.
+    assert_eq!(
+        client
+            .call(&Request::ListEntries(ListArgs {
+                folder: None,
+                tag: None,
+                search: None,
+            }))
+            .await,
+        Response::Entries(Vec::new())
+    );
+}
+
+/// Fenêtre refermée sans déverrouiller : le demandeur reçoit une réponse —
+/// jamais une attente sans fin — et l'état n'a pas bougé.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn une_fenetre_annulee_repond_au_demandeur_sans_deverrouiller() {
+    let dir = tempfile::tempdir().unwrap();
+    ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+    let handle = spawn_actor(dir.path());
+    let mut client = connecter(handle.clone(), TrustClass::Browser).await;
+
+    assert_eq!(
+        client.call(&Request::RequestUnlockWindow).await,
+        Response::Error(ErrorKind::VaultLocked)
+    );
+    match client.call(&Request::Status).await {
+        Response::Status(info) => assert_eq!(info.state, VaultState::Locked),
+        autre => panic!("réponse inattendue : {autre:?}"),
+    }
+}
+
+/// Deux demandes concurrentes : une seule fenêtre, les deux demandeurs
+/// servis — et, pendant que la fenêtre est ouverte, un **troisième** client
+/// continue d'être servi normalement, ce qui est la preuve que l'attente n'a
+/// lieu ni dans l'acteur ni dans le serveur de pipe.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn une_seconde_demande_ne_cree_pas_de_seconde_fenetre_et_les_autres_clients_sont_servis() {
+    let dir = tempfile::tempdir().unwrap();
+    ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+    let handle = spawn_actor(dir.path());
+
+    let ouvertures = Arc::new(AtomicU32::new(0));
+    let (tx_ouverte, rx_ouverte) = std::sync::mpsc::channel();
+    let (tx_feu_vert, rx_feu_vert) = std::sync::mpsc::channel();
+    let fenetre = Arc::new(FenetreQuiSaisit {
+        mot_de_passe: String::from_utf8(MDP.to_vec()).unwrap(),
+        fichier_cle: KEYFILE.to_vec(),
+        ouvertures: Arc::clone(&ouvertures),
+        ouverte: tx_ouverte,
+        feu_vert: std::sync::Mutex::new(Some(rx_feu_vert)),
+    });
+    let prompt = prompt_avec(fenetre, &handle);
+
+    let mut premier =
+        connecter_avec(handle.clone(), TrustClass::Renderer, Arc::clone(&prompt)).await;
+    let mut second = connecter_avec(handle.clone(), TrustClass::Browser, Arc::clone(&prompt)).await;
+    let mut spectateur =
+        connecter_avec(handle.clone(), TrustClass::Terminal, Arc::clone(&prompt)).await;
+
+    // Le premier demande la fenêtre et attend : sa réponse ne viendra qu'à la
+    // fermeture.
+    let corps = Request::RequestUnlockWindow.encode().unwrap();
+    let id_premier = premier.prochain_id;
+    premier.prochain_id += 1;
+    premier
+        .flux
+        .write_all(&encode_frame(id_premier, &corps).unwrap())
+        .await
+        .unwrap();
+
+    // Attend l'ouverture effective de la fenêtre.
+    tokio::task::spawn_blocking(move || rx_ouverte.recv())
+        .await
+        .unwrap()
+        .expect("la fenêtre devait s'ouvrir");
+
+    // Un autre client est servi normalement pendant ce temps.
+    match spectateur.call(&Request::Status).await {
+        Response::Status(info) => assert_eq!(info.state, VaultState::Locked),
+        autre => panic!("réponse inattendue : {autre:?}"),
+    }
+
+    // Le second demandeur rejoint la fenêtre existante.
+    let id_second = second.prochain_id;
+    second.prochain_id += 1;
+    second
+        .flux
+        .write_all(&encode_frame(id_second, &corps).unwrap())
+        .await
+        .unwrap();
+
+    // Laisse la fenêtre valider, puis vérifie les deux réponses.
+    let _ = tx_feu_vert.send(());
+    assert_eq!(
+        premier.attendre_reponse(id_premier).await,
+        Response::Unlocked
+    );
+    assert_eq!(second.attendre_reponse(id_second).await, Response::Unlocked);
+    assert_eq!(
+        ouvertures.load(Ordering::SeqCst),
+        1,
+        "une seconde fenêtre a été ouverte"
+    );
+}
+
+/// Sur un coffre déjà déverrouillé, la demande est idempotente et n'ouvre
+/// aucune fenêtre ; sans coffre, elle est refusée pour cette raison-là.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn la_demande_de_fenetre_suit_la_table_d_etat_du_protocole() {
+    let dir = tempfile::tempdir().unwrap();
+    ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+    let handle = spawn_actor(dir.path());
+
+    let ouvertures = Arc::new(AtomicU32::new(0));
+    let (tx_ouverte, _rx) = std::sync::mpsc::channel();
+    let fenetre = Arc::new(FenetreQuiSaisit {
+        mot_de_passe: "peu importe".to_owned(),
+        fichier_cle: Vec::new(),
+        ouvertures: Arc::clone(&ouvertures),
+        ouverte: tx_ouverte,
+        feu_vert: std::sync::Mutex::new(None),
+    });
+    let prompt = prompt_avec(fenetre, &handle);
+
+    let mut terminal =
+        connecter_avec(handle.clone(), TrustClass::Terminal, Arc::clone(&prompt)).await;
+    assert_eq!(
+        terminal
+            .call(&Request::Unlock(UnlockArgs {
+                master_password: SecretText::new(String::from_utf8(MDP.to_vec()).unwrap()),
+                keyfile: SecretBlob::new(KEYFILE.to_vec()),
+            }))
+            .await,
+        Response::Unlocked
+    );
+    let mut renderer = connecter_avec(handle, TrustClass::Renderer, prompt).await;
+    assert_eq!(
+        renderer.call(&Request::RequestUnlockWindow).await,
+        Response::Unlocked
+    );
+    assert_eq!(
+        ouvertures.load(Ordering::SeqCst),
+        0,
+        "aucune fenêtre n'avait à s'ouvrir sur un coffre déjà déverrouillé"
+    );
+
+    // Aucun coffre du tout.
+    let vide = tempfile::tempdir().unwrap();
+    let sans_coffre = spawn_actor(vide.path());
+    let mut client = connecter(sans_coffre, TrustClass::Renderer).await;
+    assert_eq!(
+        client.call(&Request::RequestUnlockWindow).await,
+        Response::Error(ErrorKind::NoVault)
+    );
 }

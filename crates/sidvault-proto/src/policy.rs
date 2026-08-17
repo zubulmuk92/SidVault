@@ -41,6 +41,10 @@ pub enum StateVerdict {
 /// `RemoveKeyslot`, `ChangeMasterPassword`, `RenewRecoveryKey`). Seul
 /// `Unlock` reste, et pour la même raison qu'eux : il porte le secret qu'un
 /// moteur de rendu web ne doit jamais voir.
+///
+/// **`RequestUnlockWindow` n'en fait pas partie**, et l'opposition entre les
+/// deux messages est le cœur du §7.1 de `docs/design.md` : l'un transporte le
+/// mot de passe maître, l'autre demande à l'agent de le saisir lui-même.
 pub fn is_terminal_only(kind: RequestKind) -> bool {
     matches!(kind, RequestKind::Unlock)
 }
@@ -56,6 +60,24 @@ pub fn is_allowed(kind: RequestKind, class: TrustClass) -> bool {
         // Gestion et exposition dont `docs/design.md` §5.1 et §6.6 excluent
         // une page web, sans qu'un secret de classe supérieure soit en jeu.
         K::RevealSecret | K::DeleteEntry => matches!(class, C::Terminal | C::Renderer),
+
+        // **Ouvert à toutes les classes, `Browser` comprise**, et c'est un
+        // choix, pas un oubli (`docs/j2a-spec.md` §5.2). Le calcul n'a rien
+        // à voir avec celui de `RevealSecret` : le demandeur ne reçoit aucun
+        // secret, et n'en envoie aucun. Il ne peut pas non plus apprendre le
+        // mot de passe maître par ce chemin — la saisie a lieu dans la
+        // fenêtre native de l'agent, dans le processus de l'agent. Ce qu'un
+        // client obtient en l'envoyant est exactement ce que l'utilisateur
+        // obtiendrait en cliquant lui-même sur l'icône de barre système.
+        //
+        // Ce qu'un client hostile peut en faire est donc borné à une
+        // nuisance — faire surgir une fenêtre — que l'agent limite par
+        // ailleurs : une seule fenêtre à la fois, et un minuteur qui la
+        // referme (`sidvault_agent::unlock_prompt`). Restreindre ce message
+        // à `Terminal` ne défendrait aucun actif et fermerait la **seule**
+        // voie de déverrouillage de `Renderer` et de `Browser`
+        // (`docs/design.md` §7.1).
+        K::RequestUnlockWindow => true,
 
         // Ouverts à toutes les classes.
         K::Hello
@@ -78,7 +100,11 @@ pub fn required_state(kind: RequestKind) -> RequiredState {
         K::Hello | K::Status | K::Lock | K::GeneratePassword | K::GeneratePassphrase => {
             RequiredState::Any
         }
-        K::Unlock => RequiredState::LockedFamily,
+        // Même état exigé que `Unlock`, dont il n'est qu'une autre porte
+        // d'entrée : sur un coffre déjà déverrouillé, il est idempotent
+        // (`StateVerdict::AlreadySatisfied`) plutôt qu'une erreur, et sans
+        // coffre il n'y a rien à ouvrir.
+        K::Unlock | K::RequestUnlockWindow => RequiredState::LockedFamily,
         K::ListEntries
         | K::ListKeyslots
         | K::RevealSecret
@@ -133,8 +159,37 @@ mod tests {
         assert_eq!(compte, 1);
     }
 
+    /// La demande de fenêtre native est ouverte aux trois classes, et ne
+    /// compte pas parmi les messages réservés à `Terminal` : c'est le pendant
+    /// exact du test ci-dessus, et ensemble ils épinglent la distinction que
+    /// `docs/design.md` §7.1 fonde — porter un secret contre en demander la
+    /// saisie ailleurs.
     #[test]
-    fn la_table_couvre_les_treize_messages_pour_les_trois_classes() {
+    fn la_demande_de_fenetre_est_ouverte_aux_trois_classes() {
+        for classe in TrustClass::ALL {
+            assert!(
+                is_allowed(RequestKind::RequestUnlockWindow, classe),
+                "{classe:?} devrait pouvoir demander la fenêtre native"
+            );
+        }
+        assert!(!is_terminal_only(RequestKind::RequestUnlockWindow));
+    }
+
+    /// Un `Renderer` ne peut pas déverrouiller en portant des identifiants,
+    /// mais n'est pas pour autant sans voie de déverrouillage : les deux
+    /// moitiés de la règle, dans un seul test, pour qu'on ne puisse pas en
+    /// casser une sans voir l'autre.
+    #[test]
+    fn un_renderer_n_a_qu_une_voie_de_deverrouillage() {
+        assert!(!is_allowed(RequestKind::Unlock, TrustClass::Renderer));
+        assert!(is_allowed(
+            RequestKind::RequestUnlockWindow,
+            TrustClass::Renderer
+        ));
+    }
+
+    #[test]
+    fn la_table_couvre_les_quatorze_messages_pour_les_trois_classes() {
         for kind in RequestKind::ALL {
             for classe in TrustClass::ALL {
                 // Aucune panique, aucun trou : la table est totale.
