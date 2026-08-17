@@ -1,0 +1,164 @@
+# SidVault
+
+Gestionnaire de mots de passe local pour Windows. Le coffre est un fichier
+unique sur votre disque, chiffré de bout en bout. Aucun serveur, aucun compte,
+aucun appel réseau — jamais.
+
+> ### État : en développement, pas encore audité
+>
+> Le format de fichier et le chiffrement sont figés et documentés, mais ce
+> projet n'a reçu **aucun audit de sécurité externe** et n'a pas encore de
+> version stable. Le format `.svault` peut encore changer d'une version à
+> l'autre avant la 1.0.
+>
+> **N'en faites pas encore le dépôt unique de secrets que vous ne pouvez pas
+> vous permettre de perdre.** Gardez une seconde copie ailleurs jusqu'à la
+> 1.0.
+
+## Pourquoi
+
+Les gestionnaires de mots de passe grand public synchronisent votre coffre
+sur l'infrastructure de leur éditeur. Le chiffrement y est généralement
+sérieux, mais vous dépendez d'un tiers pour la disponibilité, la durée de vie
+du service et l'intégrité du client qu'il vous livre.
+
+SidVault fait le pari inverse : le coffre ne quitte jamais la machine, le
+format est entièrement documenté ([`docs/format-svault.md`](docs/format-svault.md)),
+et un lecteur de référence indépendant en Python
+([`docs/reference-reader.py`](docs/reference-reader.py)) permet de récupérer
+vos données sans ce logiciel. Si ce projet disparaît, vos mots de passe
+restent lisibles.
+
+## Ce qui fonctionne aujourd'hui
+
+Un exécutable en ligne de commande, `sidvault` :
+
+| Commande | Rôle |
+|---|---|
+| `init` | Crée un coffre et son fichier-clé |
+| `list` | Liste les entrées — titres, identifiants, dossiers, jamais un secret |
+| `show` | Affiche une entrée ; le mot de passe part au presse-papiers |
+| `add` / `edit` / `remove` | Gère les entrées |
+| `generate` | Mot de passe aléatoire ou phrase de passe (liste EFF) |
+| `totp` | Code TOTP courant d'une entrée et ses secondes restantes |
+| `import` | Reprise depuis Bitwarden, 1Password, KeePass, Chrome/Edge, ou un CSV quelconque |
+
+Chaque commande vous demande votre mot de passe maître : l'agent résident qui
+gardera la clé en mémoire n'est pas encore livré.
+
+## Ce qui n'est pas encore livré
+
+- **L'agent résident** — d'où le mot de passe maître à retaper chaque fois
+- **L'interface graphique** et l'icône de barre système
+- **L'extension navigateur** et le remplissage automatique
+- **Windows Hello / TPM** pour déverrouiller sans retaper le mot de passe
+- **L'impression du kit de récupération**
+- **L'installeur**
+
+## Conception cryptographique
+
+- **Dérivation de clé** : Argon2id, paramètres calibrés à l'installation sur
+  votre machine (cible d'environ 1,5 s, budget mémoire déduit de la RAM
+  disponible) et inscrits dans le fichier, pour qu'un coffre reste ouvrable
+  sur une machine plus modeste.
+- **Chiffrement** : XChaCha20-Poly1305. Le nonce de 192 bits autorise des
+  nonces tirés au hasard sans risque de collision.
+- **Fichier-clé** : mélangé à la dérivation comme paramètre `secret` d'Argon2id
+  (le `K` de la RFC 9106), pas concaténé au mot de passe. Il est **obligatoire**
+  au premier accès depuis une nouvelle machine ou un nouveau profil.
+- **Keyslots** façon LUKS : la clé du coffre est tirée une seule fois, puis
+  emballée séparément par chaque méthode de déverrouillage. Changer de mot de
+  passe maître ne réchiffre pas le coffre.
+- **Récupération** : une clé de récupération hors-ligne ouvre son propre
+  keyslot, dérivé par HKDF-SHA256. C'est une redondance du secret, jamais une
+  porte dérobée : rien ne permet d'ouvrir un coffre sans l'un de ses secrets.
+- Chaque zone chiffrée est liée à son contexte par des données authentifiées
+  supplémentaires, de sorte qu'un bloc valide déplacé ailleurs dans le fichier
+  ne s'authentifie plus.
+
+Le format complet, y compris chaque décalage d'octet et la construction exacte
+des AAD, est spécifié dans [`docs/format-svault.md`](docs/format-svault.md).
+Cette spécification a été validée en aveugle : une réimplémentation écrite à
+partir du seul document, sans accès au code Rust ni au lecteur de référence,
+déchiffre correctement un coffre d'exemple.
+
+## Ce contre quoi SidVault protège — et ce qu'il ne peut pas faire
+
+Il vaut mieux savoir où s'arrête un outil de sécurité que le croire complet.
+
+**Protège contre** le vol ou la perte de la machine : le coffre au repos est
+inexploitable sans le mot de passe maître et le fichier-clé.
+
+**Protège contre** le hameçonnage, dans la mesure où le remplissage sera lié à
+l'origine du site plutôt qu'à son apparence — à livrer avec l'extension.
+
+**Ne protège pas** contre un logiciel malveillant qui tourne déjà sous votre
+compte pendant que le coffre est déverrouillé. Un code qui s'exécute avec vos
+droits peut lire la mémoire de vos processus. Les mesures prévues (durée de vie
+minimale des secrets en mémoire, verrouillage sur inactivité, exclusion de
+l'historique du presse-papiers) relèvent la difficulté ; elles ne constituent
+pas une frontière de sécurité.
+
+**Ne protège pas** contre un retour en arrière du fichier par un attaquant
+local déterminé. Détecter la substitution d'un coffre par une de ses versions
+antérieures exige un compteur monotone infalsifiable ; Windows 11 n'en expose
+aucun aux droits d'un utilisateur standard. Un compteur de génération est
+inscrit dans le fichier et détecte les retours en arrière accidentels — une
+restauration de sauvegarde, une synchronisation malencontreuse — mais pas un
+attaquant qui sait le remettre à jour. Cette limite est documentée plutôt que
+promise.
+
+## Construire
+
+Rust 1.97 (fixé par [`rust-toolchain.toml`](rust-toolchain.toml)) et Windows.
+
+```bash
+cargo build --release
+```
+
+L'exécutable atterrit dans `target/release/sidvault.exe`.
+
+```bash
+cargo test --workspace
+```
+
+## Utiliser
+
+Créer le coffre. Il vit par défaut dans `%LOCALAPPDATA%\SidVault\vault.svault`,
+avec ses sauvegardes dans le sous-dossier `backups`.
+
+```bash
+sidvault init
+```
+
+`init` écrit aussi le fichier-clé. **Copiez-le hors de cette machine** — sur
+une clé USB rangée ailleurs, par exemple. Sans lui, aucun accès depuis une
+autre machine.
+
+Ajouter une entrée en générant son mot de passe :
+
+```bash
+sidvault add --generer
+```
+
+Récupérer un mot de passe. Il part au presse-papiers, qui est exclu de
+l'historique de Windows et de sa synchronisation cloud, puis effacé :
+
+```bash
+sidvault show github
+```
+
+Reprendre un export d'un autre gestionnaire. Rien n'est écrit sans
+`--appliquer` : par défaut la commande vous montre ce qu'elle ferait, et
+nomme chaque ligne qu'elle a écartée avec son numéro.
+
+```bash
+sidvault import --format bitwarden export.json
+```
+
+Le fichier d'export contient tous vos mots de passe en clair. Supprimez-le
+une fois l'import vérifié.
+
+## Licence
+
+À déterminer avant la publication.
