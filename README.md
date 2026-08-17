@@ -57,7 +57,6 @@ gardera la clé en mémoire n'est pas encore livré.
 - **L'extension navigateur** et le remplissage automatique
 - **Windows Hello / TPM** pour déverrouiller sans retaper le mot de passe
 - **L'impression du kit de récupération**
-- **L'installeur**
 
 ## Conception cryptographique
 
@@ -125,6 +124,22 @@ L'exécutable atterrit dans `target/release/sidvault.exe`.
 ```bash
 cargo test --workspace
 ```
+
+## Installer
+
+Un script PowerShell, sans droits administrateur : il copie les exécutables
+dans `%LOCALAPPDATA%\Programs\SidVault`, ajoute ce répertoire au `PATH` de
+l'utilisateur et fait démarrer l'agent à l'ouverture de session.
+
+```powershell
+.\scripts\install.ps1
+```
+
+Passez `-WhatIf` pour voir ce qu'il ferait sans qu'il le fasse.
+`.\scripts\uninstall.ps1` défait tout cela et ne touche jamais au coffre.
+
+Ce qui change exactement sur la machine, où vivent vos données et comment les
+sauvegarder : [`docs/installation.md`](docs/installation.md).
 
 ## Utiliser
 
