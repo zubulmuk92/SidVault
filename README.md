@@ -59,11 +59,22 @@ a servi, jamais en silence.
 Quelques commandes restent toujours en mode direct, et ce n'est pas un oubli.
 `init` crée le coffre, ce que l'agent ne sait délibérément pas faire. Les deux
 commandes de rotation exigent le mot de passe maître, qui n'a aucune raison de
-traverser le pipe pour revenir là où il est déjà tapé. Et `edit` d'une entrée
-dotée d'un générateur TOTP : le protocole ne permet pas de relire les
-paramètres d'un générateur existant, et les réécrire aux valeurs standard
-casserait un générateur importé d'une URI `otpauth://` à huit chiffres ou en
-SHA-256.
+traverser le pipe pour revenir là où il est déjà tapé.
+
+L'agent sait désormais **relire** les paramètres d'un générateur TOTP existant
+— nombre de chiffres, pas et fonction de condensation — et non plus seulement
+sa graine. Éditer une telle entrée ne la dégrade donc plus aux valeurs
+standard, ce qui aurait cassé un générateur importé d'une URI `otpauth://` à
+huit chiffres ou en SHA-256. Ce message reste fermé à l'extension : une graine
+TOTP est un second facteur, qu'on ne « change » qu'en se réinscrivant auprès du
+service.
+
+Conséquence côté navigateur, et c'est délibéré : l'extension **ne modifie pas**
+une entrée existante. Le message de mise à jour remplace l'entrée entière, et
+une extension qui ne peut pas relire une graine ne peut pas la préserver en la
+réécrivant. Elle le dit et renvoie vers la fenêtre. Le relais ne transmet même
+plus ce message, pour qu'une extension compromise n'ait pas cette capacité de
+destruction.
 
 Et une **fenêtre de bureau**, `sidvault-ui` : liste filtrable, révélation d'un
 mot de passe sur clic explicite, code TOTP en direct avec son décompte,
@@ -125,12 +136,25 @@ site que vous voyez.
 ## Ce qui n'est pas encore livré
 
 - **Windows Hello / TPM** pour déverrouiller sans retaper le mot de passe
-- **L'édition d'une entrée à générateur TOTP depuis la fenêtre ou l'extension**,
-  faute d'un message qui relise les paramètres d'un générateur existant
 - **Le changement de mot de passe et le renouvellement du kit depuis la fenêtre
   ou l'extension** : les deux existent, mais en ligne de commande seulement.
   Changer le mot de passe maître exige de le détenir, ce qu'aucune surface
   adossée à un moteur de rendu web n'a le droit de faire.
+- **La modification d'une entrée depuis l'extension** — voir plus haut : c'est
+  un refus assumé, pas une fonctionnalité manquante.
+
+Et une protection qui existe mais dont il faut connaître la portée : la fenêtre
+de déverrouillage **limite les tentatives**. Trois essais libres, puis une
+attente qui double — 5 s, 10 s, 20 s… — plafonnée à cinq minutes, remise à zéro
+par un succès, et **jamais** un refus définitif : un plafond transformerait une
+série de fautes de frappe en perte de données, sans personne à appeler. Le
+compteur vit dans l'agent, donc refermer la fenêtre ne le remet pas à zéro.
+
+Il n'est pas conservé au redémarrage de l'agent, et c'est un arbitrage : qui
+peut redémarrer l'agent peut aussi bien supprimer un fichier d'état, donc le
+persister coûterait une écriture disque par mot de passe erroné sans rien
+garantir. Cette limite défend contre quelqu'un qui devine au clavier, pas
+contre du code hostile tournant sous votre compte.
 
 ## Conception cryptographique
 

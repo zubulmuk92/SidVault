@@ -161,7 +161,29 @@ pub fn requete_agent(kind: &str, args: Option<&RawValue>) -> Result<Request, &'s
         "ListEntries" => Ok(Request::ListEntries(champs::<ListArgs>(args)?)),
         "TotpCode" => Ok(Request::TotpCode(champs::<TotpArgs>(args)?)),
         "CreateEntry" => Ok(Request::CreateEntry(champs::<EntryDraft>(args)?)),
-        "UpdateEntry" => Ok(Request::UpdateEntry(champs::<EntryDraft>(args)?)),
+
+        // `UpdateEntry` est **délibérément absent**, et son absence est une
+        // protection de données, pas un oubli.
+        //
+        // Ce message n'est pas une mise à jour partielle : l'agent reconstruit
+        // l'entrée entière depuis le `EntryDraft` reçu, corps secret compris.
+        // Un `EntryDraft` sans générateur écrase donc la graine TOTP de
+        // l'entrée. Et une classe `Browser` ne peut pas la préserver en la
+        // renvoyant : `RevealTotpConfig` lui est fermé, précisément parce
+        // qu'une graine TOTP est un second facteur qu'on ne « change » qu'en se
+        // réinscrivant auprès du service.
+        //
+        // L'extension le sait et refuse déjà cette modification de son côté
+        // (`extension/src/arriere-plan/service.js`). Son code réel n'émet donc
+        // jamais ce nom — il ne vit que dans son transport factice, qui simule
+        // l'agent. Le relayer quand même n'offrirait la destruction d'un second
+        // facteur qu'à une extension compromise, sans servir un seul usage
+        // légitime. Il tombe donc sur `message-inconnu` comme tout nom absent
+        // de cette liste.
+        //
+        // Ce qu'il faudrait pour rouvrir la porte proprement est nommé dans
+        // `docs/extension.md` §12 : un message ne changeant que le mot de passe,
+        // ou une sémantique de mise à jour partielle.
 
         // Les deux origines partent **telles quelles**. Ce relais ne les
         // compare pas, ne les normalise pas, n'en déduit aucun domaine
@@ -413,7 +435,7 @@ mod tests {
     }
 
     #[test]
-    fn les_sept_messages_relayables_se_traduisent() {
+    fn les_six_messages_relayables_se_traduisent() {
         let cas: Vec<(&str, Option<String>)> = vec![
             ("Status", Some("{}".to_owned())),
             ("RequestUnlockWindow", Some("{}".to_owned())),
@@ -434,15 +456,6 @@ mod tests {
                 Some(
                     r#"{"id":null,"kind":"Login","title":"exemple.fr","username":"camille",
                         "urls":["https://exemple.fr"],"folder":null,"tags":[],
-                        "secret":{"password":"mdp","note":null,"totp":null}}"#
-                        .to_owned(),
-                ),
-            ),
-            (
-                "UpdateEntry",
-                Some(
-                    r#"{"id":"0102","kind":"Login","title":"exemple.fr","username":null,
-                        "urls":[],"folder":null,"tags":[],
                         "secret":{"password":"mdp","note":null,"totp":null}}"#
                         .to_owned(),
                 ),
@@ -476,6 +489,12 @@ mod tests {
             "GeneratePassphrase",
             // Formulé par l'extension, inexistant côté agent.
             "OpenDesktopWindow",
+            // Existe côté agent, et **retiré volontairement** de la liste
+            // relayable : l'agent reconstruit l'entrée entière depuis le
+            // brouillon reçu, donc un brouillon sans générateur écraserait une
+            // graine TOTP qu'une classe `Browser` n'a pas le droit de relire
+            // pour la préserver. Voir le commentaire de `requete_agent`.
+            "UpdateEntry",
             // Fantaisies.
             "",
             "status",
