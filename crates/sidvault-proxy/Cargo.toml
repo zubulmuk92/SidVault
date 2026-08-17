@@ -1,0 +1,60 @@
+[package]
+name = "sidvault-proxy"
+version = "0.1.0"
+description = "Relais de native messaging entre l'extension navigateur et l'agent SidVault"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# Le nom du binaire n'est pas décoratif : le manifeste d'empreintes de l'agent
+# n'accorde la classe `Browser` qu'au fichier nommé exactement
+# `sidvault-proxy.exe` (`crates/sidvault-agent/src/manifest.rs`,
+# `KNOWN_CLIENTS`). Renommer ce binaire le ferait refuser à la connexion, et
+# c'est aussi le nom que le manifeste d'hôte natif désigne au navigateur.
+[[bin]]
+name = "sidvault-proxy"
+path = "src/bin/sidvault-proxy.rs"
+
+# La logique vit en bibliothèque pour être testable sans navigateur : le
+# binaire n'est qu'une poignée de lignes autour de `relais::servir`.
+[lib]
+name = "sidvault_proxy"
+path = "src/lib.rs"
+
+[dependencies]
+# Protocole du pipe, et **rien de plus** du projet. Aucune dépendance vers
+# `sidvault-core` : c'est la frontière que `docs/design.md` §3 fait appliquer
+# par le compilateur, et elle vaut ici plus fort qu'ailleurs, puisque ce
+# processus est lancé par le navigateur et parle à une extension.
+#
+# Aucune dépendance vers `sidvault-cli` non plus, bien que son client de pipe
+# soit très proche de celui-ci : `sidvault-cli` lie `sidvault-core`, lit le
+# fichier-clé et sait demander un mot de passe maître — trois capacités que la
+# classe `Browser` n'a pas le droit d'avoir (`docs/design.md` §5.2 point 3).
+sidvault-proto = { path = "../sidvault-proto" }
+serde = { workspace = true }
+# Le native messaging transporte du JSON : ce n'est pas un choix, c'est la
+# seule chose que le navigateur sache écrire sur l'entrée standard d'un hôte
+# natif. `serde_json` sert donc aux deux bouts de la traduction, et à la
+# lecture de la liste d'origines autorisées du manifeste d'hôte.
+#
+# Déclarée ici et non dans `[workspace.dependencies]`, sur le modèle de
+# `sidvault-cli` : la table partagée est réservée à ce que plusieurs crates
+# emploient.
+serde_json = { version = "1", features = ["raw_value"] }
+zeroize = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+# Uniquement le SID de l'utilisateur courant, qui nomme le pipe de l'agent. Il
+# est résolu à l'exécution et jamais codé en dur (`docs/j2a-spec.md` §4.1).
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile = { workspace = true }

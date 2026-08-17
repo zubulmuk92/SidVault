@@ -1,8 +1,10 @@
 # L'extension navigateur
 
 **Date :** 2026-08-17
-**État :** fonctionnelle contre un faux agent local ; **le relais `sidvault-proxy`
-n'existe pas encore**, donc rien ne joint l'agent réel aujourd'hui.
+**État :** fonctionnelle contre un faux agent local, et le relais
+`sidvault-proxy` existe désormais (`crates/sidvault-proxy`) : la chaîne complète
+jusqu'à l'agent réel a été exercée hors navigateur (§13). Ce qu'aucun essai n'a
+encore fait : piloter cette chaîne depuis un vrai navigateur.
 **Cible :** Chrome et Edge, Manifest V3, chargée non empaquetée.
 
 Ce document dit trois choses : comment la charger, ce qu'elle peut et ne peut pas
@@ -96,7 +98,7 @@ fenêtre / script de contenu
 service worker
         │  chrome.runtime.connectNative("ch.sidvault.proxy")   ← la seule sortie
         ▼
-sidvault-proxy            (n'existe pas encore — jalon J4)
+sidvault-proxy            (crates/sidvault-proxy — installation au §13)
         │  named pipe \\.\pipe\sidvault-<SID>
         ▼
 sidvault-agent
@@ -277,6 +279,8 @@ La valeur par défaut de la clé pointe vers un fichier JSON portant
 et ne retombe sur rien : la fenêtre affiche « Le relais sidvault-proxy n'est pas
 installé. Sans lui, l'extension ne peut joindre l'agent : rien n'est rempli, et
 rien n'est deviné. »
+
+Le relais existe désormais. Comment l'installer et le déclarer : §13.
 
 ---
 
@@ -694,8 +698,10 @@ navigateur, et ce qui n'a pas pu l'être.
 Rien de cette liste n'est écrivable depuis l'extension : chaque ligne demande une
 addition au protocole ou un composant qui n'existe pas.
 
-- **`sidvault-proxy`** — sans lui, rien ne fonctionne contre un agent réel. C'est
-  le seul point bloquant.
+- ~~**`sidvault-proxy`**~~ — livré (`crates/sidvault-proxy`, §13). Ce qui reste
+  de son côté : **les textes français de ses cinq nouveaux codes d'échec** dans
+  la table `TEXTES_ECHEC` de `extension/src/commun/protocole.js` (§13), sans
+  lesquels l'utilisateur lit une phrase générique là où la cause est connue.
 - **Un moyen de changer un mot de passe sans détruire le reste de l'entrée** :
   soit un message de mise à jour du seul mot de passe, soit une sémantique de
   mise à jour partielle sur `EntryDraft`, soit un champ `has_note` sur
@@ -719,3 +725,121 @@ addition au protocole ou un composant qui n'existe pas.
   aucune n'est implémentée, et une page http est refusée sans recours.
 - **L'icône dans le champ** du §10, si l'usage la réclame.
 - **Le portage Firefox**, cible secondaire de `docs/design.md` §10.
+
+---
+
+## 13. Installer et déclarer le relais
+
+`sidvault-proxy` existe (`crates/sidvault-proxy`). Ce qui suit est la seule
+manière prévue de l'installer, et l'ordre des étapes compte.
+
+```powershell
+# 1. Charger l'extension non empaquetée (§2), puis relever l'identifiant que
+#    votre navigateur lui a attribué — 32 lettres, dans chrome://extensions
+#    ou edge://extensions.
+# 2. Installer, en le lui donnant :
+.\scripts\install.ps1 -ExtensionId <identifiant>
+# 3. Rouvrir le navigateur : il ne relit sa liste d'hôtes natifs qu'au
+#    démarrage.
+```
+
+`-WhatIf` montre tout ce que le script ferait, sans rien écrire.
+
+### Ce que l'installation écrit, et où
+
+| Écriture | Emplacement |
+|---|---|
+| `sidvault-proxy.exe` | dans le préfixe, **à côté de l'agent** |
+| `ch.sidvault.proxy.json` | dans le préfixe, à côté du relais |
+| Clé de l'hôte natif | `HKCU\Software\Google\Chrome\NativeMessagingHosts\ch.sidvault.proxy` |
+| Clé de l'hôte natif | `HKCU\Software\Microsoft\Edge\NativeMessagingHosts\ch.sidvault.proxy` |
+
+**Portée utilisateur, jamais machine** : rien dans `HKEY_LOCAL_MACHINE`, aucun
+droit administrateur. `uninstall.ps1` retire les deux clés — et seulement la
+clé `ch.sidvault.proxy`, jamais son parent, où d'autres applications déclarent
+leurs propres hôtes — puis efface le préfixe, manifeste compris. Il ne touche
+jamais au coffre.
+
+**Le relais doit être à côté de l'agent**, et ce n'est pas une convention de
+rangement : l'agent n'accorde la classe `Browser` — la seule à qui
+`FillCredential` soit ouvert — qu'aux binaires situés sous sa propre racine de
+confiance (`docs/design.md` §5.2 point 2). Un relais installé ailleurs se fait
+fermer la connexion sans réponse.
+
+### La liste d'autorisation est lue deux fois, par deux personnes différentes
+
+`allowed_origins` est la moitié appliquée par le **navigateur** : Chrome et Edge
+refusent de lancer le relais pour une extension qui n'y figure pas.
+
+Le relais **relit la même liste pour son propre compte**, dans le fichier voisin
+de son exécutable. Ce n'est pas une redondance décorative. N'importe quel
+processus de votre session peut lancer `sidvault-proxy.exe` et lui parler sur son
+entrée standard, et ce binaire-là est précisément celui à qui l'agent ouvre
+`FillCredential` : sans seconde vérification, il serait le moyen, pour un
+programme local sans aucun privilège, de faire relayer des demandes de
+remplissage par un binaire de confiance. La liste ne peut donc venir **ni d'un
+argument, ni d'une variable d'environnement** — les deux sont sous le contrôle de
+qui lance le processus.
+
+Conséquences pratiques, toutes du même côté :
+
+- l'identifiant change si vous supprimez puis rechargez l'extension (§2) : il
+  faut relancer `install.ps1 -ExtensionId <nouvel identifiant>` ;
+- sans `-ExtensionId`, le manifeste est écrit avec une liste **vide** : rien
+  n'est relayé, et le script le dit plutôt que d'ouvrir par défaut ;
+- un `*` dans la liste ne l'élargit pas, il l'annule : le relais rejette la
+  liste entière s'il y trouve un joker.
+
+### Ce que le relais répond quand quelque chose manque
+
+Les codes d'échec du pont (§3) que le relais peut rendre, en plus des `ErrorKind`
+de l'agent. Les cinq derniers **n'ont pas encore de texte français** dans
+`extension/src/commun/protocole.js`, qui les rend par sa phrase générique ; les
+ajouter à sa table est la seule chose qui manque pour que l'utilisateur lise la
+cause exacte.
+
+| Code | Quand |
+|---|---|
+| `message-inconnu` | message hors des sept relayables — `RevealSecret`, `OpenDesktopWindow`… |
+| `reponse-illisible` | l'agent a répondu une variante que le pont ne sait pas exprimer |
+| `MalformedFrame` | les `args` ne correspondent pas au message annoncé |
+| `appelant-refuse` | origine appelante absente, ou hors de la liste d'autorisation |
+| `agent-absent` | aucun agent n'écoute sur le pipe, ou il ne répond plus |
+| `agent-refuse` | un agent écoute et ferme sans répondre : relais installé ailleurs qu'à côté de lui |
+| `pont-incompatible` | l'extension annonce une version de pont que le relais ne parle pas |
+| `reponse-trop-grande` | la réponse dépasse le mégaoctet du native messaging |
+
+`agent-absent` existe parce que `relais-absent` dirait le contraire de la
+vérité : le relais est installé, il répond, c'est l'agent qui manque. Afficher
+« installez le relais » à quelqu'un qui vient de l'installer est le genre de
+message qui fait perdre une heure.
+
+### Ce que le relais journalise
+
+Rien sur la sortie standard, qui est le canal du protocole ; aucun fichier
+journal, qui serait la seule mémoire qu'un relais ne doit pas avoir ; et sur la
+sortie d'erreur — que le navigateur capture — **uniquement des phrases
+constantes**, prises dans une liste close. Aucune valeur venue du navigateur, du
+pipe ou d'un message ne peut y entrer : ni une origine, ni un identifiant
+d'entrée, ni un chemin. Le diagnostic ne nomme donc pas l'origine refusée ; vous
+la retrouvez dans votre manifeste, qui est l'endroit où vous l'avez écrite.
+
+### Ce qui a été vérifié, et ce qui ne l'a pas été
+
+Vérifié contre un **agent réel** — coffre créé sur disque, agent résident,
+déverrouillage par un client de classe `Terminal`, puis plus rien que le JSON du
+pont : état du coffre, liste des entrées, remplissage servi sur l'origine exacte,
+remplissage refusé dans un cadre d'origine tierce, refusé sans origine de premier
+niveau, refusé sur une autre origine, création d'entrée puis remplissage de
+celle-ci, verrouillage poussé par l'agent et reçu sans avoir été demandé,
+`RevealSecret` non relayé, appelant hors liste refusé, agent absent nommé comme
+tel, empreinte refusée par l'agent nommée comme telle, préfixe de longueur
+absurde refusé sans allocation.
+
+**Non vérifié : le chemin complet depuis un vrai navigateur.** Ces essais
+écrivent les trames de native messaging directement sur l'entrée standard du
+relais, ce qui est ce que fait Chrome, mais ce n'est pas Chrome qui les a
+écrites. Restent donc à confirmer dans un navigateur : que `connectNative`
+trouve bien l'hôte déclaré, que le navigateur passe l'origine sous la forme
+attendue, et qu'il lance le relais avec les droits attendus. Rien de tout cela
+n'est douteux ; rien de tout cela n'est prouvé ici.

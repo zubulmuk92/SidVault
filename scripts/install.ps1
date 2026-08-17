@@ -4,10 +4,11 @@
     Installe SidVault pour l'utilisateur courant, sans droits administrateur.
 
 .DESCRIPTION
-    Copie « sidvault.exe », « sidvault-agent.exe », « sidvault-ui.exe » et la
-    licence dans un préfixe d'installation, ajoute ce préfixe au PATH de
-    l'utilisateur, et inscrit l'agent au démarrage de session par un raccourci
-    dans le dossier Démarrage.
+    Copie « sidvault.exe », « sidvault-agent.exe », « sidvault-ui.exe »,
+    « sidvault-proxy.exe » et la licence dans un préfixe d'installation, ajoute
+    ce préfixe au PATH de l'utilisateur, inscrit l'agent au démarrage de session
+    par un raccourci dans le dossier Démarrage, et déclare le relais de native
+    messaging auprès de Chrome et d'Edge.
 
     Rien n'est écrit hors du profil de l'utilisateur : ni le PATH machine, ni
     HKEY_LOCAL_MACHINE, ni « Program Files ». Aucun appel réseau.
@@ -25,8 +26,25 @@
     N'appelle pas « cargo build --release » : les exécutables de
     « target\release\ » sont réutilisés tels quels.
 
+.PARAMETER ExtensionId
+    Identifiant que VOTRE navigateur a attribué à l'extension SidVault, lu dans
+    chrome://extensions ou edge://extensions après l'avoir chargée non
+    empaquetée. Acceptés : l'identifiant nu (32 lettres) ou l'origine complète
+    « chrome-extension://<identifiant>/ ». Plusieurs valeurs sont acceptées, par
+    exemple une par navigateur.
+
+    Il n'y a rien à coder en dur : cet identifiant dépend du chemin
+    d'installation et change si l'extension est supprimée puis rechargée
+    (docs\extension.md §2). Omis, le manifeste d'hôte est quand même écrit,
+    avec une liste d'autorisation VIDE — donc rien ne sera relayé, et ce script
+    le dit. C'est la direction sûre : une liste vide refuse tout, là où une
+    liste permissive laisserait passer n'importe quelle extension.
+
 .EXAMPLE
     .\scripts\install.ps1
+
+.EXAMPLE
+    .\scripts\install.ps1 -ExtensionId abcdefghijklmnopabcdefghijklmnop
 
 .EXAMPLE
     .\scripts\install.ps1 -Prefix "$env:TEMP\essai-sidvault" -SkipBuild -WhatIf
@@ -42,7 +60,10 @@ param(
     [string]$Prefix = (Join-Path -Path $env:LOCALAPPDATA -ChildPath 'Programs\SidVault'),
 
     [Parameter()]
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+
+    [Parameter()]
+    [string[]]$ExtensionId = @()
 )
 
 Set-StrictMode -Version 2.0
@@ -68,9 +89,34 @@ $ErrorActionPreference = 'Stop'
 # situés sous la racine de confiance de l'agent, c'est-à-dire son propre
 # répertoire. Une fenêtre laissée dans `target\release` serait refusée par
 # l'agent installé.
-$BinairesInstalles = @('sidvault.exe', 'sidvault-agent.exe', 'sidvault-ui.exe')
+#
+# « sidvault-proxy.exe » pour la même raison, et plus strictement encore : le
+# manifeste ne lui accorde la classe Browser — la seule à qui FillCredential
+# soit ouvert — que sous cette même racine. Un relais installé ailleurs se
+# ferait fermer la connexion sans réponse, et le remplissage automatique
+# échouerait sans que rien ne dise pourquoi.
+$BinairesInstalles = @(
+    'sidvault.exe',
+    'sidvault-agent.exe',
+    'sidvault-ui.exe',
+    'sidvault-proxy.exe'
+)
 
 $NomRaccourci = 'SidVault Agent.lnk'
+
+# Nom d'hôte de native messaging du relais. C'est le nom que l'extension appelle
+# (extension\src\commun\protocole.js, HOTE_NATIF), celui du fichier manifeste et
+# celui de la clé de registre : les trois doivent coïncider exactement.
+$NomHoteNatif = 'ch.sidvault.proxy'
+
+# Où déclarer l'hôte natif. **Portée utilisateur uniquement** : HKCU, jamais
+# HKLM. Déclarer un hôte pour toute la machine exigerait des droits
+# administrateur et vaudrait pour tous les comptes, alors que le coffre, l'agent
+# et son pipe sont scopés par utilisateur.
+$RacinesHoteNatif = @(
+    @{ Navigateur = 'Chrome'; Cle = 'HKCU:\Software\Google\Chrome\NativeMessagingHosts' },
+    @{ Navigateur = 'Edge'; Cle = 'HKCU:\Software\Microsoft\Edge\NativeMessagingHosts' }
+)
 
 # Nom du processus agent (sans extension), tel que Get-Process l'attend.
 $NomProcessusAgent = 'sidvault-agent'
@@ -225,6 +271,87 @@ function New-RaccourciAgent {
     }
 }
 
+# Normalise une valeur de -ExtensionId en origine complète, ou rend $null si la
+# valeur n'est pas un identifiant d'extension exploitable.
+#
+# Fonction pure, isolée pour être vérifiable sans rien écrire. Le refus est net :
+# une valeur douteuse n'entre pas dans une liste d'autorisation. En particulier
+# « * » n'y entre pas — le relais rejette d'ailleurs la liste entière s'il y
+# trouve un joker (crates\sidvault-proxy\src\origine.rs).
+function Get-OrigineExtension {
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Valeur)
+
+    $net = $Valeur.Trim()
+    if ($net.StartsWith('chrome-extension://')) {
+        $net = $net.Substring('chrome-extension://'.Length)
+    }
+    $net = $net.TrimEnd('/')
+    # Chrome et Edge attribuent 32 lettres de « a » à « p », toujours en
+    # minuscules. Tout le reste est refusé plutôt qu'accommodé.
+    if ($net -cmatch '^[a-p]{32}$') {
+        return "chrome-extension://$net/"
+    }
+    return $null
+}
+
+# Rend le texte du manifeste d'hôte natif.
+#
+# Fonction **pure** : elle ne touche à rien, ce qui permet de vérifier sa sortie
+# — y compris en la donnant à lire au relais lui-même — sans écrire dans le
+# registre ni dans le dossier Démarrage de personne.
+#
+# Le JSON est construit par ConvertTo-Json, jamais par concaténation : le chemin
+# de l'exécutable contient des barres obliques inverses, qui doivent être
+# échappées. Le tableau des origines est passé en [string[]] pour qu'une liste
+# d'un seul élément reste un tableau après conversion.
+function Get-ManifesteHoteNatifJson {
+    param(
+        [Parameter(Mandatory = $true)][string]$Nom,
+        [Parameter(Mandatory = $true)][string]$CheminProxy,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Origines
+    )
+
+    $document = [ordered]@{
+        name             = $Nom
+        description      = 'Relais SidVault entre l''extension navigateur et l''agent local'
+        path             = $CheminProxy
+        type             = 'stdio'
+        allowed_origins  = [string[]]$Origines
+    }
+    return ($document | ConvertTo-Json -Depth 3)
+}
+
+# Écrit le manifeste d'hôte natif.
+#
+# **UTF-8 sans BOM** : un BOM en tête d'un manifeste de native messaging fait
+# échouer son analyse par le navigateur, et Out-File comme Set-Content en
+# ajoutent un ou changent d'encodage selon la version de PowerShell.
+function New-ManifesteHoteNatif {
+    param(
+        [Parameter(Mandatory = $true)][string]$Chemin,
+        [Parameter(Mandatory = $true)][string]$Contenu
+    )
+    $sansBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($Chemin, $Contenu, $sansBom)
+}
+
+# Inscrit la clé de registre qui désigne le manifeste au navigateur.
+#
+# La valeur par défaut de la clé porte le chemin du fichier manifeste : c'est
+# ainsi que Chrome et Edge trouvent un hôte natif.
+function Set-CleHoteNatif {
+    param(
+        [Parameter(Mandatory = $true)][string]$Racine,
+        [Parameter(Mandatory = $true)][string]$Nom,
+        [Parameter(Mandatory = $true)][string]$CheminManifeste
+    )
+    $cle = Join-Path -Path $Racine -ChildPath $Nom
+    if (-not (Test-Path -LiteralPath $cle)) {
+        [void](New-Item -Path $cle -Force)
+    }
+    Set-ItemProperty -LiteralPath $cle -Name '(default)' -Value $CheminManifeste
+}
+
 # Arrête l'agent lancé depuis ce préfixe. Nécessaire avant la copie : Windows
 # verrouille l'image d'un exécutable en cours d'exécution, une mise à jour
 # échouerait sinon avec un accès refusé.
@@ -281,6 +408,28 @@ if (Test-CheminEnConflit -Premier $Prefix -Second $DossierCoffre) {
     Stop-Installation ("« $Prefix » est le dossier du coffre, le contient, ou s'y trouve. " +
         "Choisissez un répertoire distinct : la désinstallation efface le préfixe, " +
         "jamais le coffre.")
+}
+
+# Les identifiants d'extension sont validés **avant** la première écriture : une
+# faute de frappe doit arrêter le script, pas produire une liste d'autorisation
+# à moitié juste.
+$OriginesExtension = @()
+foreach ($valeur in $ExtensionId) {
+    $origine = Get-OrigineExtension -Valeur $valeur
+    if ($null -eq $origine) {
+        Stop-Installation ("« $valeur » n'est pas un identifiant d'extension. Attendu : " +
+            '32 lettres de « a » à « p », ou « chrome-extension://<identifiant>/ ». ' +
+            'Relevez-le dans chrome://extensions ou edge://extensions.')
+    }
+    if ($OriginesExtension -notcontains $origine) {
+        $OriginesExtension += $origine
+    }
+}
+if ($OriginesExtension.Count -gt 0) {
+    Write-Etape "Extensions : $($OriginesExtension.Count) origine(s) autorisée(s)"
+}
+else {
+    Write-Etape 'Extensions : aucune origine autorisée (-ExtensionId non fourni)'
 }
 
 # --------------------------------------------------------------------------
@@ -416,11 +565,51 @@ if ($PSCmdlet.ShouldProcess($cheminRaccourci, "Créer le raccourci vers $cibleAg
 }
 
 # --------------------------------------------------------------------------
-# 6. Récapitulatif
+# 6. Hôte de native messaging du relais
+#
+# Deux écritures, et deux seulement : un fichier manifeste à côté des
+# exécutables, et une clé de registre par navigateur qui le désigne. Les deux
+# sont de portée utilisateur.
+#
+# Le manifeste vit dans le préfixe et non dans %APPDATA% pour une raison de
+# sécurité, pas de rangement : c'est **la liste d'autorisation** que le relais
+# relit à chaque lancement (crates\sidvault-proxy\src\origine.rs), et elle doit
+# se trouver là où l'agent exige que vivent ses clients de confiance. La
+# désinstallation l'emporte avec le préfixe, sans clause particulière.
+# --------------------------------------------------------------------------
+Write-Titre '5. Relais navigateur (native messaging)'
+$cheminManifesteHote = Join-Path -Path $Prefix -ChildPath "$NomHoteNatif.json"
+$cibleProxy = Join-Path -Path $Prefix -ChildPath 'sidvault-proxy.exe'
+$manifesteHoteJson = Get-ManifesteHoteNatifJson -Nom $NomHoteNatif `
+    -CheminProxy $cibleProxy -Origines $OriginesExtension
+
+if ($PSCmdlet.ShouldProcess($cheminManifesteHote, 'Écrire le manifeste d''hôte natif')) {
+    New-ManifesteHoteNatif -Chemin $cheminManifesteHote -Contenu $manifesteHoteJson
+    Write-Etape "Manifeste écrit : $cheminManifesteHote"
+}
+foreach ($racine in $RacinesHoteNatif) {
+    $cle = Join-Path -Path $racine.Cle -ChildPath $NomHoteNatif
+    if ($PSCmdlet.ShouldProcess($cle, "Déclarer l'hôte natif pour $($racine.Navigateur)")) {
+        Set-CleHoteNatif -Racine $racine.Cle -Nom $NomHoteNatif `
+            -CheminManifeste $cheminManifesteHote
+        Write-Etape "Clé écrite : $cle"
+    }
+}
+Write-Etape 'Portée utilisateur (HKCU) : ni HKEY_LOCAL_MACHINE, ni droits administrateur.'
+if ($OriginesExtension.Count -eq 0) {
+    Write-Avertissement 'Liste d''autorisation VIDE : le relais refusera toute extension.'
+    Write-Avertissement 'Chargez l''extension, relevez son identifiant, puis relancez avec :'
+    Write-Avertissement '    .\scripts\install.ps1 -ExtensionId <identifiant>'
+}
+
+# --------------------------------------------------------------------------
+# 7. Récapitulatif
 # --------------------------------------------------------------------------
 Write-Titre 'Récapitulatif'
 Write-Etape "Exécutables et LICENSE   : $Prefix"
 Write-Etape "Raccourci de démarrage   : $cheminRaccourci"
+Write-Etape "Manifeste d'hôte natif   : $cheminManifesteHote"
+Write-Etape "Clés de registre         : $($RacinesHoteNatif.Count) (HKCU, Chrome et Edge)"
 if ($pathDejaPresent) {
     $etatPath = 'inchangé, le préfixe y était déjà'
 }
@@ -453,4 +642,14 @@ else {
     Write-Host '  Il démarre toujours verrouillé : le mot de passe maître est redemandé.'
     Write-Host ''
     Write-Host '  Premier usage : sidvault init — puis copiez le fichier-clé hors de cette machine.'
+    Write-Host ''
+    if ($OriginesExtension.Count -eq 0) {
+        Write-Host '  Extension navigateur : chargez-la non empaquetée, relevez son identifiant,'
+        Write-Host '  puis relancez ce script avec -ExtensionId. Sans cela, rien n''est rempli.'
+        Write-Host '  Marche à suivre complète : docs\extension.md'
+    }
+    else {
+        Write-Host '  Extension navigateur : rechargez-la, puis rouvrez le navigateur pour qu''il'
+        Write-Host '  relise sa liste d''hôtes natifs. Détails : docs\extension.md'
+    }
 }

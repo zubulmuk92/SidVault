@@ -3249,6 +3249,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sidvault-proxy"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sidvault-proto",
+ "tempfile",
+ "windows-sys 0.59.0",
+ "zeroize",
+]
+
+[[package]]
 name = "sidvault-testclient"
 version = "0.1.0"
 dependencies = [

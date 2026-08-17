@@ -5,7 +5,8 @@
     coffre.
 
 .DESCRIPTION
-    Arrête l'agent, supprime le raccourci de démarrage, retire le préfixe du
+    Arrête l'agent, supprime le raccourci de démarrage, retire la déclaration du
+    relais de native messaging auprès de Chrome et d'Edge, retire le préfixe du
     PATH de l'utilisateur et efface le répertoire d'installation.
 
     Le coffre, son fichier-clé et ses sauvegardes vivent ailleurs, dans
@@ -40,6 +41,15 @@ $ErrorActionPreference = 'Stop'
 
 $NomRaccourci = 'SidVault Agent.lnk'
 $NomProcessusAgent = 'sidvault-agent'
+
+# Voir install.ps1 : le même nom d'hôte et les mêmes racines de registre, en
+# portée utilisateur seulement. Ce script ne touche jamais à HKEY_LOCAL_MACHINE,
+# n'y ayant rien écrit.
+$NomHoteNatif = 'ch.sidvault.proxy'
+$RacinesHoteNatif = @(
+    @{ Navigateur = 'Chrome'; Cle = 'HKCU:\Software\Google\Chrome\NativeMessagingHosts' },
+    @{ Navigateur = 'Edge'; Cle = 'HKCU:\Software\Microsoft\Edge\NativeMessagingHosts' }
+)
 
 # Les fonctions utilitaires sont volontairement dupliquées depuis
 # install.ps1 : chacun des deux scripts doit fonctionner seul, copié à côté
@@ -184,9 +194,33 @@ else {
 }
 
 # --------------------------------------------------------------------------
-# 3. PATH utilisateur
+# 3. Déclaration du relais auprès des navigateurs
+#
+# Seule la clé « ch.sidvault.proxy » est supprimée, jamais son parent
+# « NativeMessagingHosts » : d'autres applications y déclarent leurs propres
+# hôtes, et emporter le parent les casserait toutes.
+#
+# Le fichier manifeste, lui, vit dans le préfixe et disparaît avec lui à l'étape
+# suivante : il n'a pas de traitement particulier ici.
 # --------------------------------------------------------------------------
-Write-Titre '3. PATH de l''utilisateur'
+Write-Titre '3. Relais navigateur (native messaging)'
+foreach ($racine in $RacinesHoteNatif) {
+    $cle = Join-Path -Path $racine.Cle -ChildPath $NomHoteNatif
+    if (Test-Path -LiteralPath $cle) {
+        if ($PSCmdlet.ShouldProcess($cle, "Supprimer la déclaration $($racine.Navigateur)")) {
+            Remove-Item -LiteralPath $cle -Force
+            Write-Etape "Clé supprimée : $cle"
+        }
+    }
+    else {
+        Write-Etape "Aucune clé à supprimer ($cle)."
+    }
+}
+
+# --------------------------------------------------------------------------
+# 4. PATH utilisateur
+# --------------------------------------------------------------------------
+Write-Titre '4. PATH de l''utilisateur'
 $pathUtilisateur = Get-PathUtilisateur
 $cible = Get-CheminComparable -Chemin $Prefix
 $conservees = New-Object System.Collections.ArrayList
@@ -209,9 +243,9 @@ else {
 }
 
 # --------------------------------------------------------------------------
-# 4. Répertoire d'installation
+# 5. Répertoire d'installation
 # --------------------------------------------------------------------------
-Write-Titre '4. Répertoire d''installation'
+Write-Titre '5. Répertoire d''installation'
 if (-not (Test-Path -LiteralPath $Prefix -PathType Container)) {
     Write-Etape "Déjà absent : $Prefix"
 }
@@ -241,9 +275,9 @@ else {
 }
 
 # --------------------------------------------------------------------------
-# 5. Le coffre reste
+# 6. Le coffre reste
 # --------------------------------------------------------------------------
-Write-Titre '5. Vos données'
+Write-Titre '6. Vos données'
 Write-Host '  Le coffre n''est pas supprimé, et aucune option de ce script ne le supprime.' -ForegroundColor Green
 Write-Etape "Dossier : $DossierCoffre"
 if (Test-Path -LiteralPath $DossierCoffre -PathType Container) {
