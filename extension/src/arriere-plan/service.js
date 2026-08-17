@@ -4,14 +4,26 @@
  *  1. il calcule l'origine depuis l'URL que le navigateur rapporte, et jamais
  *     depuis un contenu de page (docs/design.md §6.2 point 3) ;
  *  2. il parle au relais par `transport.js`, la seule couture du projet ;
- *  3. il fait transiter ce que le relais renvoie vers le script de contenu.
+ *  3. il sert au cadre autorisé, et à lui seul, ce que le relais renvoie.
  *
  * **Faire transiter, pas retenir.** Un mot de passe reçu pour un remplissage
- * traverse `remplir()` dans une variable locale, part vers le script de contenu,
- * et disparaît avec la portée de la fonction. Aucune variable de module ne le
- * garde, aucun cache ne l'indexe, rien ne le journalise. Aucun `console.log` de
- * ce fichier ne reçoit d'objet venant du relais ou de la page : une trace de
- * pile qui porte un mot de passe est une fuite, et la console se lit.
+ * traverse `servirLeSecret()` dans une variable locale, repart comme réponse à la
+ * demande du cadre, et disparaît avec la portée de la fonction. Aucune variable
+ * de module ne le garde, aucun cache ne l'indexe, rien ne le journalise. Aucun
+ * `console.log` de ce fichier ne reçoit d'objet venant du relais ou de la page :
+ * une trace de pile qui porte un mot de passe est une fuite, et la console se
+ * lit.
+ *
+ * **Le secret ne part jamais vers la page : il est réclamé.** C'était l'inverse,
+ * et c'était un défaut. Le service worker envoyait le mot de passe dans un
+ * message adressé à l'onglet, et son repli — parler à tous les cadres quand le
+ * cadre principal se tait — le recopiait dans le script de contenu de chaque
+ * cadre, cadres d'origine tierce compris. Désormais il envoie une **autorisation
+ * sans secret**, le cadre à la fois autorisé et capable réclame, et la réponse ne
+ * part qu'à lui : Chrome ne route une réponse que vers l'expéditeur de la
+ * demande. Ce que cette inversion exige en échange est un registre
+ * d'autorisations, sans quoi ce fichier serait un oracle à secrets pour n'importe
+ * quel cadre — voir `autorisations.js`, et `vers-la-page.js` pour l'autre moitié.
  *
  * L'origine calculée ici est une **entrée non fiable** du point de vue de
  * l'agent, qui la recalcule et décide seul. Ce n'est pas une raison de la
@@ -22,7 +34,10 @@
 import {
   ECHECS,
   ETATS,
+  GENRES,
   REQUETES,
+  SUJETS_DE_CADRE,
+  SUJET_RECLAMATION,
   libelleEtat,
   texteEchec,
   texteEchecRemplissage,
@@ -31,6 +46,8 @@ import { classerEntrees, origineDeLOnglet, texteMotif } from "../commun/origine.
 import { ACTIONS, decisionEnregistrement, evaluerSoumission } from "../commun/regles-enregistrement.js";
 import { EchecTransport, creerTransportNatif } from "./transport.js";
 import { creerTransportFactice } from "./transport-factice.js";
+import { creerRegistre } from "./autorisations.js";
+import { messagePourCadre } from "./vers-la-page.js";
 
 /* ------------------------------------------------------------------ *
  * Transport actif
@@ -107,46 +124,72 @@ function origineOuEchec(url) {
 
 /* ------------------------------------------------------------------ *
  * Dialogue avec la page
+ *
+ * Trois sujets sortent d'ici vers un cadre, et aucun ne porte de secret :
+ * `sonder`, `diagnostic`, `autoriserRemplissage`. Ce n'est pas une promesse de
+ * commentaire : `messagePourCadre` est le seul constructeur de ces messages, il
+ * ne connaît que ces trois sujets, et ses gabarits n'ont aucun champ où un
+ * secret entrerait (`vers-la-page.js`).
  * ------------------------------------------------------------------ */
 
-/** Envoie un message et rend `null` plutôt que de lever. */
-async function essayerLeCadre(tabId, message, options) {
+/**
+ * **Seul appel de `chrome.tabs.sendMessage` de toute l'extension.**
+ *
+ * Le message envoyé n'est pas celui de l'appelant : il est reconstruit ici par
+ * `messagePourCadre`, depuis un gabarit figé. Un secret ne peut donc pas
+ * atteindre cette ligne, qu'il y ait un `frameId` ou non — ce qui rend la
+ * diffusion à tous les cadres inoffensive, et c'est le but de la manœuvre.
+ *
+ * Rend `null` plutôt que de lever quand la page ne répond pas : cadre absent,
+ * script non injecté, ou cadre qui a délibérément gardé le silence sont
+ * indistinguables du côté de l'appelant, et aucun n'est une raison d'arrêter la
+ * recherche. Un message hors gabarit, en revanche, **lève** : c'est un défaut de
+ * ce fichier, pas un silence de la page, et il ne doit pas se perdre.
+ */
+async function envoyerAuxCadres(tabId, sujet, details, options) {
+  const message = messagePourCadre(sujet, details);
   try {
     const reponse = options
       ? await chrome.tabs.sendMessage(tabId, message, options)
       : await chrome.tabs.sendMessage(tabId, message);
     return reponse ?? null;
   } catch {
-    // Cadre absent, script non injecté, ou cadre qui a délibérément gardé le
-    // silence : les trois sont indistinguables du côté de l'appelant, et aucun
-    // n'est une raison d'arrêter la recherche.
     return null;
   }
 }
 
 /**
- * Parle au cadre capable d'agir, et à lui seul.
+ * Interroge le cadre capable d'agir, et à lui seul.
  *
  * Le cadre principal est toujours `frameId: 0`, ce qui évite d'énumérer les
  * cadres et donc la permission `webNavigation`. On l'interroge d'abord ; s'il se
  * tait, on interroge tous les cadres, et seul un cadre autorisé **et** capable
  * répond alors (voir la longue note de `contenu.js` sur pourquoi les autres se
- * taisent). Si personne n'a agi, une passe de diagnostic demande aux cadres
- * d'origine tierce porteurs d'un formulaire de se nommer.
+ * taisent). C'est ce second envoi qui fait fonctionner le formulaire logé dans un
+ * sous-cadre de même origine, cas courant et qu'il serait fâcheux de perdre.
  */
-async function parlerALaPage(tabId, message) {
-  const principal = await essayerLeCadre(tabId, message, { frameId: 0 });
+async function interrogerLesCadres(tabId, sujet, details) {
+  const principal = await envoyerAuxCadres(tabId, sujet, details, { frameId: 0 });
   if (principal?.ok) return principal;
+  return await envoyerAuxCadres(tabId, sujet, details);
+}
 
-  const nImporteLequel = await essayerLeCadre(tabId, message);
-  if (nImporteLequel?.ok) return nImporteLequel;
+/**
+ * Demande aux cadres tiers porteurs d'un formulaire de se nommer.
+ *
+ * Sert à dire à l'utilisateur **quelle** origine réclame ses identifiants, comme
+ * docs/design.md §6.2 point 4 l'exige. Ne remplit rien et ne réclame rien.
+ */
+async function diagnostiquer(tabId, origine) {
+  return await envoyerAuxCadres(tabId, SUJETS_DE_CADRE.diagnostic, { origineAttendue: origine });
+}
 
-  const diagnostic = await essayerLeCadre(tabId, {
-    sujet: "diagnostic",
-    origineAttendue: message.origineAttendue,
-  });
+/** Sonde la page : y a-t-il une cible, et où ? Aucune valeur de champ n'est rendue. */
+async function sonderLaPage(tabId, origine) {
+  const vu = await interrogerLesCadres(tabId, SUJETS_DE_CADRE.sonder, { origineAttendue: origine });
+  if (vu?.ok) return vu;
+  const diagnostic = await diagnostiquer(tabId, origine);
   if (diagnostic) return diagnostic;
-
   return { ok: false, code: ECHECS.aucunChamp };
 }
 
@@ -195,74 +238,196 @@ async function etatComplet(demande) {
 
   // Sonder la page dit si un remplissage a une cible. Cela ne remplit rien et
   // ne renvoie aucune valeur de champ — seulement quels rôles ont été trouvés.
-  resultat.page = await parlerALaPage(demande.tabId, {
-    sujet: "sonder",
-    origineAttendue: examen.origine,
-  });
+  resultat.page = await sonderLaPage(demande.tabId, examen.origine);
 
   return resultat;
 }
 
+/* ------------------------------------------------------------------ *
+ * Remplissage : autoriser, puis servir sur demande
+ * ------------------------------------------------------------------ */
+
 /**
- * Remplit un identifiant.
+ * Registre des autorisations en cours.
  *
- * Le mot de passe n'existe que dans `charge`, dans cette fonction, le temps d'un
- * `await`. Il n'est retourné à personne : l'appelant reçoit ce qui a été rempli,
- * jamais ce qui a été écrit.
+ * Une variable de module qui ne contient aucun secret : des jetons, des
+ * identifiants d'entrée, des origines et une horloge. Elle disparaît avec le
+ * service worker, ce qui est la bonne durée de vie pour une promesse de dix
+ * secondes.
  */
+const registre = creerRegistre();
+
+/**
+ * Autorise un remplissage, puis attend le compte rendu du cadre qui l'a fait.
+ *
+ * **Rien de secret ne sort d'ici.** Le message envoyé dit « tu peux réclamer de
+ * quoi remplir l'entrée <id> » ; le secret, lui, ne quittera le service worker
+ * que par `servirLeSecret`, en réponse à la demande du cadre autorisé.
+ *
+ * Ce que l'appelant reçoit vient de trois sources, et l'ordre compte :
+ *
+ *  1. le compte rendu du cadre, s'il a rempli ;
+ *  2. sinon, ce que **le service worker lui-même sait** : le code d'échec que
+ *     l'agent a rendu quand le cadre a réclamé. La page n'a pas à le rapporter,
+ *     et ne le rapporte pas — un cadre refusé se contente d'un refus nu, ce qui
+ *     évite aussi qu'un second cadre de même origine gagne la course avec un
+ *     échec alors qu'un premier a rempli ;
+ *  3. sinon, une passe de diagnostic, qui nomme le cadre tiers s'il y en a un.
+ */
+async function autoriserPuisRemplir({ tabId, id, genre, origine }) {
+  const jeton = registre.ouvrir({ tabId, id, genre, origine });
+  try {
+    const rapport = await interrogerLesCadres(tabId, SUJETS_DE_CADRE.autoriser, {
+      origineAttendue: origine,
+      genre,
+      idEntree: id,
+      jeton,
+    });
+
+    if (rapport?.ok) {
+      return genre === GENRES.codeUnique
+        ? { ok: true, secondes: registre.annotation(jeton).secondes ?? null }
+        : {
+            ok: true,
+            mode: rapport.mode,
+            rempli: rapport.rempli,
+            aCodeUnique: rapport.aCodeUnique === true,
+          };
+    }
+
+    const echec = registre.echec(jeton);
+    if (echec !== null) {
+      return {
+        ok: false,
+        texte: genre === GENRES.identifiant ? texteEchecRemplissage(echec) : texteEchec(echec),
+      };
+    }
+
+    // Servie, sans échec noté et sans compte rendu : le cadre autorisé a bien
+    // reçu de quoi remplir et n'a rien dit. On ne prétend pas savoir ce qu'il en
+    // a fait.
+    if (registre.servie(jeton)) {
+      return { ok: false, texte: texteEchec(ECHECS.remplissageNonConfirme) };
+    }
+
+    const diagnostic = await diagnostiquer(tabId, origine);
+    if (diagnostic) return { ok: false, texte: texteDuRefusDePage(diagnostic) };
+    return { ok: false, texte: texteEchec(ECHECS.aucunChamp) };
+  } finally {
+    // Quoi qu'il arrive : une autorisation ne survit pas au remplissage qu'elle
+    // couvrait, même raté, même interrompu par une exception.
+    registre.revoquer(jeton);
+  }
+}
+
+/** Remplit un identifiant. Le secret ne passe pas par ici. */
 async function remplir(demande) {
   const origine = origineOuEchec(demande.url);
   if (!origine.ok) return { ok: false, texte: origine.texte };
-  const sommet = origine.examen.origine;
+  return await autoriserPuisRemplir({
+    tabId: demande.tabId,
+    id: demande.id,
+    genre: GENRES.identifiant,
+    origine: origine.examen.origine,
+  });
+}
+
+/**
+ * Sert le secret au cadre qui le réclame — **la seule sortie d'un secret vers
+ * une page, et c'est une réponse, jamais un envoi.**
+ *
+ * Ce qui est vérifié avant de demander quoi que ce soit au coffre :
+ *
+ *  - `expediteur.tab.id` et l'origine du cadre viennent du **navigateur**. Le
+ *    message ne dit pas d'où il vient, et ne serait pas cru s'il le disait
+ *    (docs/design.md §6.2 point 3) ;
+ *  - l'origine du cadre doit être exactement celle autorisée, c'est-à-dire celle
+ *    du document de premier niveau. Un cadre d'origine tierce échoue ici, en plus
+ *    d'échouer dans `contenu.js` et d'échouer chez l'agent ;
+ *  - le jeton, l'entrée et le genre doivent être ceux d'une autorisation vivante,
+ *    jamais servie. Un cadre ne peut donc pas réclamer une autre entrée que celle
+ *    sur laquelle l'utilisateur a cliqué, ni réclamer deux fois.
+ *
+ * Le refus est **nu** : `{ ok: false }`, sans motif. Le cadre n'a pas besoin de
+ * savoir lequel des contrôles a joué, et le lui dire en ferait un instrument de
+ * cartographie. C'est le service worker qui garde le motif, pour sa fenêtre.
+ */
+async function servirLeSecret(message, expediteur) {
+  const jeton = typeof message.jeton === "string" ? message.jeton : "";
+  const controle = registre.servir({
+    jeton,
+    tabId: expediteur?.tab?.id,
+    origine: origineDeLExpediteur(expediteur),
+    id: message.id,
+    genre: message.genre,
+  });
+  if (!controle.ok) return { ok: false };
+
+  const { id, genre, origine } = controle.autorisation;
+
+  if (genre === GENRES.codeUnique) {
+    const reponse = await demander(REQUETES.codeTotp, { id });
+    if (!reponse.ok) {
+      registre.noterEchec(jeton, reponse.code);
+      return { ok: false };
+    }
+    registre.annoter(jeton, { secondes: reponse.trame.seconds_remaining ?? null });
+    return { ok: true, code: String(reponse.trame.code ?? "") };
+  }
 
   /*
-   * **On sonde avant de demander, et l'ordre compte.**
+   * `sidvault_proto::message::FillArgs` : ces trois champs, sous ces trois noms,
+   * et rien d'autre. Il n'existe aucun champ où écrire un verdict pré-calculé, et
+   * c'est structurel plutôt que conventionnel.
    *
-   * `FillArgs` porte deux origines : `origin`, celle du cadre qui porte le
-   * formulaire, et `top_origin`, celle du document que l'utilisateur lit dans sa
-   * barre d'adresse. L'agent refuse dès qu'elles diffèrent — c'est
-   * docs/design.md §6.2 point 4 appliqué par le décideur.
-   *
-   * `top_origin` se calcule ici, depuis l'URL de l'onglet. `origin`, non : il
-   * faut la demander au cadre qui va effectivement remplir. D'où ce sondage
-   * préalable, qui coûte un aller-retour et évite deux choses : réclamer un mot
-   * de passe pour une page qui n'a aucun champ à remplir, et **envoyer deux fois
-   * la même valeur en supposant l'égalité** que ce message existe précisément
-   * pour faire vérifier ailleurs.
+   * Les deux origines viennent maintenant **toutes les deux du navigateur** :
+   * `top_origin` de l'URL de l'onglet, comme avant ; `origin` de l'expéditeur du
+   * message, tel que Chrome le remplit. La version précédente demandait au cadre
+   * de déclarer sa propre origine dans un sondage préalable — ce qui marchait,
+   * mais faisait passer par un champ de message une valeur que le navigateur sait
+   * dire lui-même. L'agent refuse toujours dès que les deux diffèrent
+   * (docs/design.md §6.2 point 4) ; il ne les reçoit plus égales par
+   * construction, il les reçoit égales parce que le registre a refusé le
+   * contraire.
    */
-  const sonde = await parlerALaPage(demande.tabId, { sujet: "sonder", origineAttendue: sommet });
-  if (!sonde.ok) return { ok: false, texte: texteDuRefusDePage(sonde) };
-
-  const cadre = typeof sonde.origine === "string" ? sonde.origine : "";
-
-  // `sidvault_proto::message::FillArgs` : ces trois champs, sous ces trois noms,
-  // et rien d'autre. Il n'existe aucun champ où écrire un verdict pré-calculé,
-  // et c'est structurel plutôt que conventionnel.
   const reponse = await demander(REQUETES.remplirIdentifiant, {
-    origin: cadre,
-    id: demande.id,
-    top_origin: sommet,
+    origin: origineDeLExpediteur(expediteur),
+    id,
+    top_origin: origine,
   });
-  if (!reponse.ok) return { ok: false, texte: texteEchecRemplissage(reponse.code) };
+  if (!reponse.ok) {
+    registre.noterEchec(jeton, reponse.code);
+    return { ok: false };
+  }
 
   // L'agent répond `Response::Secret(RevealedSecret { field, value, username })`
   // — la même forme que `RevealSecret`, avec `username` renseigné pour ce
-  // message-là seulement. `value` porte le mot de passe.
-  const charge = {
-    id: demande.id,
+  // message-là seulement. `value` porte le mot de passe. Il n'est copié nulle
+  // part : il part dans la valeur de retour, et la portée se ferme.
+  return {
+    ok: true,
     identifiant: reponse.trame.username ?? "",
     motDePasse: reponse.trame.value ?? "",
   };
+}
 
-  const pose = await parlerALaPage(demande.tabId, {
-    sujet: "remplir",
-    origineAttendue: sommet,
-    charge,
-  });
-
-  if (!pose.ok) return { ok: false, texte: texteDuRefusDePage(pose) };
-
-  return { ok: true, mode: pose.mode, rempli: pose.rempli, aCodeUnique: pose.aCodeUnique === true };
+/**
+ * Origine du cadre qui a envoyé un message, telle que **le navigateur** la dit.
+ *
+ * `expediteur.origin` est rempli par Chrome depuis Chrome 80 et vaut la chaîne
+ * `"null"` pour une origine opaque, qui ne correspondra donc à rien. En son
+ * absence, on retombe sur `expediteur.url`, l'URL du cadre. Dans les deux cas la
+ * valeur passe par `origineDeLOnglet`, qui exige https et canonise — de sorte que
+ * la comparaison au registre porte sur deux chaînes calculées de la même façon.
+ *
+ * Aucun champ du message n'entre dans ce calcul, et c'est tout l'intérêt.
+ */
+function origineDeLExpediteur(expediteur) {
+  const annoncee = expediteur?.origin;
+  const examen = origineDeLOnglet(
+    typeof annoncee === "string" && annoncee.length > 0 ? annoncee : expediteur?.url,
+  );
+  return examen.remplissable ? examen.origine : null;
 }
 
 /**
@@ -278,21 +443,25 @@ function texteDuRefusDePage(refus) {
   return texteEchec(refus.code ?? ECHECS.aucunChamp);
 }
 
-/** Demande le code TOTP à l'agent et le pose dans le champ prévu. */
+/**
+ * Fait poser le code TOTP dans le champ prévu.
+ *
+ * **Le code suit exactement le chemin du mot de passe, et pour la même raison.**
+ * Un code à usage unique est le second facteur : c'est lui, et non la graine, qui
+ * sert à se connecter (docs/design.md §6.2 point 6). Le diffuser à tous les
+ * cadres d'un onglet serait le même défaut, en plus petit — il n'est donc pas
+ * diffusé non plus. Le service worker autorise, le cadre autorisé réclame, et il
+ * n'obtient un code que pour l'entrée sur laquelle l'utilisateur a cliqué.
+ */
 async function poserLeCodeTotp(demande) {
   const origine = origineOuEchec(demande.url);
   if (!origine.ok) return { ok: false, texte: origine.texte };
-
-  const reponse = await demander(REQUETES.codeTotp, { id: demande.id });
-  if (!reponse.ok) return { ok: false, texte: texteEchec(reponse.code) };
-
-  const pose = await parlerALaPage(demande.tabId, {
-    sujet: "remplirCode",
-    origineAttendue: origine.examen.origine,
-    code: reponse.trame.code ?? "",
+  return await autoriserPuisRemplir({
+    tabId: demande.tabId,
+    id: demande.id,
+    genre: GENRES.codeUnique,
+    origine: origine.examen.origine,
   });
-  if (!pose.ok) return { ok: false, texte: texteDuRefusDePage(pose) };
-  return { ok: true, secondes: reponse.trame.seconds_remaining ?? null };
 }
 
 /* ------------------------------------------------------------------ *
@@ -444,8 +613,16 @@ async function enregistrer(message, expediteur) {
  * Routage
  * ------------------------------------------------------------------ */
 
-/** Sujets qu'un script de contenu a le droit d'employer. */
-const SUJETS_DE_PAGE = new Set(["evaluerSoumission", "enregistrer"]);
+/**
+ * Sujets qu'un script de contenu a le droit d'employer.
+ *
+ * `reclamerSecret` en fait partie, et c'est le seul sujet de cette liste qui
+ * puisse faire sortir un secret. Ce n'est pas cette liste qui l'autorise : elle
+ * dit seulement qu'un cadre a le droit de **poser la question**. Ce qui décide de
+ * la réponse est le registre d'autorisations, et lui ne regarde que ce que le
+ * navigateur dit de l'expéditeur.
+ */
+const SUJETS_DE_PAGE = new Set(["evaluerSoumission", "enregistrer", SUJET_RECLAMATION]);
 
 /** Préfixe des URLs de cette extension, calculé une fois. */
 const PREFIXE_EXTENSION = chrome.runtime.getURL("");
@@ -500,6 +677,9 @@ async function router(message, expediteur) {
       maquetteDemandee = message.actif === true;
       transportActif();
       return { ok: true, maquette: maquetteDemandee };
+
+    case SUJET_RECLAMATION:
+      return servirLeSecret(message, expediteur);
 
     case "evaluerSoumission":
       return evaluerPourLaPage(message, expediteur);

@@ -13,6 +13,10 @@
  *  1. **Un mot de passe reçu pour remplissage ne survit pas à l'appel.** Il est
  *     posé dans le champ et la référence disparaît avec la portée de la
  *     fonction. Aucune variable de module ne le retient, rien ne le journalise.
+ *     Il n'arrive d'ailleurs jamais dans un message adressé à la page : ce cadre
+ *     le **réclame** au service worker, et le reçoit comme réponse à sa propre
+ *     demande — donc lui seul, Chrome ne routant une réponse que vers
+ *     l'expéditeur. Un cadre qui n'a pas réclamé ne voit rien passer.
  *  2. **Aucun secret dans une console, un message d'erreur ou une exception.**
  *     Les échecs sont des codes, jamais des valeurs.
  *  3. **L'origine ne vient jamais de la page.** Le seul calcul d'origine fait
@@ -38,6 +42,20 @@
 
   /** Durée de vie maximale du tampon de saisie, en millisecondes. */
   const VIE_DU_TAMPON = 120_000;
+
+  /*
+   * Vocabulaire partagé avec `../commun/protocole.js`.
+   *
+   * Recopié, faute de pouvoir être importé : un script de contenu ne peut pas
+   * être un module ES, et ce fichier n'a donc pas d'`import`. La recopie est
+   * tenue par un test — `tests/vers-la-page.test.js` compare ces littéraux à
+   * `SUJETS_DE_CADRE`, `SUJET_RECLAMATION` et `GENRES`, et échoue si l'un des deux
+   * côtés dérive.
+   */
+  const SUJET_AUTORISER = "autoriserRemplissage";
+  const SUJET_RECLAMATION = "reclamerSecret";
+  const GENRE_IDENTIFIANT = "identifiant";
+  const GENRE_CODE_UNIQUE = "code-unique";
 
   /** Délai après lequel on vérifie si un formulaire a disparu (soumission molle). */
   const DELAI_SOUMISSION_MOLLE = 700;
@@ -192,6 +210,64 @@
     fermerInvite();
 
     return { ok: true, mode: cibles.mode, rempli, aCodeUnique: cibles.codeUnique !== null };
+  }
+
+  /**
+   * Ce cadre a-t-il de quoi recevoir ce genre de secret ?
+   *
+   * Vérifié **avant** de réclamer quoi que ce soit, et c'est ce qui fait qu'un
+   * remplissage n'interroge le coffre que si la page a réellement une cible : un
+   * cadre sans champ ne réclame rien, donc l'agent n'est pas dérangé, donc aucun
+   * secret ne quitte le coffre pour rien.
+   */
+  function capablePour(genre) {
+    const { cibles } = relever();
+    if (genre === GENRE_CODE_UNIQUE) return cibles.codeUnique !== null;
+    return cibles.mode !== modele.MODES.aucun;
+  }
+
+  /**
+   * Réclame le secret au service worker, le pose, et rend compte.
+   *
+   * `reponse` est la seule variable qui porte un secret dans tout ce fichier, et
+   * elle vit le temps de cette fonction. Elle n'est ni copiée, ni stockée, ni
+   * incluse dans le compte rendu : l'appelant apprend **ce qui a été rempli**,
+   * jamais ce qui a été écrit.
+   *
+   * Un refus est rendu nu, sans motif. Le service worker sait pourquoi il a
+   * refusé — c'est lui qui a refusé — et le lui faire répéter par la page
+   * n'ajouterait rien, tandis qu'un cadre qui annonce un motif à l'onglet
+   * pourrait devancer le cadre qui, lui, a rempli.
+   */
+  async function reclamerPuisRemplir(message, repondre) {
+    let reponse;
+    try {
+      reponse = await chrome.runtime.sendMessage({
+        sujet: SUJET_RECLAMATION,
+        jeton: message.jeton,
+        id: message.idEntree,
+        genre: message.genre,
+      });
+    } catch {
+      repondre({ ok: false });
+      return;
+    }
+
+    if (!reponse?.ok) {
+      repondre({ ok: false });
+      return;
+    }
+
+    const resultat =
+      message.genre === GENRE_CODE_UNIQUE
+        ? remplirCode(String(reponse.code ?? ""))
+        : remplir({
+            id: message.idEntree,
+            identifiant: reponse.identifiant,
+            motDePasse: reponse.motDePasse,
+          });
+
+    repondre(resultat.ok ? resultat : { ok: false });
   }
 
   /** Remplit le champ de code à usage unique, s'il y en a un. */
@@ -594,6 +670,14 @@
    * l'utilisateur apprenne quelle origine réclame ses identifiants
    * (docs/design.md §6.2 point 4) sans qu'un cadre publicitaire quelconque
    * fasse dire à l'extension qu'un formulaire est ailleurs.
+   *
+   * **Aucun de ces messages ne porte de secret, et c'est ce qui rend la diffusion
+   * acceptable.** Un cadre tiers reçoit bien l'autorisation, la refuse ici, et
+   * n'obtiendra rien s'il la présente quand même : le service worker revérifie
+   * son origine contre celle que le navigateur lui attribue. La garde
+   * `cadreAutorise` ci-dessous n'en devient pas redondante — une demande qui
+   * n'aurait jamais dû être émise est un défaut même quand elle est refusée
+   * (docs/extension.md §6).
    */
   chrome.runtime.onMessage.addListener((message, _expediteur, repondre) => {
     if (!message || typeof message.sujet !== "string") return undefined;
@@ -606,7 +690,7 @@
       return true;
     }
 
-    if (message.sujet !== "sonder" && message.sujet !== "remplir" && message.sujet !== "remplirCode") {
+    if (message.sujet !== "sonder" && message.sujet !== SUJET_AUTORISER) {
       return undefined;
     }
     if (!cadreAutorise(message.origineAttendue)) return undefined;
@@ -622,31 +706,26 @@
           aMotDePasse: cibles.motDePasse !== null,
           aCodeUnique: cibles.codeUnique !== null,
           sommet: window === window.top,
-          // Origine de **ce cadre**, telle que le navigateur la rend. C'est le
-          // champ `origin` de `FillArgs`, distinct de `top_origin` que le service
-          // worker calcule depuis l'URL de l'onglet : c'est leur différence que
-          // l'agent examine pour appliquer docs/design.md §6.2 point 4. Un cadre
-          // ne peut répondre ici qu'après avoir vérifié lui-même l'égalité des
-          // deux, donc les deux champs seront égaux — et si jamais ils
-          // divergeaient, ce serait un défaut de ce fichier que l'agent
-          // attraperait, ce qui est exactement l'intérêt de les envoyer tous les
-          // deux plutôt que d'envoyer deux fois le même.
+          // Origine de **ce cadre**, telle que le navigateur la rend. Elle sert à
+          // la fenêtre de l'extension, qui affiche ce que la page offre ; elle
+          // **ne sert plus** à composer `FillArgs`. Le service worker prend
+          // désormais les deux origines de `FillArgs` du navigateur — l'URL de
+          // l'onglet pour `top_origin`, l'expéditeur du message pour `origin` —
+          // ce qui retire du chemin du secret la seule valeur qu'un cadre y
+          // déclarait.
           origine: location.origin,
         });
         return true;
       }
 
-      case "remplir": {
-        const resultat = remplir(message.charge ?? {});
-        if (!resultat.ok) return undefined;
-        repondre(resultat);
-        return true;
-      }
-
-      case "remplirCode": {
-        const resultat = remplirCode(String(message.code ?? ""));
-        if (!resultat.ok) return undefined;
-        repondre(resultat);
+      case SUJET_AUTORISER: {
+        const genre = message.genre === GENRE_CODE_UNIQUE ? GENRE_CODE_UNIQUE : GENRE_IDENTIFIANT;
+        // Rien n'est réclamé par un cadre qui n'a pas de quoi remplir : il se
+        // tait, et un autre cadre du même onglet pourra répondre.
+        if (!capablePour(genre)) return undefined;
+        // La réponse viendra de `reclamerPuisRemplir`, après l'aller-retour par
+        // lequel le secret arrive. D'où le `true` : le canal reste ouvert.
+        reclamerPuisRemplir({ ...message, genre }, repondre);
         return true;
       }
 

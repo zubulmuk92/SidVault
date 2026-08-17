@@ -12,10 +12,23 @@
  * fichier** : le mot de passe maître, les octets du fichier-clé, la clé de
  * récupération, une graine TOTP, un domaine enregistrable pré-calculé. Les
  * quatre premiers parce que sa classe de confiance est `Browser`
- * (docs/design.md §5.2 point 3, §7.1) ; le cinquième parce que le calcul du
- * domaine enregistrable appartient à l'agent et à sa Public Suffix List, et que
- * le lui faire parvenir déjà mâché reviendrait à lui faire confiance
- * (docs/design.md §6.2 point 1, §7.1).
+ * (docs/design.md §5.2 point 3, §7.1).
+ *
+ * Le cinquième demande une phrase de plus, parce que sa justification a changé
+ * sans que la règle bouge. **Il n'existe aucune Public Suffix List dans
+ * SidVault, ni ici ni dans l'agent, et il n'en existera pas** : docs/design.md
+ * §6.2 point 1 a été amendé et prescrit désormais l'égalité exacte de l'hôte,
+ * précisément parce qu'une liste de suffixes embarquée serait figée au jour de la
+ * compilation dans un produit qui s'interdit tout appel réseau, et qu'une liste
+ * périmée se trompe silencieusement du côté permissif. Rien n'attend donc un
+ * domaine enregistrable, de personne.
+ *
+ * Ce qui reste vrai, et qui est la vraie raison : ce canal transporte des
+ * **faits** que le navigateur rapporte — l'origine d'un onglet, celle d'un cadre
+ * — et jamais une **conclusion** calculée par le composant le moins fiable du
+ * système. Un domaine dérivé, un verdict de correspondance, un « j'ai déjà
+ * vérifié » : aucun n'a de champ où s'écrire, et n'en aura pas. La décision
+ * appartient à l'agent, qui recalcule tout (docs/design.md §6.1, §7.1).
  */
 
 /** Version de la couche JSON décrite ci-dessus. Indépendante de `PROTOCOL_VERSION` du pipe. */
@@ -81,6 +94,40 @@ export const REQUETES = Object.freeze({
  */
 export const COUTURE_A_VALIDER = Object.freeze([REQUETES.fenetreBureau]);
 
+/**
+ * Sujets que le service worker adresse aux **cadres** d'une page.
+ *
+ * Aucun ne porte de secret, et ce n'est pas une promesse verbale : ces trois
+ * sujets sont les seuls que `../arriere-plan/vers-la-page.js` sait construire, et
+ * il est le seul chemin vers `chrome.tabs.sendMessage`. Un mot de passe ne peut
+ * donc pas partir vers une page, ni vers un cadre nommé, ni vers tous.
+ *
+ * Le secret circule dans l'autre sens : un cadre autorisé **le réclame**
+ * (`SUJETS_DE_CADRE.autoriser` lui dit qu'il peut le faire), et il lui parvient
+ * comme réponse à sa propre demande — donc à lui seul, Chrome ne routant une
+ * réponse que vers l'expéditeur.
+ */
+export const SUJETS_DE_CADRE = Object.freeze({
+  sonder: "sonder",
+  diagnostic: "diagnostic",
+  autoriser: "autoriserRemplissage",
+});
+
+/** Sujet par lequel un cadre autorisé réclame le secret qu'il va poser. */
+export const SUJET_RECLAMATION = "reclamerSecret";
+
+/**
+ * Ce qu'une autorisation permet de réclamer — et rien d'autre.
+ *
+ * Le genre est fixé par le service worker au moment où il autorise, jamais par
+ * le cadre au moment où il réclame : un cadre qui demande un code TOTP alors
+ * qu'un identifiant a été autorisé est refusé.
+ */
+export const GENRES = Object.freeze({
+  identifiant: "identifiant",
+  codeUnique: "code-unique",
+});
+
 /** États du coffre, tels que `VaultState` les nomme sur le fil. */
 export const ETATS = Object.freeze({
   aucunCoffre: "NoVault",
@@ -121,6 +168,7 @@ export const ECHECS = Object.freeze({
   ongletSansPage: "onglet-sans-page",
   aucunChamp: "aucun-champ",
   entreeInconnue: "entree-inconnue",
+  remplissageNonConfirme: "remplissage-non-confirme",
 });
 
 const TEXTES_ECHEC = Object.freeze({
@@ -135,6 +183,12 @@ const TEXTES_ECHEC = Object.freeze({
   "onglet-sans-page": "Aucune page joignable dans cet onglet.",
   "aucun-champ": "Aucun champ d'identifiant ni de mot de passe trouvé sur cette page.",
   "entree-inconnue": "Cette entrée n'existe pas ou plus.",
+  // Le cadre autorisé a bien réclamé et reçu de quoi remplir, puis n'a pas rendu
+  // compte. Le service worker ne sait donc pas si le formulaire a été rempli, et
+  // ce texte ne prétend pas le savoir : il dit ce qui est établi, et renvoie
+  // l'utilisateur à ce qu'il voit sur sa page.
+  "remplissage-non-confirme":
+    "SidVault a livré de quoi remplir au cadre autorisé, mais la page n'a pas confirmé le remplissage. Regardez le formulaire avant de recommencer.",
 
   // Codes émis par le relais lui-même (`crates/sidvault-proxy/`). Sans eux, ces
   // pannes tombaient sur la phrase générique de `texteEchec`, qui dit

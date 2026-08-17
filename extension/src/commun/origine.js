@@ -219,25 +219,30 @@ export function origineDUrlStockee(urlBrute) {
  * origine, parce que l'API URL omet le port par défaut avant la comparaison —
  * pas parce que ce module en décide quoi que ce soit.
  *
- * **C'est la même règle que celle de l'agent**, et cette concordance n'est pas
- * une coïncidence : `crates/sidvault-agent/src/origin.rs` compare lui aussi
- * l'hôte entier, et non le domaine enregistrable que docs/design.md §6.2 point 1
- * prescrit. Les deux côtés s'écartent donc du document liant dans le **même**
- * sens, le sens restrictif, et pour des raisons voisines : une Public Suffix
- * List embarquée serait un fichier figé au jour de la compilation dans un
- * produit qui s'interdit tout appel réseau, et accepter un sous-domaine non
- * enregistré donnerait le mot de passe à quiconque en obtient un.
+ * **C'est la règle du document liant, et celle de l'agent.** docs/design.md §6.2
+ * point 1 prescrit l'égalité exacte de l'hôte — il a été amendé dans ce sens, et
+ * une rédaction antérieure de ce commentaire décrivait encore l'extension et
+ * l'agent comme s'écartant tous deux d'un document qui aurait prescrit le
+ * domaine enregistrable. `crates/sidvault-agent/src/origin.rs` compare lui aussi
+ * l'hôte entier. Les trois disent la même chose, pour les raisons que le
+ * document énonce : une Public Suffix List embarquée serait un fichier figé au
+ * jour de la compilation dans un produit qui s'interdit tout appel réseau, et
+ * accepter un sous-domaine non enregistré donnerait le mot de passe à quiconque
+ * en obtient un. **Aucune Public Suffix List n'existe dans SidVault, d'aucun
+ * côté.**
  *
  * S'y ajoute, du côté de l'extension, une raison qui n'existe pas côté agent :
- * elle n'a pas le droit d'envoyer un domaine enregistrable pré-calculé
- * (docs/design.md §7.1, et `FillArgs` n'a aucun champ où l'écrire). Le calcul
- * appartient à l'agent, et le lui livrer mâché serait exactement l'inversion que
- * l'architecture existe pour empêcher.
+ * elle n'a pas le droit d'envoyer un domaine dérivé, ni aucun verdict pré-calculé
+ * (docs/design.md §7.1, et `FillArgs` n'a aucun champ où l'écrire). Ce canal
+ * porte des faits que le navigateur rapporte, jamais une conclusion tirée par le
+ * composant le moins fiable du système ; le calcul appartient au décideur, et le
+ * lui livrer mâché serait exactement l'inversion que l'architecture existe pour
+ * empêcher.
  *
- * L'amendement de docs/design.md §6.2 point 1 appartient au propriétaire du
- * document. Tant qu'il n'a pas eu lieu, les deux côtés se tiennent du côté qui
- * ne peut pas livrer un identifiant à un sous-domaine compromis, et
- * `classerEntrees` montre les entrées voisines plutôt que de les taire.
+ * Le coût de la règle stricte est visible et réparable — l'utilisateur ajoute
+ * l'URL exacte à son entrée — et `classerEntrees` montre les entrées voisines
+ * plutôt que de les taire, pour que ce coût ne se paye pas en disparition
+ * silencieuse.
  */
 export function correspondExactement(originePage, urlStockee) {
   if (typeof originePage !== "string" || originePage.length === 0) return false;
@@ -255,10 +260,10 @@ export function correspondExactement(originePage, urlStockee) {
  * **Cette relation n'autorise rien et ne sort jamais de l'extension.** Elle ne
  * sert qu'à décider si une entrée mérite d'être *mentionnée* sous « entrées
  * voisines, non proposées ». Ce n'est pas un domaine enregistrable — aucune
- * Public Suffix List n'est consultée, `exemple.co.uk` et `autre.co.uk` ne sont
- * donc pas voisines ici alors qu'un calcul eTLD+1 les rapprocherait de `co.uk` —
- * et rien de ce calcul n'est transmis à l'agent, ce que docs/design.md §7.1
- * interdit.
+ * Public Suffix List n'est consultée nulle part dans SidVault, `exemple.co.uk` et
+ * `autre.co.uk` ne sont donc pas voisines ici alors qu'un calcul eTLD+1 les
+ * rapprocherait de `co.uk` — et rien de ce calcul n'est transmis à l'agent, ce
+ * que docs/design.md §7.1 interdit.
  */
 export function estVoisine(originePage, urlStockee) {
   if (typeof originePage !== "string" || originePage.length === 0) return false;

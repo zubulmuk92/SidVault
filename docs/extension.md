@@ -281,10 +281,23 @@ contournement consistant à omettre le champ.
 ### Ce qui n'est jamais envoyé
 
 Le mot de passe maître, les octets du fichier-clé, la clé de récupération, une
-graine TOTP, et **un domaine enregistrable pré-calculé**. Ce dernier point n'est
-pas un oubli : le calcul du domaine enregistrable appartient à l'agent et à sa
-Public Suffix List, et le lui livrer déjà mâché reviendrait à lui faire confiance
-(`docs/design.md` §6.2 point 1, §7.1).
+graine TOTP, et **un domaine enregistrable pré-calculé**.
+
+Ce dernier point demande une phrase de plus, parce que sa justification a changé
+sans que la règle bouge. **Aucune Public Suffix List n'existe dans SidVault, ni
+dans l'extension ni dans l'agent, et il n'en existera pas** : `docs/design.md`
+§6.2 point 1 a été amendé et prescrit désormais l'égalité exacte de l'hôte,
+précisément parce qu'une liste de suffixes embarquée serait figée au jour de la
+compilation dans un produit qui s'interdit tout appel réseau, et qu'une liste
+périmée se trompe silencieusement du côté permissif. Personne n'attend donc un
+domaine enregistrable de personne.
+
+Ce qui reste vrai, et qui est la vraie raison : ce canal transporte des **faits**
+que le navigateur rapporte — l'origine d'un onglet, celle d'un cadre — et jamais
+une **conclusion** calculée par le composant le moins fiable du système. Un
+domaine dérivé, un verdict de correspondance, un « j'ai déjà vérifié » : aucun n'a
+de champ où s'écrire, et n'en aura pas. La décision appartient à l'agent, qui
+recalcule tout (`docs/design.md` §6.1, §7.1).
 
 ### Le manifeste d'hôte, quand le relais existera
 
@@ -393,13 +406,27 @@ est le minimum qu'il impose, et tout le reste est refermé.
    remplit rien et ne renvoie **aucune valeur de champ** — seulement quels rôles
    ont été trouvés.
 6. L'utilisateur clique **Remplir** sur une entrée.
-7. Le service worker envoie `FillCredential { origin, id }`. L'agent compare et
+7. Le service worker ouvre une **autorisation** — une entrée, un genre, un onglet,
+   une origine, un seul usage, dix secondes — et envoie aux cadres un message qui
+   dit « tu peux réclamer de quoi remplir l'entrée *id* ». **Ce message ne porte
+   aucun secret** ; il n'a même aucun champ où en écrire un (§6).
+8. Le cadre qui est à la fois **autorisé** (son origine est celle du document de
+   premier niveau) et **capable** (il a les champs) réclame le secret par
+   `chrome.runtime.sendMessage`. Les autres se taisent, et n'ont rien reçu à
+   taire.
+9. Le service worker vérifie la réclamation contre son autorisation — jeton,
+   entrée, genre, onglet, origine du cadre telle que **le navigateur** la rapporte
+   — puis envoie `FillCredential { origin, id, top_origin }`. L'agent compare et
    répond, ou refuse.
-8. Le mot de passe reçu traverse une variable locale, part vers le script de
-   contenu, est posé dans le champ, et la référence disparaît avec la portée de
-   la fonction. **Rien ne le met en cache, rien ne le journalise, aucune
-   variable de module ne le retient.**
-9. La fenêtre apprend ce qui a été rempli — jamais ce qui a été écrit.
+10. Le mot de passe reçu traverse une variable locale et repart comme **réponse à
+    la réclamation** : Chrome ne route une réponse que vers l'expéditeur de la
+    demande, donc il atteint exactement un cadre. Il est posé dans le champ, et la
+    référence disparaît avec la portée de la fonction. **Rien ne le met en cache,
+    rien ne le journalise, aucune variable de module ne le retient.**
+11. La fenêtre apprend ce qui a été rempli — jamais ce qui a été écrit.
+
+Le code TOTP suit exactement le même chemin, pour la même raison : c'est le code,
+et non la graine, qui sert à se connecter (`docs/design.md` §6.2 point 6).
 
 ### Les mots de passe et la console
 
@@ -442,12 +469,133 @@ réellement un formulaire**. C'est ainsi que l'utilisateur apprend quelle origin
 réclame ses identifiants, sans qu'un cadre publicitaire quelconque fasse dire à
 l'extension qu'un formulaire est ailleurs.
 
-Vérifié en pilotant un vrai Edge : sur une page servie par `https://127.0.0.1:8443`
-portant une iframe servie par `https://127.0.0.1:8444` — deux origines
-différentes, ports différents — le remplissage est refusé avec « Le formulaire se
-trouve dans un cadre d'origine tierce. SidVault refuse d'y remplir. L'origine qui
-réclame ces identifiants est https://127.0.0.1:8444. » Sur la même page portant
-une iframe de **même** origine, le remplissage aboutit dans les champs du cadre.
+**Vérifié en pilotant un vrai Edge, sur la forme précédente du protocole** : sur
+une page servie par `https://127.0.0.1:8443` portant une iframe servie par
+`https://127.0.0.1:8444` — deux origines différentes, ports différents — le
+remplissage est refusé avec « Le formulaire se trouve dans un cadre d'origine
+tierce. SidVault refuse d'y remplir. L'origine qui réclame ces identifiants est
+https://127.0.0.1:8444. » Sur la même page portant une iframe de **même** origine,
+le remplissage aboutit dans les champs du cadre. Ce que cette séance a établi vaut
+toujours — la garde d'origine du script de contenu, le texte du diagnostic et le
+sous-cadre de même origine n'ont pas changé de comportement — mais elle est
+antérieure au renversement décrit ci-dessous, et ne l'a donc pas exercé.
+
+### Le secret est réclamé, jamais diffusé — et c'était l'inverse
+
+**Ce paragraphe corrige un défaut de la première version, trouvé en auditant ce
+fichier-ci contre le code.** L'envoi « à tous les cadres » décrit ci-dessus
+servait à *tous* les messages du service worker vers la page, y compris celui qui
+portait le mot de passe. La conséquence était mécanique : dès que le cadre
+principal ne pouvait pas agir — un formulaire dans une iframe, une page sans
+champ — l'identifiant en clair partait vers le script de contenu de **chaque**
+cadre de l'onglet, cadres d'origine tierce compris.
+
+Rien n'y était rempli : la garde d'origine refusait, et le monde isolé empêche les
+scripts de la page de lire ce que reçoit le script de contenu. Ce n'était donc pas
+directement exploitable. Mais le secret était recopié dans autant de contextes
+d'exécution qu'il y avait de cadres, attachés à des origines que le propriétaire du
+coffre n'a jamais visées, alors que `docs/design.md` §6.2 point 4 exige qu'un cadre
+tiers ne soit **pas mêlé à l'affaire**. C'est aussi une forme de défaut qui a
+produit de vraies vulnérabilités chez de vrais gestionnaires de mots de passe, et
+elle n'avait pas à survivre à une publication.
+
+La correction renverse le sens de circulation :
+
+1. le service worker envoie une **autorisation sans secret** — « tu peux réclamer
+   de quoi remplir l'entrée *id* » — avec l'origine attendue, le genre de secret,
+   l'identifiant de l'entrée et un jeton. Ce message peut être diffusé sans
+   dommage : il ne contient rien qui vaille d'être volé ;
+2. seul le cadre **autorisé et capable** réagit, et il réagit en *réclamant* le
+   secret au service worker ;
+3. le service worker revérifie tout — le jeton, l'entrée, le genre, l'onglet, et
+   l'origine du cadre **telle que le navigateur la rapporte**, jamais telle que le
+   message la revendique — puis interroge l'agent et rend le secret **en réponse à
+   cette réclamation**. Chrome ne route une réponse que vers l'expéditeur : le
+   secret atteint exactement un cadre ;
+4. le cadre remplit et rend compte de **ce qui a été rempli**, jamais de ce qui a
+   été écrit.
+
+Ce que cela déplace : le service worker devient une surface qu'une page peut
+interroger. Sans garde, ce serait un oracle à secrets. La garde est un registre
+d'autorisations délibérément étroit
+(`extension/src/arriere-plan/autorisations.js`) : **une** entrée — celle du clic,
+et pas une autre —, **un** genre, **un** onglet, **une** origine, **un seul
+usage**, et **dix secondes**. Une réclamation qui sort de ce cadre est refusée
+avant que l'agent ne soit dérangé, et le refus est nu : le cadre n'apprend pas
+lequel des contrôles a joué, ce qui l'empêche de cartographier la règle par essais
+successifs — la même prudence que celle de l'agent sur ses quatre raisons de refus
+d'origine.
+
+Le choix de la durée mérite d'être dit : dix secondes, parce que l'échange couvert
+est entièrement local et que le transport considère de son côté le relais muet au
+bout de dix secondes. Une autorisation qui vivrait plus longtemps ne couvrirait
+qu'un échange déjà abandonné.
+
+**Deux gardes valent mieux qu'une, et la première n'est pas redondante.** Le
+script de contenu compare toujours lui-même l'origine annoncée à sa
+`location.origin` et refuse avant de réclamer quoi que ce soit. Le service worker
+revérifie ensuite l'origine du réclamant. La première garde évite d'émettre une
+demande qui serait refusée — une requête qu'on n'aurait jamais dû envoyer est un
+défaut même quand elle est rejetée — et la seconde tient si la première est
+sautée.
+
+**Ce qui rend le retour du défaut structurellement impossible**, plutôt que
+seulement déconseillé : tous les messages vers la page sont construits par un seul
+module (`extension/src/arriere-plan/vers-la-page.js`), qui ne connaît que les trois
+sujets sans secret et n'a, pour chacun, que des champs nommés et contraints — une
+origine https canonique, un identifiant d'entrée de 32 chiffres hexadécimaux, un
+jeton, un genre. Un champ surnuméraire glissé par un appelant n'est pas recopié :
+il n'existe nulle part dans le gabarit. Et `chrome.tabs.sendMessage` n'est nommé
+qu'à un seul endroit de toute l'extension, dans la fonction qui passe par ce
+module. `extension/tests/vers-la-page.test.js` lit la source et échoue si l'une de
+ces deux propriétés cesse d'être vraie ; `extension/tests/remplissage.test.js`
+fouille, à chaque test, tout ce qui a été passé à `chrome.tabs.sendMessage` à la
+recherche du mot de passe de démonstration.
+
+**Le sous-cadre de même origine continue de se remplir.** C'était le cas que la
+diffusion servait, et le perdre aurait été une régression : quand le cadre
+principal se tait, l'autorisation est diffusée, et le sous-cadre de même origine
+la prend. Il a son test à lui.
+
+### Ce que le renversement donne dans un vrai navigateur
+
+Piloté dans **Edge 151** (`Edg/151.0.4129.86`), extension chargée non empaquetée,
+transport de démonstration, sur les pages https locales du §11. `chrome.tabs.sendMessage`
+a été enveloppé dans le service worker pour journaliser **tout** ce qui part vers
+un cadre, et un mouchard a été posé dans le monde isolé de chaque cadre pour voir
+ce qu'il reçoit et ce qu'il obtient s'il réclame.
+
+| Situation | Ce qui a été observé |
+|---|---|
+| Formulaire dans le cadre principal | Rempli. Un seul envoi vers la page, `{ frameId: 0 }`, portant `autoriserRemplissage` et rien d'autre — aucune diffusion. |
+| Formulaire dans un sous-cadre de même origine | Rempli **dans le sous-cadre**. Deux envois : `frameId: 0`, puis la diffusion. Les deux ne portent que l'autorisation. |
+| Formulaire dans un cadre `https://127.0.0.1:8444` sous une page `https://127.0.0.1:8443` | Refusé, l'origine tierce nommée à l'utilisateur. Le cadre tiers a reçu exactement deux messages — l'autorisation, puis le diagnostic — **et aucun secret**. Ses champs sont restés vides. |
+| Ce même cadre tiers réclamant quand même, avec le vrai jeton | `{ ok: false }`. De même en réclamant une autre entrée, et en réclamant un code TOTP au lieu d'un identifiant. |
+| Un cadre de **même** origine réclamant après le remplissage | `{ ok: false }` : l'autorisation était révoquée. |
+| Un jeton jamais émis | `{ ok: false }`. |
+
+Dans le journal complet de la séance, le mot de passe n'apparaît **dans aucun**
+message passé à `chrome.tabs.sendMessage`, et la console du service worker est
+restée vide — aucune entrée, aucune exception.
+
+**Une chose que ce pilotage montre et qu'il faut dire clairement** : l'autorisation
+est liée à une **origine**, pas à un cadre particulier. Un cadre de même origine
+que le document de premier niveau — le cadre principal lui-même, ou une iframe du
+même site — peut donc réclamer le secret pendant la fenêtre de dix secondes, et le
+premier qui réclame l'obtient (une seule fois). C'est délibéré et c'est la seule
+forme possible : le service worker ne sait pas d'avance quel cadre porte le
+formulaire, et l'apprendre exigerait la permission `webNavigation` qu'il refuse de
+demander. Ce n'est pas un affaiblissement par rapport à l'ancienne forme, qui
+livrait le secret à **tous** les cadres, tierces origines comprises, sans même
+qu'ils le demandent. La frontière est donc l'origine que l'utilisateur lit dans sa
+barre d'adresse, appliquée trois fois : par le script de contenu, par le registre
+du service worker, et par l'agent.
+
+Le contrôle qui rend ces refus non vides a été fait dans la même séance : un
+mouchard posé dans un cadre de la **bonne** origine que le script de contenu laisse
+muet — le cadre principal de la page à cadre tiers, qui n'a aucun champ — réclame
+et **obtient** le mot de passe exact, puis se fait refuser au second essai. Le refus
+du cadre tiers vient donc bien de son origine, et non d'une panne du chemin.
 
 **Limite du navigateur, pas du code :** un formulaire logé dans une racine
 fantôme **fermée** est inaccessible à un script de contenu. Il n'y a aucun moyen
@@ -486,18 +634,21 @@ laisser le service worker s'arrêter.
 
 ## 8. Exactitude de l'origine, et le tri des candidats
 
-`docs/design.md` §6.2 énonce deux règles qui ne disent pas la même chose. Le
-point 1 prescrit une comparaison sur le **domaine enregistrable** (eTLD+1) via la
-Public Suffix List : `login.exemple.fr` y correspondrait à `exemple.fr`. Le
-point 5 prescrit « correspondance exacte ou silence ».
+`docs/design.md` §6.2 énonçait deux règles qui ne disaient pas la même chose : le
+point 1 prescrivait une comparaison sur le **domaine enregistrable** (eTLD+1) via
+la Public Suffix List, le point 5 « correspondance exacte ou silence ».
+**Le point 1 a depuis été amendé** et prescrit l'égalité exacte de l'hôte : les
+deux points disent maintenant la même chose, et ce paragraphe n'a plus de
+désaccord à rapporter — seulement une concordance à trois.
 
 **L'agent et l'extension appliquent tous deux l'exactitude**, et cette
 concordance n'est pas une coïncidence : `crates/sidvault-agent/src/origin.rs`
-compare l'hôte entier et documente le même écart, dans le même sens restrictif,
-pour des raisons voisines — une Public Suffix List embarquée serait un fichier
-figé au jour de la compilation dans un produit qui s'interdit tout appel réseau,
-et accepter un sous-domaine non enregistré donnerait le mot de passe à quiconque
-en obtient un.
+compare l'hôte entier, pour les raisons que le document énonce désormais lui-même
+— une Public Suffix List embarquée serait un fichier figé au jour de la
+compilation dans un produit qui s'interdit tout appel réseau, une liste périmée se
+trompe silencieusement du côté permissif, et accepter un sous-domaine non
+enregistré donnerait le mot de passe à quiconque en obtient un. **Aucune Public
+Suffix List n'existe dans SidVault, d'aucun côté.**
 
 S'y ajoute, du côté de l'extension, une raison qui n'existe pas côté agent : elle
 n'a pas le droit d'envoyer un domaine enregistrable pré-calculé
@@ -547,8 +698,9 @@ disparaître sans explication — le cas typique étant une entrée enregistrée
 `https://guichet.exemple.fr` alors que la page est `https://exemple.fr`, ou une
 entrée dont l'URL a été importée sans schéma.
 
-L'amendement de `docs/design.md` §6.2 point 1 appartient au propriétaire du
-document, et les deux composants le demandent maintenant chacun de leur côté.
+L'amendement de `docs/design.md` §6.2 point 1 a eu lieu : le document liant
+prescrit désormais l'égalité exacte de l'hôte, ce que les deux composants
+appliquaient déjà. Il n'y a plus rien à demander de ce côté.
 
 ---
 
@@ -707,19 +859,58 @@ Ce qui est couvert :
   documenter le danger du §9, pas une fonction ;
 - **manifeste** — permissions exactes, absence d'`host_permissions` et
   d'`<all_urls>`, politique de sécurité, absence de toute ressource distante,
-  absence de tout `console.*`, absence de dépendance.
+  absence de tout `console.*`, absence de dépendance ;
+- **autorisations de remplissage** — chaque façon de réclamer ce qu'on n'a pas le
+  droit de réclamer, et son refus : jeton inventé, seconde réclamation, jeton
+  périmé à la milliseconde, autre onglet, autre origine, autre entrée, autre
+  genre, jeton d'un remplissage déjà terminé. Le premier test du fichier établit
+  qu'une réclamation **légitime** passe, sans quoi les refus qui suivent ne
+  prouveraient rien ;
+- **le remplissage joué en entier** — fenêtre, service worker, cadres et faux
+  agent, dans un faux navigateur qui imite le routage de messages de Chrome, y
+  compris sa règle décisive : une réponse ne va qu'à l'expéditeur, un envoi sans
+  `frameId` va à tous les cadres. Sont couverts le cadre principal, **le
+  sous-cadre de même origine**, le cadre d'origine tierce qui ne reçoit rien et
+  n'obtient rien même en présentant le vrai jeton, la page sans champ qui
+  n'interroge pas le coffre, et le code TOTP. À chaque test, tout ce qui est passé
+  à `chrome.tabs.sendMessage` est fouillé à la recherche du mot de passe de
+  démonstration ;
+- **la garde structurelle** — le constructeur de messages vers la page refuse tout
+  sujet hors liste, laisse tomber tout champ hors gabarit (un mot de passe glissé
+  dans l'appel n'arrive nulle part), contraint la forme de chaque valeur, et ne
+  recopie jamais dans son refus la valeur refusée. Deux tests lisent la **source**
+  de `service.js` et exigent que `chrome.tabs.sendMessage` n'y soit nommé qu'à un
+  endroit, dans la fonction qui construit d'abord le message ; un troisième
+  compare les littéraux recopiés dans le script de contenu aux constantes de
+  `protocole.js`.
 
 Le script de contenu est chargé par les tests **tel quel**, comme le script
 classique qu'il est, plutôt que par une copie compilée : ce qui est testé est ce
-que le navigateur exécute.
+que le navigateur exécute. Le service worker aussi — les tests de remplissage
+importent `src/arriere-plan/service.js` et lui donnent un faux `chrome`.
 
 ### Ce que les tests ne prouvent pas
 
 Une suite verte ne prouve pas qu'un script de contenu remplit un formulaire. La
-moitié DOM du détecteur, la pose des valeurs, l'invite d'enregistrement, la garde
-de cadre et l'affichage de la fenêtre ne se vérifient que dans un navigateur.
-Ils y ont été vérifiés ; le rapport de ce jalon dit lesquels, dans quel
-navigateur, et ce qui n'a pas pu l'être.
+moitié DOM du détecteur, la pose des valeurs, l'invite d'enregistrement et
+l'affichage de la fenêtre ne se vérifient que dans un navigateur. Ils y ont été
+vérifiés ; le rapport de ce jalon dit lesquels, dans quel navigateur, et ce qui
+n'a pas pu l'être.
+
+Le faux navigateur des tests de remplissage réduit le DOM à ce que le détecteur
+lit d'un champ : pas de mise en page, pas de cascade, pas de racine fantôme, et
+`HTMLInputElement.prototype` sans mutateur `value` — la pose y passe donc par
+l'affectation de repli, et non par le mutateur natif qu'un vrai navigateur
+emploie. Ce qu'il prouve est le **protocole** : qui reçoit quoi, qui est refusé,
+et ce qui ne circule pas. Le renversement du §6 a par ailleurs été exercé dans un
+vrai Edge, et le tableau du §6 dit exactement ce qui y a été observé.
+
+Ce qui n'a **pas** été exercé dans un navigateur : le chemin du **code TOTP**.
+Le faux agent n'accorde un code qu'à une entrée qui porte une graine, et les
+entrées créées pendant le pilotage — par l'invite d'enregistrement, seule voie
+d'écriture depuis le navigateur — n'en portent jamais. Le chemin est couvert par
+les tests, dans le faux navigateur, et il est le même code que celui du mot de
+passe à un appel près.
 
 ---
 
@@ -745,10 +936,18 @@ addition au protocole ou un composant qui n'existe pas.
   les deux diffèrent. La décision est passée du côté qui a autorité.
 - **`OpenDesktopWindow`**, ou le motif généralisé que `docs/j2b-spec.md` §16
   point 8 envisage.
-- **L'amendement de `docs/design.md` §6.2 point 1** : exactitude ou domaine
-  enregistrable. L'agent et l'extension ont tranché pour l'exactitude, chacun de
-  son côté et pour les mêmes raisons ; le document liant dit encore l'inverse
-  (§8).
+- ~~**L'amendement de `docs/design.md` §6.2 point 1**~~ — **fait** : le document
+  liant prescrit l'égalité exacte de l'hôte, comme l'agent et l'extension
+  l'appliquaient déjà (§8).
+- **Une origine sur `TotpCode`, pour la classe `Browser`.** `docs/design.md` §6.2
+  point 6 l'exige et dit lui-même que le code livré ne l'applique pas encore : le
+  message ne porte qu'un identifiant d'entrée, aucune origine, et l'agent ne fait
+  donc aucune vérification avant de rendre un code — alors que `ListEntries` livre
+  déjà l'inventaire à la même classe. L'extension a posé sa moitié de la défense
+  (un code n'est réclamable que pour l'entrée du clic, une fois, dix secondes, par
+  un cadre dont l'origine est celle de l'onglet), mais **une moitié n'est pas la
+  défense** : elle contraint les cadres d'une page, pas un client qui parlerait au
+  relais à sa place. La symétrie doit être appliquée par le décideur.
 - **L'exception https par entrée** que `docs/design.md` §6.2 point 2 autorise :
   aucune n'est implémentée, et une page http est refusée sans recours.
 - **L'icône dans le champ** du §10, si l'usage la réclame.
