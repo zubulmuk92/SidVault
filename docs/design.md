@@ -244,6 +244,10 @@ Généré à la création du coffre et présenté à l'impression : clé de réc
 
 C'est le seul mécanisme de survie à la perte du fichier-clé ou du mot de passe maître. L'application insiste sur sa génération lors de la création du coffre et refuse de considérer l'initialisation terminée avant confirmation explicite de l'utilisateur.
 
+**Le kit n'est pas figé à la création, contrairement à ce que ce paragraphe laissait entendre.** La clé de récupération n'est pas réaffichable — le coffre n'en garde que le keyslot qu'elle ouvre (§4.2) — mais un kit perdu se **remplace** : on tire une nouvelle clé de 256 bits et on réemballe le keyslot 1 autour d'elle, ce qui ne réécrit que ses 128 octets et ne touche ni l'index ni les corps d'entrées. Le nouveau kit est présenté et confirmé exactement comme à la création, et **avant** toute écriture : l'ancienne clé cesse d'ouvrir le coffre à l'instant où le fichier réécrit prend la place de l'actuel, jamais avant. La surface est celle de la création, et pour la même raison de classification (§5.2 point 3, §7.1).
+
+Deux gardes accompagnent cette opération, comme le changement de mot de passe maître : elle exige le mot de passe maître courant et le fichier-clé — sans quoi la clé de coffre à réemballer n'est même pas obtenue —, et le fichier candidat est **rouvert avec le nouveau facteur avant de remplacer l'ancien**. Un keyslot réécrit de travers ne se découvrirait sinon qu'au déverrouillage suivant, quand l'ancien facteur ne fonctionne déjà plus : la perte serait totale.
+
 ---
 
 ## 5. Protocole IPC
@@ -472,6 +476,8 @@ Développement en TDD : test avant code.
 - tout coffre chiffré puis déchiffré redonne l'original ;
 - toute modification d'un octet du fichier est détectée ;
 - un changement de mot de passe maître préserve intégralement le contenu ;
+- un renouvellement de clé de récupération le préserve aussi, et laisse le mot de passe maître intact ;
+- l'ancien facteur, dans les deux cas, cesse d'ouvrir le coffre ;
 - l'ajout et la révocation de keyslots n'altèrent pas les autres.
 
 **Fuzzing du parseur** (`cargo-fuzz`). Le fichier coffre peut avoir été trafiqué : son parseur doit traiter n'importe quelle suite d'octets sans panique ni débordement.
@@ -494,7 +500,7 @@ Développement en TDD : test avant code.
 
 - Coffre chiffré : création, déverrouillage, verrouillage, changement de mot de passe maître
 - Keyslots : fichier-clé, clé de récupération, enrôlement de machine par TPM
-- Kit de récupération imprimable
+- Kit de récupération imprimable, et son renouvellement quand il est perdu (§4.8)
 - Entrées de type identifiant et note sécurisée
 - Secrets TOTP et génération de codes
 - Générateur de mots de passe et de phrases de passe

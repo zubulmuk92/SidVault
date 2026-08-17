@@ -93,12 +93,15 @@ impl AgentSession {
 
         let requete = Request::Unlock(UnlockArgs {
             master_password: SecretText::new((*mot_de_passe).clone()),
-            keyfile: SecretBlob::new(octets_cle),
+            // `SecretBlob` est `ZeroizeOnDrop` : la copie qu'il prend est
+            // effacée avec la requête, et l'original `Zeroizing` juste après.
+            keyfile: SecretBlob::new(octets_cle.to_vec()),
         });
-        // Le tampon de saisie est effacé dès la trame émise
-        // (`docs/j2a-spec.md` §6.1) : `Zeroizing` s'en charge à cette
-        // libération explicite, sans attendre la fin de la fonction.
+        // Les tampons de saisie sont effacés dès la trame construite
+        // (`docs/j2a-spec.md` §6.1) : `Zeroizing` s'en charge à ces
+        // libérations explicites, sans attendre la fin de la fonction.
         drop(mot_de_passe);
+        drop(octets_cle);
 
         match self.appeler(requete)? {
             Response::Unlocked => Ok(true),

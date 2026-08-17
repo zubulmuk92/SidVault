@@ -84,6 +84,26 @@ enum Commande {
         #[arg(long)]
         confirmer: bool,
     },
+    /// Change le mot de passe maître. `--nouveau-mot-de-passe` en argument,
+    /// pour la même raison que `--mot-de-passe` : voir l'en-tête de ce fichier.
+    #[command(name = "change-mot-de-passe")]
+    ChangeMotDePasse {
+        #[arg(long = "nouveau-mot-de-passe")]
+        nouveau_mot_de_passe: String,
+    },
+    /// Renouvelle la clé de récupération et **imprime la nouvelle clé en
+    /// clair**, ce que `sidvault` ne fait jamais : lui la montre dans une
+    /// fenêtre native. C'est ce qui permet de vérifier, depuis un script, que
+    /// la nouvelle clé ouvre réellement le coffre et que l'ancienne ne l'ouvre
+    /// plus — y compris avec un lecteur indépendant.
+    #[command(name = "renouveler-cle-de-recuperation")]
+    RenouvelerCleDeRecuperation {
+        /// Sans ce drapeau, la clé est calculée et affichée mais rien n'est
+        /// écrit : c'est l'équivalent d'une confirmation refusée dans
+        /// `sidvault`.
+        #[arg(long)]
+        confirmer: bool,
+    },
     List,
     Show {
         selecteur: String,
@@ -183,6 +203,62 @@ fn run(cli: Cli) -> Result<(), CliError> {
             }
             commands::init::commit(&paths, prepared, &mut rng)?;
             println!("Coffre créé : {}", paths.vault().display());
+            Ok(())
+        }
+        Commande::ChangeMotDePasse {
+            nouveau_mot_de_passe,
+        } => {
+            let actuel = cli.mot_de_passe.ok_or(CliError::MissingTestPassword)?;
+            let argon2 = argon2_calib::calibrate_for_this_machine();
+            println!(
+                "Argon2id recalibré : {} Mio, {} passe(s), parallélisme {}.",
+                argon2.m_kib / 1024,
+                argon2.t,
+                argon2.p
+            );
+            let issue = commands::rotation::changer_mot_de_passe(
+                &paths,
+                actuel.as_bytes(),
+                nouveau_mot_de_passe.as_bytes(),
+                argon2,
+                &mut rng,
+            )?;
+            println!(
+                "Mot de passe maître changé. Paramètres avant : {:?}, après : {:?}.",
+                issue.argon2_avant, issue.argon2_apres
+            );
+            println!(
+                "Sauvegarde de l'ancien coffre : {}.",
+                if issue.rapport.backup_ok {
+                    "écrite"
+                } else {
+                    "ÉCHOUÉE"
+                }
+            );
+            Ok(())
+        }
+        Commande::RenouvelerCleDeRecuperation { confirmer } => {
+            let actuel = cli.mot_de_passe.ok_or(CliError::MissingTestPassword)?;
+            let prepare =
+                commands::rotation::preparer_renouvellement(&paths, actuel.as_bytes(), &mut rng)?;
+            println!(
+                "Nouvelle clé de récupération (test) : {}",
+                *encode_recovery_key(prepare.recovery_key())
+            );
+            if !confirmer {
+                // Équivalent d'une confirmation refusée : le préparé est
+                // détruit sans qu'un octet n'ait été écrit.
+                return Err(CliError::RenewalNotConfirmed);
+            }
+            let rapport = commands::rotation::valider_renouvellement(&paths, prepare, &mut rng)?;
+            println!(
+                "Clé de récupération remplacée. Sauvegarde de l'ancien coffre : {}.",
+                if rapport.backup_ok {
+                    "écrite"
+                } else {
+                    "ÉCHOUÉE"
+                }
+            );
             Ok(())
         }
         Commande::List => {

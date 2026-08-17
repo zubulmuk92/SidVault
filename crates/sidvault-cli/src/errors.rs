@@ -20,6 +20,14 @@ pub enum CliError {
     PasswordConfirmationMismatch,
     /// La confirmation explicite de création n'a pas été tapée correctement.
     CreationNotConfirmed,
+    /// La confirmation explicite du renouvellement de la clé de récupération
+    /// n'a pas été tapée correctement. Rien n'a été écrit : l'ancienne clé
+    /// reste la bonne.
+    RenewalNotConfirmed,
+    /// Le keyslot réécrit n'a pas rouvert le coffre candidat lors du contrôle
+    /// qui précède l'écriture. **Rien n'est écrit** dans ce cas : le coffre sur
+    /// disque est intact et l'ancien facteur continue de l'ouvrir.
+    RewrapVerificationFailed,
     /// Le coffre n'existe pas au chemin attendu.
     VaultNotFound(std::path::PathBuf),
     /// Un coffre existe déjà à ce chemin : `init` ne l'écrase jamais.
@@ -107,6 +115,18 @@ impl fmt::Display for CliError {
                 f,
                 "création annulée : la confirmation attendue n'a pas été saisie. Aucun fichier \
                  n'a été écrit."
+            ),
+            Self::RenewalNotConfirmed => write!(
+                f,
+                "renouvellement annulé : la confirmation attendue n'a pas été saisie. Rien n'a été \
+                 écrit, et votre clé de récupération actuelle reste la bonne."
+            ),
+            Self::RewrapVerificationFailed => write!(
+                f,
+                "le keyslot réécrit n'a pas rouvert le coffre lors du contrôle qui précède \
+                 l'écriture : rien n'a été écrit, votre coffre est intact et vos facteurs actuels \
+                 continuent de l'ouvrir. Réessayez ; si l'erreur persiste, signalez-la — c'est un \
+                 défaut du programme, pas une erreur de saisie."
             ),
             Self::VaultNotFound(chemin) => write!(
                 f,
@@ -245,6 +265,7 @@ impl CliError {
             Self::StdinNotATerminal
             | Self::PasswordConfirmationMismatch
             | Self::CreationNotConfirmed
+            | Self::RenewalNotConfirmed
             | Self::RemovalNotConfirmed
             | Self::MissingTestPassword => 2,
             Self::AgentTransport(_)
@@ -253,7 +274,9 @@ impl CliError {
             Self::BadCredentials | Self::NoPasswordKeyslot | Self::AgentVaultLocked => 4,
             Self::SelectorNotFound(_) => 5,
             Self::SelectorAmbiguous(..) => 6,
-            Self::VaultCorrupted | Self::VaultUnreadable(_) => 7,
+            // Même famille que « le coffre n'est pas dans l'état attendu » :
+            // ce n'est pas une erreur de saisie de l'utilisateur.
+            Self::VaultCorrupted | Self::VaultUnreadable(_) | Self::RewrapVerificationFailed => 7,
             Self::NoTotp => 8,
             Self::InvalidGeneratorParams | Self::InvalidTotpSecret | Self::EmptyTitle => 9,
             Self::ImportUnreadable(_) | Self::InvalidColumnMapping(_) => 10,

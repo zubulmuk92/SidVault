@@ -10,7 +10,7 @@ pub mod header;
 use std::collections::BTreeMap;
 
 use crate::crypto::aead::{random_nonce, TAG_LEN};
-use crate::crypto::kdf::Argon2Params;
+use crate::crypto::kdf::{Argon2Params, M_KIB_MIN, P_MIN, T_MIN};
 use crate::error::{Error, Result};
 use crate::keyslot::{Credentials, Keyslot, KeyslotKind, MAX_KEYSLOTS};
 use crate::model::{EntryId, EntryMeta, EntrySecret, VaultId};
@@ -53,6 +53,23 @@ pub struct KeyslotInfo {
     /// [`KeyslotKind::Recovery`].
     pub argon2: Option<Argon2Params>,
 }
+
+/// Paramètres Argon2id présentés à [`Keyslot::create`] pour un keyslot de
+/// récupération, qui n'en dérive rien.
+///
+/// [`Keyslot::create`] valide les paramètres qu'on lui donne avant de les
+/// écarter pour un slot [`KeyslotKind::Recovery`], dont la dérivation est
+/// HKDF-SHA256 et non Argon2id (spec §4.4) ; l'enregistrement écrit porte
+/// alors trois zéros, comme l'exige `docs/format-svault.md` §3. N'importe
+/// quel jeu valide conviendrait donc : le plancher des bornes admises évite
+/// d'inventer un coût qui ne sera jamais payé, et évite surtout de laisser
+/// croire, en recopiant les paramètres du slot mot de passe, que ce slot-ci
+/// en dépend.
+const ARGON2_INUTILISE_EN_RECUPERATION: Argon2Params = Argon2Params {
+    m_kib: M_KIB_MIN,
+    t: T_MIN,
+    p: P_MIN,
+};
 
 fn projeter_keyslots(keyslots: &[Keyslot]) -> Vec<KeyslotInfo> {
     keyslots
@@ -419,12 +436,20 @@ impl UnlockedVault {
     /// [`Keyslot::unwrap_vault_key`] efface déjà ses copies intermédiaires.
     ///
     /// **Décision de politique volontairement absente d'ici** : cette
-    /// méthode n'est câblée ni dans [`change_master_password`](Self::change_master_password)
-    /// ni dans [`remove_keyslot`](Self::remove_keyslot). Décider si l'une de
-    /// ces opérations destructrices doit exiger cette nouvelle preuve plutôt
-    /// que de faire confiance à un coffre déjà déverrouillé est une décision
-    /// de politique d'autorisation, tranchée par l'agent, pas par cette
-    /// bibliothèque.
+    /// méthode n'est câblée ni dans [`change_master_password`](Self::change_master_password),
+    /// ni dans [`renew_recovery_key`](Self::renew_recovery_key), ni dans
+    /// [`remove_keyslot`](Self::remove_keyslot). Décider si l'une de ces
+    /// opérations destructrices doit exiger cette nouvelle preuve plutôt que
+    /// de faire confiance à un coffre déjà déverrouillé est une décision de
+    /// politique d'autorisation, tranchée par l'appelant, pas par cette
+    /// bibliothèque. En mode direct, `sidvault change-mot-de-passe` la tranche
+    /// en exigeant le mot de passe courant pour ouvrir le coffre.
+    ///
+    /// À ne pas confondre avec
+    /// [`verifier_qu_un_slot_rend_la_cle_de_coffre`](Self::verifier_qu_un_slot_rend_la_cle_de_coffre),
+    /// que les deux rotations appellent, elles : celle-là vérifie que le
+    /// **nouveau** facteur rouvrira bien le coffre, ce qui est une garde
+    /// contre la perte de données, pas une autorisation.
     pub fn verify_credentials(&self, credentials: &Credentials) -> Result<()> {
         let aad_core = self.header.aad_core();
         let candidate = resoudre_cle_de_coffre(&self.header.keyslots, credentials, &aad_core)?;
@@ -434,6 +459,25 @@ impl UnlockedVault {
             // `candidate` sort de portée ici et s'efface (ZeroizeOnDrop).
             Err(Error::IntegrityFailure)
         }
+    }
+
+    /// Compare, en temps constant, la clé de coffre tenue par cette instance à
+    /// celle tenue par une autre.
+    ///
+    /// Existe pour la vérification qui doit précéder l'écriture d'un keyslot
+    /// réécrit : un fichier candidat, réanalysé depuis ses octets et
+    /// déverrouillé par le facteur fraîchement réemballé, doit porter la
+    /// **même** clé de coffre que l'instance qui l'a produit. C'est la
+    /// propriété qu'énonce la spec §4.1 — « la clé de coffre ne change
+    /// jamais » — et qu'un keyslot mal réécrit briserait, rendant illisible
+    /// tout le contenu du coffre sans que rien ne le signale avant le
+    /// déverrouillage suivant.
+    ///
+    /// Ne coûte **aucune dérivation** : les deux clés sont déjà en main de part
+    /// et d'autre. Et ne révèle rien qu'un booléen : la comparaison passe par
+    /// `Key: PartialEq`, c'est-à-dire `subtle::ConstantTimeEq` (spec §4.4).
+    pub fn holds_same_vault_key(&self, other: &Self) -> bool {
+        self.vault_key == other.vault_key
     }
 
     /// Crée l'entrée si son identifiant est inconnu, la remplace sinon.
@@ -476,12 +520,12 @@ impl UnlockedVault {
     /// dépend pas des keyslots (spec §4.2).
     ///
     /// Refuse un second keyslot `PasswordKeyfile` ou `Recovery` : ce sont
-    /// des facteurs singuliers, dont la rotation a chacune sa propre
-    /// méthode dédiée (`change_master_password` ; le renouvellement de la
-    /// clé de récupération est différé au jalon suivant). En laisser
-    /// survivre un second — l'ancien, potentiellement compromis — à côté du
-    /// nouveau viderait la rotation de son intérêt. Les slots `Machine`
-    /// restent librement ajoutables : chaque machine enrôlée a le sien.
+    /// des facteurs singuliers, dont la rotation a chacune sa propre méthode
+    /// dédiée ([`change_master_password`](Self::change_master_password) et
+    /// [`renew_recovery_key`](Self::renew_recovery_key)). En laisser survivre
+    /// un second — l'ancien, potentiellement compromis — à côté du nouveau
+    /// viderait la rotation de son intérêt. Les slots `Machine` restent
+    /// librement ajoutables : chaque machine enrôlée a le sien.
     pub fn add_keyslot(
         &mut self,
         credentials: &Credentials,
@@ -539,6 +583,38 @@ impl UnlockedVault {
         Ok(())
     }
 
+    /// Vérifie qu'un keyslot fraîchement fabriqué s'ouvre bien avec les
+    /// facteurs qui l'ont produit **et** qu'il restitue exactement la clé de
+    /// coffre tenue par cette instance — avant que l'appelant ne l'installe
+    /// dans l'en-tête.
+    ///
+    /// C'est la garde qui empêche d'installer un keyslot inouvrable. Un slot
+    /// mal emballé — données associées construites de travers, paramètres
+    /// incohérents avec ceux inscrits — ne se découvrirait qu'au
+    /// déverrouillage suivant, c'est-à-dire au moment précis où l'ancien
+    /// facteur ne fonctionne déjà plus : la perte serait totale et
+    /// irréversible. La vérifier ici coûte une dérivation, et supprime cette
+    /// classe de défaut entière.
+    ///
+    /// La comparaison est en temps constant ([`Key`] implémente `PartialEq`
+    /// via `subtle::ConstantTimeEq`, spec §4.4), comme dans
+    /// [`verify_credentials`](Self::verify_credentials) : constater qu'une
+    /// ouverture AEAD réussit ne suffirait pas, il faut que la clé retrouvée
+    /// soit *celle-ci*.
+    fn verifier_qu_un_slot_rend_la_cle_de_coffre(
+        &self,
+        slot: &Keyslot,
+        credentials: &Credentials,
+    ) -> Result<()> {
+        let candidate = slot.unwrap_vault_key(credentials, &self.header.aad_core())?;
+        if candidate == self.vault_key {
+            Ok(())
+        } else {
+            // `candidate` sort de portée ici et s'efface (ZeroizeOnDrop).
+            Err(Error::IntegrityFailure)
+        }
+    }
+
     /// Remplace le keyslot mot de passe + fichier-clé.
     ///
     /// Ne réécrit que 128 octets : la clé de coffre, elle, ne change jamais
@@ -546,6 +622,17 @@ impl UnlockedVault {
     /// permet d'en créer plusieurs via `add_keyslot` — est supprimé : le
     /// laisser survivre permettrait à l'ancien mot de passe d'ouvrir encore
     /// le coffre après le changement.
+    ///
+    /// `argon2` est réinscrit dans le slot : c'est la porte d'entrée par
+    /// laquelle un coffre calibré sur une machine plus modeste récupère un
+    /// coût à la hauteur de la machine courante. L'appelant décide ce qu'il y
+    /// met ; ce n'est pas cette bibliothèque qui mesure (`crate::crypto::kdf`
+    /// n'a pas accès à l'horloge).
+    ///
+    /// Le nouveau slot est **vérifié avant d'être installé**
+    /// ([`verifier_qu_un_slot_rend_la_cle_de_coffre`](Self::verifier_qu_un_slot_rend_la_cle_de_coffre)) :
+    /// en cas d'échec, aucun keyslot n'est touché et l'ancien mot de passe
+    /// continue d'ouvrir le coffre.
     pub fn change_master_password(
         &mut self,
         password: &[u8],
@@ -560,14 +647,19 @@ impl UnlockedVault {
             .position(|s| s.kind == KeyslotKind::PasswordKeyfile)
             .ok_or(Error::NoMatchingKeyslot)?;
 
+        let facteurs = Credentials::PasswordKeyfile { password, keyfile };
         let nouveau = Keyslot::create(
-            &Credentials::PasswordKeyfile { password, keyfile },
+            &facteurs,
             &self.vault_key,
             argon2,
             0,
             &self.header.aad_core(),
             rng,
         )?;
+        // Avant toute mutation de l'en-tête : un échec ici doit laisser le
+        // coffre exactement dans l'état où il était.
+        self.verifier_qu_un_slot_rend_la_cle_de_coffre(&nouveau, &facteurs)?;
+
         self.header.keyslots[position] = nouveau;
 
         let mut i = 0usize;
@@ -577,6 +669,74 @@ impl UnlockedVault {
             garder
         });
         Ok(())
+    }
+
+    /// Tire une **nouvelle** clé de récupération et réemballe le keyslot de
+    /// récupération autour d'elle. Renvoie la clé tirée, que rien ne conserve
+    /// ailleurs : le coffre n'en garde que le keyslot qu'elle ouvre, jamais
+    /// la clé (spec §4.2, §4.8). C'est à l'appelant de la présenter
+    /// immédiatement, comme le fait [`create`](Self::create).
+    ///
+    /// C'est le seul remède à un kit de récupération perdu : la clé n'est pas
+    /// récupérable depuis le fichier, il n'y a donc rien à réafficher — il
+    /// faut en tirer une autre.
+    ///
+    /// Ne réécrit que 128 octets, pour la même raison que
+    /// [`change_master_password`](Self::change_master_password) : la clé de
+    /// coffre ne change pas, donc ni l'index ni les corps d'entrées ne sont
+    /// retouchés. **L'ancienne clé cesse d'ouvrir le coffre dès que le
+    /// fichier réécrit remplace l'ancien** — c'est l'objet même de
+    /// l'opération, et c'est aussi pourquoi tout slot `Recovery`
+    /// surnuméraire est supprimé au passage : en laisser survivre un
+    /// laisserait valide le kit que l'on renouvelle précisément parce qu'il
+    /// a pu fuiter.
+    ///
+    /// Un coffre qui ne portait **aucun** slot de récupération en reçoit un :
+    /// c'est l'état d'un coffre dont ce slot a été retiré, et lui refuser un
+    /// kit neuf n'aurait aucune justification. Cette opération ne peut donc
+    /// jamais réduire le nombre de méthodes d'ouverture d'un coffre.
+    ///
+    /// Le nouveau slot est **vérifié avant d'être installé** : en cas
+    /// d'échec, aucun keyslot n'est touché et l'ancienne clé — si elle est
+    /// encore détenue — continue d'ouvrir le coffre.
+    pub fn renew_recovery_key(&mut self, rng: &mut impl Rng) -> Result<RecoveryKey> {
+        let position = self
+            .header
+            .keyslots
+            .iter()
+            .position(|s| s.kind == KeyslotKind::Recovery);
+        if position.is_none() && self.header.keyslots.len() >= MAX_KEYSLOTS {
+            return Err(Error::TooManyKeyslots);
+        }
+
+        let nouvelle = generate_recovery_key(rng);
+        let facteurs = Credentials::Recovery { key: &nouvelle };
+        let nouveau = Keyslot::create(
+            &facteurs,
+            &self.vault_key,
+            ARGON2_INUTILISE_EN_RECUPERATION,
+            0,
+            &self.header.aad_core(),
+            rng,
+        )?;
+        // `nouvelle` est un `SecretBytes<32>` : les chemins d'échec de ces
+        // deux appels l'effacent en la détruisant, sans qu'un `?` nu ne
+        // laisse survivre une clé de récupération en clair.
+        self.verifier_qu_un_slot_rend_la_cle_de_coffre(&nouveau, &facteurs)?;
+
+        match position {
+            Some(position) => {
+                self.header.keyslots[position] = nouveau;
+                let mut i = 0usize;
+                self.header.keyslots.retain(|s| {
+                    let garder = i == position || s.kind != KeyslotKind::Recovery;
+                    i += 1;
+                    garder
+                });
+            }
+            None => self.header.keyslots.push(nouveau),
+        }
+        Ok(nouvelle)
     }
 
     /// Sérialise le coffre complet.
@@ -977,6 +1137,326 @@ mod tests {
                 keyfile: KEYFILE
             })
             .is_ok());
+    }
+
+    /// Propriété centrale des deux rotations (spec §4.2) : **la clé de coffre
+    /// ne change pas**, seule son enveloppe change. On le constate sans jamais
+    /// exposer la clé : l'identifiant du coffre est inchangé, l'entrée se
+    /// déchiffre à l'identique, et les corps d'entrées sont **binairement**
+    /// identiques d'un fichier à l'autre — ce qui serait impossible si la clé
+    /// avait changé, puisqu'il aurait fallu rescellers chaque corps.
+    #[test]
+    fn les_deux_rotations_ne_changent_ni_la_cle_de_coffre_ni_l_identifiant() {
+        let mut rng = TestRng::new(40);
+        let (mut coffre, _) = nouveau(&mut rng);
+        let m = meta(&mut rng, "Banque");
+        let id = m.id;
+        coffre.upsert(m, &secret("inchange"), T0, &mut rng).unwrap();
+
+        let avant = coffre.serialize(&mut rng).unwrap();
+        let id_de_coffre = *coffre.vault_id();
+        let debut_avant = LockedVault::parse(&avant)
+            .unwrap()
+            .taille_avant_corps_pour_test();
+
+        coffre
+            .change_master_password(b"un tout nouveau mot de passe", KEYFILE, params(), &mut rng)
+            .unwrap();
+        let nouvelle_recuperation = coffre.renew_recovery_key(&mut rng).unwrap();
+        let apres = coffre.serialize(&mut rng).unwrap();
+
+        assert_eq!(
+            coffre.vault_id(),
+            &id_de_coffre,
+            "l'identifiant du coffre a changé"
+        );
+
+        let debut_apres = LockedVault::parse(&apres)
+            .unwrap()
+            .taille_avant_corps_pour_test();
+        assert_eq!(
+            &avant[debut_avant..],
+            &apres[debut_apres..],
+            "les corps d'entrées ont été rescellés : la clé de coffre a changé"
+        );
+
+        for facteurs in [
+            Credentials::PasswordKeyfile {
+                password: b"un tout nouveau mot de passe",
+                keyfile: KEYFILE,
+            },
+            Credentials::Recovery {
+                key: &nouvelle_recuperation,
+            },
+        ] {
+            let relu = LockedVault::parse(&apres)
+                .unwrap()
+                .unlock(&facteurs)
+                .unwrap();
+            assert_eq!(relu.vault_id(), &id_de_coffre);
+            assert_eq!(relu.reveal(&id).unwrap(), secret("inchange"));
+        }
+    }
+
+    #[test]
+    fn renouveler_la_cle_de_recuperation_invalide_l_ancienne_et_valide_la_nouvelle() {
+        let mut rng = TestRng::new(41);
+        let (mut coffre, ancienne) = nouveau(&mut rng);
+        coffre
+            .upsert(meta(&mut rng, "Courriel"), &secret("x"), T0, &mut rng)
+            .unwrap();
+
+        let nouvelle = coffre.renew_recovery_key(&mut rng).unwrap();
+        assert_ne!(
+            ancienne, nouvelle,
+            "le renouvellement a rendu la même clé qu'avant"
+        );
+        let octets = coffre.serialize(&mut rng).unwrap();
+        let verrouille = LockedVault::parse(&octets).unwrap();
+
+        // Un slot Recovery existe toujours (renouvelé) : l'ancienne clé est du
+        // bon type de facteur mais d'une valeur qui n'est plus la bonne, donc
+        // `IntegrityFailure`, pas `NoMatchingKeyslot`.
+        assert_eq!(
+            verrouille
+                .clone()
+                .unlock(&Credentials::Recovery { key: &ancienne })
+                .unwrap_err(),
+            Error::IntegrityFailure,
+            "l'ancienne clé de récupération ouvre encore le coffre"
+        );
+        assert!(verrouille
+            .unlock(&Credentials::Recovery { key: &nouvelle })
+            .is_ok());
+    }
+
+    #[test]
+    fn le_renouvellement_conserve_le_mot_de_passe_maitre_et_le_nombre_de_slots() {
+        let mut rng = TestRng::new(42);
+        let (mut coffre, _) = nouveau(&mut rng);
+        let avant = coffre.keyslots().len();
+
+        let _ = coffre.renew_recovery_key(&mut rng).unwrap();
+        assert_eq!(
+            coffre.keyslots().len(),
+            avant,
+            "le renouvellement a changé le nombre de keyslots"
+        );
+        assert!(
+            coffre.verify_credentials(&creds()).is_ok(),
+            "le renouvellement a touché au keyslot mot de passe"
+        );
+    }
+
+    /// Un slot de récupération renouvelé doit toujours porter trois zéros à la
+    /// place des paramètres Argon2 (`docs/format-svault.md` §3) : les
+    /// paramètres présentés à `Keyslot::create` ne servent qu'à sa validation
+    /// et ne doivent jamais atteindre l'enregistrement.
+    #[test]
+    fn un_slot_de_recuperation_renouvele_ne_porte_aucun_parametre_argon2() {
+        let mut rng = TestRng::new(43);
+        let (mut coffre, _) = nouveau(&mut rng);
+        let _ = coffre.renew_recovery_key(&mut rng).unwrap();
+
+        let slot = coffre
+            .header
+            .keyslots
+            .iter()
+            .find(|s| s.kind == KeyslotKind::Recovery)
+            .expect("le slot de récupération existe");
+        assert!(slot.argon2.is_none());
+        let record = slot.to_record();
+        assert_eq!(&record[4..16], &[0u8; 12], "paramètres Argon2 non nuls");
+        // Et l'enregistrement doit se relire : un lecteur conforme rejette un
+        // slot Recovery portant des paramètres Argon2.
+        assert_eq!(Keyslot::from_record(&record).unwrap(), *slot);
+    }
+
+    #[test]
+    fn un_renouvellement_sur_un_coffre_sans_slot_de_recuperation_en_cree_un() {
+        // Cas d'un coffre dont le slot de récupération a été retiré : lui
+        // refuser un kit neuf n'aurait aucune justification, et une rotation
+        // ne doit jamais réduire le nombre de méthodes d'ouverture.
+        let mut rng = TestRng::new(44);
+        let (mut coffre, _) = nouveau(&mut rng);
+        coffre.remove_keyslot(1).unwrap(); // Retire le slot Recovery.
+        assert!(!coffre
+            .keyslots()
+            .iter()
+            .any(|i| i.kind == KeyslotKind::Recovery));
+
+        let cle = coffre.renew_recovery_key(&mut rng).unwrap();
+        let octets = coffre.serialize(&mut rng).unwrap();
+        assert!(LockedVault::parse(&octets)
+            .unwrap()
+            .unlock(&Credentials::Recovery { key: &cle })
+            .is_ok());
+    }
+
+    #[test]
+    fn le_renouvellement_neutralise_tout_ancien_slot_de_recuperation() {
+        // Même construction que
+        // `le_changement_de_mot_de_passe_neutralise_tout_ancien_slot` : un
+        // second slot `Recovery` n'est plus produisible par l'API publique,
+        // mais un fichier d'une version antérieure pourrait en porter un, et le
+        // laisser survivre laisserait valide un kit que l'on renouvelle.
+        let mut rng = TestRng::new(45);
+        let (mut coffre, premiere) = nouveau(&mut rng);
+        let seconde = generate_recovery_key(&mut rng);
+        let slot_second = Keyslot::create(
+            &Credentials::Recovery { key: &seconde },
+            &coffre.vault_key,
+            params(),
+            0,
+            &coffre.header.aad_core(),
+            &mut rng,
+        )
+        .unwrap();
+        coffre.header.keyslots.push(slot_second);
+
+        let troisieme = coffre.renew_recovery_key(&mut rng).unwrap();
+        let octets = coffre.serialize(&mut rng).unwrap();
+        let verrouille = LockedVault::parse(&octets).unwrap();
+
+        for (ancienne, nom) in [(&premiere, "la première"), (&seconde, "la seconde")] {
+            assert!(
+                verrouille
+                    .clone()
+                    .unlock(&Credentials::Recovery { key: ancienne })
+                    .is_err(),
+                "{nom} ancienne clé de récupération ouvre encore"
+            );
+        }
+        assert!(verrouille
+            .unlock(&Credentials::Recovery { key: &troisieme })
+            .is_ok());
+        assert_eq!(
+            coffre
+                .keyslots()
+                .iter()
+                .filter(|i| i.kind == KeyslotKind::Recovery)
+                .count(),
+            1,
+            "un slot de récupération surnuméraire a survécu"
+        );
+    }
+
+    /// Le changement de mot de passe réinscrit les paramètres Argon2 fournis :
+    /// c'est ce qui permet à un coffre calibré sur une machine plus modeste de
+    /// récupérer un coût à la hauteur de la machine courante.
+    #[test]
+    fn le_changement_de_mot_de_passe_reinscrit_les_parametres_argon2_fournis() {
+        let mut rng = TestRng::new(46);
+        let (mut coffre, _) = nouveau(&mut rng);
+        let plus_cher = Argon2Params {
+            m_kib: 32_768,
+            t: 3,
+            p: 2,
+        };
+        assert_ne!(plus_cher, params());
+
+        coffre
+            .change_master_password(
+                b"le nouveau mot de passe maitre",
+                KEYFILE,
+                plus_cher,
+                &mut rng,
+            )
+            .unwrap();
+
+        let inscrits = coffre
+            .keyslots()
+            .into_iter()
+            .find(|i| i.kind == KeyslotKind::PasswordKeyfile)
+            .and_then(|i| i.argon2)
+            .expect("le slot mot de passe porte des paramètres Argon2");
+        assert_eq!(inscrits, plus_cher);
+
+        // Et le slot s'ouvre réellement avec ces paramètres-là, relus depuis un
+        // fichier sérialisé.
+        let octets = coffre.serialize(&mut rng).unwrap();
+        assert!(LockedVault::parse(&octets)
+            .unwrap()
+            .unlock(&Credentials::PasswordKeyfile {
+                password: b"le nouveau mot de passe maitre",
+                keyfile: KEYFILE,
+            })
+            .is_ok());
+    }
+
+    /// Un changement de mot de passe qui échoue ne doit rien laisser derrière
+    /// lui : ni keyslot à demi remplacé, ni ancien mot de passe invalidé.
+    #[test]
+    fn un_changement_de_mot_de_passe_qui_echoue_ne_touche_a_rien() {
+        let mut rng = TestRng::new(47);
+        let (mut coffre, _) = nouveau(&mut rng);
+        let keyslots_avant = coffre.header.keyslots.clone();
+
+        let hors_bornes = Argon2Params {
+            m_kib: 1024, // sous M_KIB_MIN
+            t: 1,
+            p: 1,
+        };
+        assert_eq!(
+            coffre
+                .change_master_password(b"un nouveau mot de passe", KEYFILE, hors_bornes, &mut rng)
+                .unwrap_err(),
+            Error::InvalidKdfParams
+        );
+
+        assert_eq!(
+            coffre.header.keyslots, keyslots_avant,
+            "les keyslots ont été touchés malgré l'échec"
+        );
+        assert!(
+            coffre.verify_credentials(&creds()).is_ok(),
+            "l'ancien mot de passe a été invalidé par un changement raté"
+        );
+    }
+
+    /// Garde-fou explicite sur la règle « jamais le dernier keyslot » : après
+    /// les deux rotations, un coffre conserve au moins une méthode d'ouverture
+    /// utilisable, et le retrait du dernier reste refusé.
+    #[test]
+    fn une_rotation_laisse_toujours_une_methode_d_ouverture_et_le_dernier_retrait_reste_refuse() {
+        let mut rng = TestRng::new(48);
+        let (mut coffre, _) = nouveau(&mut rng);
+        coffre
+            .change_master_password(b"mot de passe apres rotation", KEYFILE, params(), &mut rng)
+            .unwrap();
+        let cle = coffre.renew_recovery_key(&mut rng).unwrap();
+
+        assert!(coffre
+            .keyslots()
+            .iter()
+            .any(|i| matches!(i.kind, KeyslotKind::PasswordKeyfile | KeyslotKind::Recovery)));
+
+        // Retirer la récupération reste permis : le mot de passe suffit.
+        let position = coffre
+            .keyslots()
+            .iter()
+            .find(|i| i.kind == KeyslotKind::Recovery)
+            .unwrap()
+            .index;
+        coffre.remove_keyslot(position).unwrap();
+
+        // Il ne reste que le slot mot de passe : le retirer stranderait le
+        // coffre, et détruirait tous les mots de passe qu'il contient.
+        let derniere = coffre
+            .keyslots()
+            .iter()
+            .find(|i| i.kind == KeyslotKind::PasswordKeyfile)
+            .unwrap()
+            .index;
+        assert_eq!(
+            coffre.remove_keyslot(derniere).unwrap_err(),
+            Error::WouldStrandVault
+        );
+
+        // Un renouvellement rend ensuite le coffre récupérable de nouveau.
+        let autre = coffre.renew_recovery_key(&mut rng).unwrap();
+        assert_ne!(cle, autre);
+        assert_eq!(coffre.keyslots().len(), 2);
     }
 
     #[test]

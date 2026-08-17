@@ -12,5 +12,6 @@ pub mod import;
 pub mod init;
 pub mod list;
 pub mod remove;
+pub mod rotation;
 pub mod show;
 pub mod totp;

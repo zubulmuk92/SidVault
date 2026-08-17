@@ -41,6 +41,8 @@ Un exécutable en ligne de commande, `sidvault` :
 | Commande | Rôle |
 |---|---|
 | `init` | Crée un coffre et son fichier-clé |
+| `change-mot-de-passe` | Change le mot de passe maître, et recalibre Argon2id au passage |
+| `renouveler-cle-de-recuperation` | Tire une nouvelle clé de récupération et remplace un kit perdu |
 | `list` | Liste les entrées — titres, identifiants, dossiers, jamais un secret |
 | `show` | Affiche une entrée ; le mot de passe part au presse-papiers |
 | `add` / `edit` / `remove` | Gère les entrées |
@@ -54,12 +56,14 @@ déverrouillage au lieu d'une fois par commande. Le CLI le détecte tout seul et
 retombe sur son mode direct s'il est absent — en disant lequel des deux modes
 a servi, jamais en silence.
 
-Deux commandes restent toujours en mode direct, et ce n'est pas un oubli.
-`init` crée le coffre, ce que l'agent ne sait délibérément pas faire. Et
-`edit` d'une entrée dotée d'un générateur TOTP : le protocole ne permet pas de
-relire les paramètres d'un générateur existant, et les réécrire aux valeurs
-standard casserait un générateur importé d'une URI `otpauth://` à huit
-chiffres ou en SHA-256.
+Quelques commandes restent toujours en mode direct, et ce n'est pas un oubli.
+`init` crée le coffre, ce que l'agent ne sait délibérément pas faire. Les deux
+commandes de rotation exigent le mot de passe maître, qui n'a aucune raison de
+traverser le pipe pour revenir là où il est déjà tapé. Et `edit` d'une entrée
+dotée d'un générateur TOTP : le protocole ne permet pas de relire les
+paramètres d'un générateur existant, et les réécrire aux valeurs standard
+casserait un générateur importé d'une URI `otpauth://` à huit chiffres ou en
+SHA-256.
 
 Et une **fenêtre de bureau**, `sidvault-ui` : liste filtrable, révélation d'un
 mot de passe sur clic explicite, code TOTP en direct avec son décompte,
@@ -92,6 +96,13 @@ Cette clé **ne peut pas être réaffichée plus tard** : le coffre n'en conserv
 que le keyslot qu'elle ouvre, jamais la clé. Imprimez la feuille ou recopiez-la
 avant de confirmer la création — c'est ce que la confirmation atteste.
 
+Si vous la perdez, il n'y a donc rien à réafficher : il faut en tirer une
+autre. C'est ce que fait `sidvault renouveler-cle-de-recuperation`, qui montre
+le **nouveau** kit dans la même fenêtre native et demande la même confirmation
+tapée avant d'écrire quoi que ce soit. L'ancienne clé cesse d'ouvrir le coffre
+à l'instant où le fichier réécrit prend la place de l'actuel — dès la
+confirmation, donc, et pas avant.
+
 Une **icône de barre système**, portée par l'agent, qui dit d'un coup d'œil si
 le coffre est verrouillé et offre de le déverrouiller, de le verrouiller ou
 d'ouvrir la fenêtre. Elle réapparaît d'elle-même après un redémarrage de
@@ -114,11 +125,12 @@ site que vous voyez.
 ## Ce qui n'est pas encore livré
 
 - **Windows Hello / TPM** pour déverrouiller sans retaper le mot de passe
-- **Le remplacement d'un kit de récupération perdu** : tirer une nouvelle clé
-  et réemballer son keyslot
-- **Changer le mot de passe maître**
 - **L'édition d'une entrée à générateur TOTP depuis la fenêtre ou l'extension**,
   faute d'un message qui relise les paramètres d'un générateur existant
+- **Le changement de mot de passe et le renouvellement du kit depuis la fenêtre
+  ou l'extension** : les deux existent, mais en ligne de commande seulement.
+  Changer le mot de passe maître exige de le détenir, ce qu'aucune surface
+  adossée à un moteur de rendu web n'a le droit de faire.
 
 ## Conception cryptographique
 
@@ -268,6 +280,27 @@ l'historique de Windows et de sa synchronisation cloud, puis effacé :
 ```bash
 sidvault show github
 ```
+
+Changer le mot de passe maître. Le coffre n'est pas rechiffré : seul son
+keyslot mot de passe est réécrit, et ses paramètres Argon2id sont recalibrés
+sur cette machine au passage — un coffre créé sur une machine plus modeste
+récupère ainsi un coût de dérivation à la hauteur de celle qui l'ouvre
+aujourd'hui. Le fichier-clé et la clé de récupération restent valables.
+
+```bash
+sidvault change-mot-de-passe
+```
+
+Remplacer un kit de récupération perdu :
+
+```bash
+sidvault renouveler-cle-de-recuperation
+```
+
+Les deux exigent le mot de passe maître actuel, et rien n'est écrit tant qu'il
+n'a pas été accepté. Avant d'écrire, SidVault rouvre le fichier candidat avec
+le **nouveau** facteur : un keyslot qui ne se rouvre pas n'est jamais mis en
+place, et l'ancien coffre est de toute façon sauvegardé dans `backups`.
 
 Reprendre un export d'un autre gestionnaire. Rien n'est écrit sans
 `--appliquer` : par défaut la commande vous montre ce qu'elle ferait, et

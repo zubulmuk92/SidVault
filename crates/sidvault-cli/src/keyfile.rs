@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use sidvault_core::rng::{random_array, OsRng};
+use zeroize::Zeroizing;
 
 use crate::errors::CliError;
 
@@ -15,8 +16,15 @@ pub fn generate() -> [u8; KEYFILE_LEN] {
 }
 
 /// Lit un fichier-clé existant.
-pub fn read(path: &Path) -> Result<Vec<u8>, CliError> {
-    std::fs::read(path).map_err(|_| CliError::KeyfileUnreadable(path.to_path_buf()))
+///
+/// Le contenu est rendu sous `Zeroizing` : c'est le poivre d'Argon2id
+/// (`docs/design.md` §4.4), un secret au même titre que le mot de passe
+/// maître, et il n'a aucune raison de survivre à sa destruction dans le tas
+/// du processus (§4.7).
+pub fn read(path: &Path) -> Result<Zeroizing<Vec<u8>>, CliError> {
+    std::fs::read(path)
+        .map(Zeroizing::new)
+        .map_err(|_| CliError::KeyfileUnreadable(path.to_path_buf()))
 }
 
 /// Écrit un fichier-clé neuf. Refuse d'écraser un fichier existant : un
@@ -56,7 +64,7 @@ mod tests {
         let chemin = dir.path().join("sous-dossier").join("v.keyfile");
         let cle = generate();
         write_new(&chemin, &cle).unwrap();
-        assert_eq!(read(&chemin).unwrap(), cle.to_vec());
+        assert_eq!(*read(&chemin).unwrap(), cle.to_vec());
     }
 
     #[test]

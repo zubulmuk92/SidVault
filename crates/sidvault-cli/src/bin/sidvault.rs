@@ -17,14 +17,25 @@
 //! mêmes fonctions les rendent. La saisie interactive est également partagée
 //! (`saisir_ajout`, `saisir_edition`) : seul le transport diffère.
 //!
-//! **`init` et `import` restent toujours en mode direct**, et ce n'est pas un
-//! oubli. `init` n'a aucun message à envoyer : l'agent n'implémente pas
-//! `CreateVault` dans cette ossature (`crates/sidvault-agent/src/lib.rs`), et
-//! la création de coffre est explicitement laissée au CLI. `import` écrit un
-//! lot d'entrées d'un coup ; le faire passer par le pipe le découperait en une
-//! requête et une réécriture complète du fichier **par entrée**, là où une
-//! écriture directe unique est plus simple et plus sûre — et l'aperçu, qui est
-//! le mode par défaut, n'a de toute façon rien à écrire.
+//! **`init`, `import` et les deux commandes de rotation restent toujours en
+//! mode direct**, et ce n'est pas un oubli. `init` n'a aucun message à
+//! envoyer : l'agent n'implémente pas `CreateVault` dans cette ossature
+//! (`crates/sidvault-agent/src/lib.rs`), et la création de coffre est
+//! explicitement laissée au CLI. `import` écrit un lot d'entrées d'un coup ; le
+//! faire passer par le pipe le découperait en une requête et une réécriture
+//! complète du fichier **par entrée**, là où une écriture directe unique est
+//! plus simple et plus sûre — et l'aperçu, qui est le mode par défaut, n'a de
+//! toute façon rien à écrire.
+//!
+//! `change-mot-de-passe` et `renouveler-cle-de-recuperation` sont directes pour
+//! une raison de fond : changer le mot de passe maître **exige de détenir le
+//! mot de passe maître**, ce qui est une capacité de classe `Terminal` que ce
+//! binaire a déjà (`docs/design.md` §5.2 point 3, §7.1). Les router par l'agent
+//! ajouterait des messages portant le mot de passe courant **et** le nouveau
+//! dans le pipe, plus une clé de récupération neuve dans le sens du retour —
+//! une surface de protocole à autoriser, versionner et auditer, pour aucun gain
+//! actuel. La justification complète est en tête de
+//! `sidvault_cli::commands::rotation`.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -124,6 +135,18 @@ struct Cli {
     #[arg(long = "mot-de-passe-de-test", global = true, hide = true)]
     mot_de_passe_de_test: Option<String>,
 
+    /// Nouveau mot de passe maître fourni par un harnais de vérification, pour
+    /// `change-mot-de-passe` — qui en exige deux, l'actuel et le nouveau.
+    ///
+    /// **Compilé hors du binaire livré**, comme `--mot-de-passe-de-test` et
+    /// pour exactement la même raison : sans cette option, « le nouveau mot de
+    /// passe ouvre le coffre et l'ancien ne l'ouvre plus » resterait une
+    /// affirmation sans transcription, l'invite masquée d'un vrai terminal
+    /// n'étant pas scriptable.
+    #[cfg(feature = "devtest")]
+    #[arg(long = "nouveau-mot-de-passe-de-test", global = true, hide = true)]
+    nouveau_mot_de_passe_de_test: Option<String>,
+
     /// Écrit une capture `PrintWindow` de la fenêtre du kit dans ce fichier.
     ///
     /// **Compilé hors du binaire livré**, comme `--mot-de-passe-de-test` et
@@ -160,6 +183,17 @@ struct Cli {
 enum Commande {
     /// Crée un nouveau coffre. Toujours en mode direct (voir l'en-tête).
     Init,
+    /// Change le mot de passe maître. Le coffre n'est pas rechiffré : seul son
+    /// keyslot mot de passe est réécrit, et ses paramètres Argon2id sont
+    /// recalibrés sur cette machine au passage. Toujours en mode direct.
+    #[command(name = "change-mot-de-passe")]
+    ChangeMotDePasse,
+    /// Tire une nouvelle clé de récupération et remplace le kit perdu. Le
+    /// nouveau kit est présenté avant toute écriture, et l'ancienne clé cesse
+    /// de fonctionner dès que le coffre réécrit est en place. Toujours en mode
+    /// direct.
+    #[command(name = "renouveler-cle-de-recuperation")]
+    RenouvelerCleDeRecuperation,
     /// Liste les entrées du coffre (titres, utilisateurs, dossiers — jamais un secret).
     List,
     /// Affiche une entrée. Le mot de passe part au presse-papiers par défaut.
@@ -247,6 +281,9 @@ struct Contexte {
     /// Voir `Cli::mot_de_passe_de_test` : absent du binaire livré.
     #[cfg(feature = "devtest")]
     mot_de_passe_de_test: Option<String>,
+    /// Voir `Cli::nouveau_mot_de_passe_de_test` : absent du binaire livré.
+    #[cfg(feature = "devtest")]
+    nouveau_mot_de_passe_de_test: Option<String>,
     /// Voir `Cli::kit_capture` : absent du binaire livré.
     #[cfg(feature = "devtest")]
     kit_capture: Option<PathBuf>,
@@ -276,6 +313,8 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<(), CliError> {
     #[cfg(feature = "devtest")]
     let mot_de_passe_de_test = cli.mot_de_passe_de_test.clone();
+    #[cfg(feature = "devtest")]
+    let nouveau_mot_de_passe_de_test = cli.nouveau_mot_de_passe_de_test.clone();
     #[cfg(feature = "devtest")]
     let kit_capture = cli.kit_capture.clone();
     #[cfg(feature = "devtest")]
@@ -321,6 +360,8 @@ fn run(cli: Cli) -> Result<(), CliError> {
         #[cfg(feature = "devtest")]
         mot_de_passe_de_test,
         #[cfg(feature = "devtest")]
+        nouveau_mot_de_passe_de_test,
+        #[cfg(feature = "devtest")]
         kit_capture,
         #[cfg(feature = "devtest")]
         kit_action,
@@ -332,6 +373,8 @@ fn run(cli: Cli) -> Result<(), CliError> {
 
     match commande {
         Commande::Init => run_init(&contexte),
+        Commande::ChangeMotDePasse => run_change_mot_de_passe(&contexte),
+        Commande::RenouvelerCleDeRecuperation => run_renouveler_cle_de_recuperation(&contexte),
         Commande::List => run_list(&contexte),
         Commande::Show {
             selecteur,
@@ -388,12 +431,22 @@ fn ouvrir_le_transport(contexte: &Contexte) -> Option<AgentSession> {
 /// de vérification ci-dessous n'existe pas sans la fonctionnalité `devtest` —
 /// voir `Cli::mot_de_passe_de_test`.
 fn lire_mot_de_passe_maitre(contexte: &Contexte) -> Result<Zeroizing<String>, CliError> {
+    lire_mot_de_passe_maitre_avec_invite(contexte, "Mot de passe maître : ")
+}
+
+/// Même règle, avec une invite choisie par l'appelant : les commandes de
+/// rotation demandent le mot de passe maître **actuel**, ce qu'il vaut mieux
+/// dire quand un nouveau va être demandé juste après.
+fn lire_mot_de_passe_maitre_avec_invite(
+    contexte: &Contexte,
+    invite: &str,
+) -> Result<Zeroizing<String>, CliError> {
     #[cfg(feature = "devtest")]
     if let Some(valeur) = &contexte.mot_de_passe_de_test {
         return Ok(Zeroizing::new(valeur.clone()));
     }
     let _ = contexte;
-    master_password::read_once("Mot de passe maître : ")
+    master_password::read_once(invite)
 }
 
 /// S'assure que l'agent détient un coffre ouvert, et dit ce qu'il en a coûté.
@@ -757,7 +810,7 @@ fn run_init(contexte: &Contexte) -> Result<(), CliError> {
     println!();
     println!("Coffre créé : {}", paths.vault().display());
     println!("Fichier-clé écrit : {}", paths.keyfile().display());
-    annoncer_le_sort_du_kit(&issue);
+    annoncer_le_sort_du_kit(&issue, "Le coffre est créé");
     println!(
         "Conservez le fichier-clé séparément du coffre : lui seul, avec le mot de passe \
          maître, ouvre ce coffre sur cette machine."
@@ -775,7 +828,15 @@ fn run_init(contexte: &Contexte) -> Result<(), CliError> {
 /// `None` : la fenêtre n'était pas refermée au bout du délai, donc l'issue de
 /// l'impression n'est pas connue. Ce cas se dit, il ne se devine pas — et il ne
 /// se range surtout pas du côté « imprimé ».
-fn annoncer_le_sort_du_kit(issue: &Option<recovery_kit::KitOutcome>) {
+///
+/// `constat` nomme ce qui vient d'être écrit sur disque — « Le coffre est
+/// créé », « La clé de récupération est remplacée » — parce que la phrase
+/// d'échec d'impression doit dire lequel des deux : ce message est apparu tel
+/// quel après un renouvellement en affirmant que le coffre venait d'être créé,
+/// ce qui est faux et de nature à faire douter de ce qui a réellement eu lieu
+/// au moment précis où l'utilisateur apprend que son kit n'est pas sorti de
+/// l'imprimante.
+fn annoncer_le_sort_du_kit(issue: &Option<recovery_kit::KitOutcome>, constat: &str) {
     let Some(issue) = issue else {
         println!(
             "Kit de récupération : la fenêtre du kit est encore ouverte — probablement derrière \
@@ -793,8 +854,8 @@ fn annoncer_le_sort_du_kit(issue: &Option<recovery_kit::KitOutcome>) {
         return;
     }
     println!(
-        "Kit de récupération : AUCUNE IMPRESSION N'A ABOUTI. Le coffre est créé, mais votre seul \
-         exemplaire de la clé de récupération est celui que vous venez de recopier à la main."
+        "Kit de récupération : AUCUNE IMPRESSION N'A ABOUTI. {constat}, mais votre seul exemplaire \
+         de la clé de récupération est celui que vous venez de recopier à la main."
     );
     if let Some(raison) = issue.dernier_echec() {
         println!("  Dernière tentative d'impression : {raison}");
@@ -821,6 +882,295 @@ fn lire_mot_de_passe_maitre_de_creation(
     master_password::read_with_confirmation(
         "Nouveau mot de passe maître : ",
         "Confirmez le mot de passe maître : ",
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Rotation d'un facteur de déverrouillage — toujours en mode direct
+// ---------------------------------------------------------------------------
+
+/// `sidvault change-mot-de-passe` — réemballe le keyslot mot de passe maître.
+///
+/// **Toujours en mode direct**, sans même chercher un agent : la justification
+/// est en tête de ce fichier et, en détail, en tête de
+/// `sidvault_cli::commands::rotation`. En un mot : cette opération exige de
+/// détenir le mot de passe maître, ce que ce binaire sait déjà faire, et la
+/// router par l'agent n'ajouterait qu'une surface de protocole.
+///
+/// Séquence : prouver l'accès courant, recalibrer, saisir le nouveau mot de
+/// passe deux fois, réemballer, vérifier que le fichier candidat se rouvre, et
+/// n'écrire qu'alors.
+fn run_change_mot_de_passe(contexte: &Contexte) -> Result<(), CliError> {
+    let paths = &contexte.paths;
+    println!(
+        "Changement du mot de passe maître du coffre {}.",
+        paths.vault().display()
+    );
+    println!(
+        "Le contenu du coffre n'est pas rechiffré : seul son keyslot mot de passe, 128 octets, est \
+         réécrit. La clé qui chiffre vos entrées ne change pas."
+    );
+    println!("Le fichier-clé n'est pas remplacé : votre kit de récupération reste valable.");
+    println!();
+
+    // 1. Preuve d'accès : le coffre est réellement ouvert avec le mot de passe
+    //    courant avant qu'on ne demande quoi que ce soit d'autre. Un mot de
+    //    passe erroné est ainsi refusé sans avoir fait saisir deux fois un
+    //    nouveau mot de passe pour rien.
+    let actuel = lire_mot_de_passe_maitre_avec_invite(contexte, "Mot de passe maître actuel : ")?;
+    let prepare = commands::rotation::preparer_changement(paths, actuel.as_bytes())?;
+    drop(actuel);
+    println!("Mot de passe actuel accepté : le coffre est ouvert.");
+
+    // 2. Recalibration. **Délibérée** : un coffre créé sur une machine plus
+    //    modeste — ou avant un changement de matériel — porte un coût de
+    //    dérivation qui n'est plus celui que cette machine sait payer. Un
+    //    changement de mot de passe est l'occasion naturelle de le rafraîchir,
+    //    puisque le keyslot est de toute façon réécrit ; en faire une opération
+    //    séparée serait une opération que personne ne penserait à lancer.
+    println!();
+    println!("Calibration des paramètres Argon2id sur cette machine (environ 1,5 s)...");
+    let argon2 = argon2_calib::calibrate_for_this_machine();
+    match prepare.argon2_actuel() {
+        Some(avant) if avant == argon2 => println!(
+            "Paramètres inchangés : {} Mio de mémoire, {} passe(s), parallélisme {}.",
+            argon2.m_kib / 1024,
+            argon2.t,
+            argon2.p
+        ),
+        Some(avant) => println!(
+            "Paramètres réinscrits : {} Mio / {} passe(s) / parallélisme {} — ils étaient de {} \
+             Mio / {} passe(s) / parallélisme {}.",
+            argon2.m_kib / 1024,
+            argon2.t,
+            argon2.p,
+            avant.m_kib / 1024,
+            avant.t,
+            avant.p
+        ),
+        None => println!(
+            "Paramètres retenus : {} Mio de mémoire, {} passe(s), parallélisme {}.",
+            argon2.m_kib / 1024,
+            argon2.t,
+            argon2.p
+        ),
+    }
+    println!();
+
+    // 3. Le nouveau mot de passe, saisi deux fois : une faute de frappe non
+    //    détectée enfermerait le coffre derrière un mot de passe que personne
+    //    ne connaît.
+    let nouveau = lire_nouveau_mot_de_passe_maitre(contexte)?;
+
+    println!();
+    println!(
+        "Réécriture du keyslot, puis vérification qu'il rouvre bien le coffre avant de remplacer \
+         le fichier (quelques secondes)..."
+    );
+    let mut rng = OsRng;
+    let issue = commands::rotation::appliquer_changement(
+        paths,
+        prepare,
+        nouveau.as_bytes(),
+        argon2,
+        &mut rng,
+    )?;
+    drop(nouveau);
+
+    println!();
+    println!("Mot de passe maître changé. L'ancien n'ouvre plus ce coffre.");
+    println!(
+        "Coffre : {} (identifiant {})",
+        paths.vault().display(),
+        recovery_kit::sheet::identifiant_abrege(issue.vault_id.as_bytes())
+    );
+    annoncer_la_sauvegarde(&issue.rapport, paths);
+    println!(
+        "Votre fichier-clé et votre clé de récupération sont inchangés : ils ouvrent toujours ce \
+         coffre."
+    );
+    println!(
+        "Si un agent SidVault tourne, il détient encore la clé obtenue avec l'ancien mot de \
+         passe : redémarrez-le pour qu'il relise le fichier."
+    );
+    Ok(())
+}
+
+/// `sidvault renouveler-cle-de-recuperation` — tire une nouvelle clé de
+/// récupération et remplace un kit perdu.
+///
+/// **Toujours en mode direct**, pour les raisons données en tête de ce fichier.
+///
+/// # Le kit vient avant la confirmation, et la confirmation avant l'écriture
+///
+/// Exactement comme `init` (voir [`run_init`]) : le nouveau kit apparaît dans
+/// une fenêtre native, la confirmation tapée est demandée pendant qu'il est à
+/// l'écran, et **rien n'est écrit tant qu'elle n'est pas donnée**. Tant que le
+/// fichier n'a pas été remplacé, l'ancienne clé de récupération reste la
+/// bonne : c'est ce que le texte affiché dit, plutôt que de laisser deviner à
+/// quel instant la bascule a lieu.
+fn run_renouveler_cle_de_recuperation(contexte: &Contexte) -> Result<(), CliError> {
+    let paths = &contexte.paths;
+    println!(
+        "Renouvellement de la clé de récupération du coffre {}.",
+        paths.vault().display()
+    );
+    println!(
+        "C'est le seul remède à un kit perdu : une clé de récupération n'est pas récupérable \
+         depuis le coffre, qui n'en garde que de quoi la vérifier. Il n'y a donc rien à \
+         réafficher — il faut en tirer une autre."
+    );
+    println!(
+        "Le contenu du coffre n'est pas rechiffré : seul son keyslot de récupération, 128 octets, \
+         est réécrit."
+    );
+    println!();
+
+    let actuel = lire_mot_de_passe_maitre_avec_invite(contexte, "Mot de passe maître actuel : ")?;
+    let mut rng = OsRng;
+    let prepare = commands::rotation::preparer_renouvellement(paths, actuel.as_bytes(), &mut rng)?;
+    drop(actuel);
+    println!("Mot de passe actuel accepté : le coffre est ouvert.");
+
+    let maintenant = time_fmt::now_unix_ms();
+    let kit = recovery_kit::Kit::etablir(
+        prepare.recovery_key(),
+        prepare.keyfile_bytes(),
+        prepare.vault_id().as_bytes(),
+        maintenant,
+    )?;
+    rendre_le_kit_pour_impression(contexte, &kit);
+    let mut poignee = recovery_kit::afficher(kit, pilote_du_kit(contexte));
+
+    println!();
+    println!("=== NOUVEAU KIT DE RÉCUPÉRATION ===");
+    println!();
+    if poignee.attendre_l_apparition(std::time::Duration::from_secs(10)) {
+        println!(
+            "Une fenêtre SidVault affiche votre NOUVEAU kit de récupération : la nouvelle clé, le \
+             code QR du fichier-clé, et le coffre auquel ils appartiennent."
+        );
+        println!(
+            "Imprimez-la depuis cette fenêtre, ou recopiez la clé à la main sur du papier. Elle \
+             reste affichée pendant que vous confirmez ci-dessous."
+        );
+        println!(
+            "Cette clé ne sera plus jamais réaffichée : le coffre n'en garde que de quoi la \
+             vérifier, jamais la clé elle-même."
+        );
+    } else {
+        // Même repli que `init`, et pour la même raison : sans fenêtre, la clé
+        // doit rester lisible quelque part, même au prix de l'historique du
+        // terminal — la perdre serait bien pire.
+        println!(
+            "La fenêtre du kit n'a pas pu s'ouvrir sur cette machine. La nouvelle clé est donc \
+             affichée ici, faute de mieux :"
+        );
+        println!();
+        println!("{}", *encode_recovery_key(prepare.recovery_key()));
+        println!();
+        println!(
+            "ATTENTION : l'historique de ce terminal contient maintenant cette clé en clair. \
+             Recopiez-la sur du papier, puis fermez cette fenêtre de terminal."
+        );
+        println!(
+            "Cette clé ne sera plus jamais réaffichée : le coffre n'en garde que de quoi la \
+             vérifier, jamais la clé elle-même."
+        );
+    }
+    println!();
+    println!(
+        "L'ancienne clé de récupération cessera d'ouvrir ce coffre à l'instant où le coffre \
+         réécrit prendra la place de l'actuel, c'est-à-dire dès que vous aurez confirmé \
+         ci-dessous. Détruisez alors l'ancienne feuille : elle n'ouvrira plus rien."
+    );
+    println!(
+        "Tant que vous n'avez pas confirmé, rien n'est écrit et votre clé actuelle reste la bonne."
+    );
+    println!();
+
+    attendre_le_pilote_du_kit(contexte);
+
+    let confirmation = terminal::read_line(&format!(
+        "Tapez « {} » pour attester que vous détenez ce nouveau kit — imprimé ou recopié — et \
+         remplacer la clé de récupération du coffre : ",
+        commands::init::CONFIRMATION_TOKEN
+    ))?;
+    if !commands::init::confirmation_matches(&confirmation) {
+        // La fenêtre se referme avec la poignée : rien n'a été écrit, et la
+        // nouvelle clé disparaît avec le processus sans avoir jamais existé
+        // pour ce coffre.
+        return Err(CliError::RenewalNotConfirmed);
+    }
+
+    poignee.demander_fermeture();
+    let issue_du_kit = poignee.attendre_au_plus(std::time::Duration::from_secs(60));
+
+    println!();
+    println!(
+        "Réécriture du keyslot, puis vérification que la nouvelle clé rouvre bien le coffre avant \
+         de remplacer le fichier (quelques secondes)..."
+    );
+    let rapport = commands::rotation::valider_renouvellement(paths, prepare, &mut rng)?;
+
+    println!();
+    println!("Clé de récupération remplacée. L'ancienne n'ouvre plus ce coffre.");
+    annoncer_la_sauvegarde(&rapport, paths);
+    annoncer_le_sort_du_kit(&issue_du_kit, "La clé de récupération est remplacée");
+    println!(
+        "Détruisez l'ancienne feuille de récupération : elle ne donne plus accès à rien, mais la \
+         garder ferait croire le contraire."
+    );
+    println!(
+        "Votre mot de passe maître et votre fichier-clé sont inchangés : ils ouvrent toujours ce \
+         coffre."
+    );
+    println!(
+        "Si un agent SidVault tourne, redémarrez-le : il ne lit le fichier coffre qu'à son \
+         démarrage."
+    );
+    Ok(())
+}
+
+/// Dit ce qu'il est advenu de l'ancien fichier coffre.
+///
+/// Une sauvegarde ratée n'empêche pas l'écriture (`crate::atomic_write`,
+/// `docs/design.md` §4.6) : elle doit donc se dire, sans quoi l'utilisateur
+/// croirait disposer d'un retour en arrière qui n'existe pas.
+fn annoncer_la_sauvegarde(rapport: &atomic_write::WriteReport, paths: &VaultPaths) {
+    if !rapport.had_previous {
+        return;
+    }
+    if rapport.backup_ok {
+        println!(
+            "Le coffre d'avant cette opération est sauvegardé dans {} : il s'ouvre encore avec vos \
+             anciens facteurs, si vous en avez besoin.",
+            paths.backups_dir().display()
+        );
+    } else {
+        println!(
+            "ATTENTION : la sauvegarde du coffre d'avant cette opération dans {} a échoué. \
+             L'écriture a bien abouti et le coffre est intact, mais il n'y a pas de copie de \
+             l'état précédent.",
+            paths.backups_dir().display()
+        );
+    }
+}
+
+/// Lit le nouveau mot de passe maître, deux fois, dans une invite masquée.
+///
+/// Même règle et même exception de vérification que
+/// [`lire_mot_de_passe_maitre`] : la branche `devtest` n'existe pas dans le
+/// binaire livré, où seule une invite masquée d'un vrai terminal est acceptée.
+fn lire_nouveau_mot_de_passe_maitre(contexte: &Contexte) -> Result<Zeroizing<String>, CliError> {
+    #[cfg(feature = "devtest")]
+    if let Some(valeur) = &contexte.nouveau_mot_de_passe_de_test {
+        return Ok(Zeroizing::new(valeur.clone()));
+    }
+    let _ = contexte;
+    master_password::read_with_confirmation(
+        "Nouveau mot de passe maître : ",
+        "Confirmez le nouveau mot de passe maître : ",
     )
 }
 

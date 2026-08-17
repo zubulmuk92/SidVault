@@ -8,6 +8,7 @@ use sidvault_core::generator::{
 };
 use sidvault_core::keyslot::Credentials;
 use sidvault_core::model::{EntryId, EntryKind, EntryMeta, EntrySecret};
+use sidvault_core::recovery::RecoveryKey;
 use sidvault_core::rng::TestRng;
 use sidvault_core::{LockedVault, UnlockedVault};
 
@@ -32,9 +33,13 @@ fn creds() -> Credentials<'static> {
 }
 
 /// Construit un coffre contenant les entrées décrites, et le sérialise.
-fn coffre_avec(entrees: &[(String, String)], graine: u8) -> (Vec<u8>, Vec<EntryId>) {
+///
+/// Rend aussi la clé de récupération tirée à la création : les propriétés du
+/// renouvellement en ont besoin pour vérifier que l'ancienne cesse d'ouvrir.
+fn coffre_avec(entrees: &[(String, String)], graine: u8) -> (Vec<u8>, Vec<EntryId>, RecoveryKey) {
     let mut rng = TestRng::new(graine);
-    let (mut coffre, _) = UnlockedVault::create(MDP, KEYFILE, params(), T0, &mut rng).unwrap();
+    let (mut coffre, recuperation) =
+        UnlockedVault::create(MDP, KEYFILE, params(), T0, &mut rng).unwrap();
 
     let mut ids = Vec::new();
     for (titre, mot_de_passe) in entrees {
@@ -58,7 +63,7 @@ fn coffre_avec(entrees: &[(String, String)], graine: u8) -> (Vec<u8>, Vec<EntryI
         };
         coffre.upsert(meta, &secret, T0, &mut rng).unwrap();
     }
-    (coffre.serialize(&mut rng).unwrap(), ids)
+    (coffre.serialize(&mut rng).unwrap(), ids, recuperation)
 }
 
 /// Jusqu'à 8 entrées, titres et mots de passe UTF-8 arbitraires non vides.
@@ -72,7 +77,7 @@ proptest! {
     /// Tout coffre sérialisé se relit à l'identique.
     #[test]
     fn aller_retour_integral(entrees in entrees()) {
-        let (octets, ids) = coffre_avec(&entrees, 1);
+        let (octets, ids, _) = coffre_avec(&entrees, 1);
         let relu = LockedVault::parse(&octets).unwrap().unlock(&creds()).unwrap();
 
         prop_assert_eq!(relu.list().len(), entrees.len());
@@ -92,7 +97,7 @@ proptest! {
         position in 0usize..4096,
         masque in 1u8..=255,
     ) {
-        let (octets, ids) = coffre_avec(&entrees, 2);
+        let (octets, ids, _) = coffre_avec(&entrees, 2);
         prop_assume!(position < octets.len());
 
         let mut altere = octets.clone();
@@ -140,7 +145,7 @@ proptest! {
     /// Changer de mot de passe maître préserve intégralement le contenu.
     #[test]
     fn changement_de_mot_de_passe_preserve_le_contenu(entrees in entrees()) {
-        let (octets, ids) = coffre_avec(&entrees, 3);
+        let (octets, ids, _) = coffre_avec(&entrees, 3);
         let mut rng = TestRng::new(30);
         let mut coffre = LockedVault::parse(&octets).unwrap().unlock(&creds()).unwrap();
 
@@ -163,7 +168,7 @@ proptest! {
     /// L'ancien mot de passe n'ouvre plus rien après changement.
     #[test]
     fn l_ancien_mot_de_passe_ne_fonctionne_plus(entrees in entrees()) {
-        let (octets, _) = coffre_avec(&entrees, 4);
+        let (octets, _, _) = coffre_avec(&entrees, 4);
         let mut rng = TestRng::new(40);
         let mut coffre = LockedVault::parse(&octets).unwrap().unlock(&creds()).unwrap();
         coffre.change_master_password(b"autre chose entierement", KEYFILE, params(), &mut rng)
@@ -173,10 +178,58 @@ proptest! {
         prop_assert!(LockedVault::parse(&apres).unwrap().unlock(&creds()).is_err());
     }
 
+    /// Renouveler la clé de récupération préserve intégralement le contenu, et
+    /// laisse le mot de passe maître intact : c'est la même propriété que pour
+    /// le changement de mot de passe, appliquée à l'autre facteur singulier.
+    #[test]
+    fn renouvellement_de_la_cle_de_recuperation_preserve_le_contenu(entrees in entrees()) {
+        let (octets, ids, _) = coffre_avec(&entrees, 6);
+        let mut rng = TestRng::new(60);
+        let mut coffre = LockedVault::parse(&octets).unwrap().unlock(&creds()).unwrap();
+
+        let nouvelle = coffre.renew_recovery_key(&mut rng).unwrap();
+        let apres = coffre.serialize(&mut rng).unwrap();
+
+        // Par la nouvelle clé de récupération, seule.
+        let relu = LockedVault::parse(&apres)
+            .unwrap()
+            .unlock(&Credentials::Recovery { key: &nouvelle })
+            .unwrap();
+        prop_assert_eq!(relu.list().len(), entrees.len());
+        for (id, (_, mot_de_passe)) in ids.iter().zip(&entrees) {
+            let revele = relu.reveal(id).unwrap();
+            prop_assert_eq!(revele.password.as_ref(), Some(mot_de_passe));
+        }
+
+        // Et par le mot de passe maître, que cette opération ne touche pas.
+        let par_mot_de_passe = LockedVault::parse(&apres).unwrap().unlock(&creds()).unwrap();
+        prop_assert_eq!(par_mot_de_passe.list().len(), entrees.len());
+    }
+
+    /// L'ancienne clé de récupération n'ouvre plus rien après renouvellement.
+    #[test]
+    fn l_ancienne_cle_de_recuperation_ne_fonctionne_plus(entrees in entrees()) {
+        let (octets, _, ancienne) = coffre_avec(&entrees, 7);
+        let mut rng = TestRng::new(70);
+        let mut coffre = LockedVault::parse(&octets).unwrap().unlock(&creds()).unwrap();
+        let nouvelle = coffre.renew_recovery_key(&mut rng).unwrap();
+        prop_assert!(ancienne != nouvelle);
+        let apres = coffre.serialize(&mut rng).unwrap();
+
+        // Liée à une variable : `prop_assert!` reprend l'expression telle
+        // quelle comme chaîne de format, et les accolades d'un littéral de
+        // structure y seraient prises pour un champ à substituer.
+        let ouvre_encore = LockedVault::parse(&apres)
+            .unwrap()
+            .unlock(&Credentials::Recovery { key: &ancienne })
+            .is_ok();
+        prop_assert!(!ouvre_encore);
+    }
+
     /// Ajouter puis retirer un keyslot laisse le contenu intact.
     #[test]
     fn les_operations_sur_keyslots_sont_neutres(entrees in entrees()) {
-        let (octets, ids) = coffre_avec(&entrees, 5);
+        let (octets, ids, _) = coffre_avec(&entrees, 5);
         let mut rng = TestRng::new(50);
         let mut coffre = LockedVault::parse(&octets).unwrap().unlock(&creds()).unwrap();
 
