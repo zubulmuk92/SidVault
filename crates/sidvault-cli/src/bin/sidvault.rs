@@ -140,10 +140,13 @@ enum Commande {
         colonnes: Option<String>,
     },
     /// Commande interne : efface le presse-papiers après un délai, si son
-    /// contenu n'a pas changé entre-temps. Jamais invoquée directement par
-    /// l'utilisateur — voir `sidvault_cli::clipboard`.
+    /// contenu n'a pas changé entre-temps. Le texte attendu est lu sur
+    /// l'entrée standard, **jamais passé en argument** (la ligne de commande
+    /// d'un processus est lisible par toute la session Windows). Jamais
+    /// invoquée directement par l'utilisateur — voir
+    /// `sidvault_cli::clipboard`.
     #[command(name = "__clipboard-clear", hide = true)]
-    ClipboardClear { sequence: u32, delay_secs: u64 },
+    ClipboardClear { delay_secs: u64 },
 }
 
 fn main() -> ExitCode {
@@ -166,13 +169,22 @@ fn run(cli: Cli) -> Result<(), CliError> {
 
     // Traitée avant toute résolution de chemin de coffre : cette commande
     // interne n'a besoin ni du coffre ni du fichier-clé.
-    if let Commande::ClipboardClear {
-        sequence,
-        delay_secs,
-    } = commande
-    {
+    if let Commande::ClipboardClear { delay_secs } = commande {
+        // L'entrée standard est lue **avant** l'attente : le parent y écrit
+        // le texte attendu puis ferme le tube juste après nous avoir lancés,
+        // et n'a aucune raison de rester bloqué le temps du délai.
+        //
+        // Aucun message n'est produit sur les chemins d'échec : ce processus
+        // n'a pas d'interlocuteur (sorties fermées par le parent), et le
+        // seul contenu dont il dispose est un secret.
+        let Ok(attendu) = clipboard::read_expected_text_from_stdin() else {
+            return Ok(());
+        };
+        if attendu.is_empty() {
+            return Ok(());
+        }
         std::thread::sleep(std::time::Duration::from_secs(delay_secs));
-        let _ = clipboard::clear_if_unchanged(sequence);
+        let _ = clipboard::clear_if_content_unchanged(&attendu);
         return Ok(());
     }
 
@@ -330,12 +342,12 @@ fn run_show(paths: &VaultPaths, selecteur: &str, afficher: bool) -> Result<(), C
             println!("Mot de passe : {mdp_entree}");
         }
         (Some(mdp_entree), false) => match clipboard::copy_excluded(mdp_entree) {
-            Ok(sequence) => {
+            Ok(_) => {
                 println!(
                     "Mot de passe copié dans le presse-papiers (effacement automatique dans {}s).",
                     clipboard::CLEAR_AFTER_SECS
                 );
-                if let Err(e) = clipboard::schedule_clear(sequence) {
+                if let Err(e) = clipboard::schedule_clear(mdp_entree) {
                     eprintln!(
                         "Avertissement : l'effacement automatique n'a pas pu être programmé ({e})."
                     );
@@ -520,12 +532,12 @@ fn run_generate(
 
     if copier {
         match clipboard::copy_excluded(&valeur) {
-            Ok(sequence) => {
+            Ok(_) => {
                 println!(
                     "Copié dans le presse-papiers (effacement automatique dans {}s).",
                     clipboard::CLEAR_AFTER_SECS
                 );
-                if let Err(e) = clipboard::schedule_clear(sequence) {
+                if let Err(e) = clipboard::schedule_clear(&valeur) {
                     eprintln!(
                         "Avertissement : l'effacement automatique n'a pas pu être programmé ({e})."
                     );
