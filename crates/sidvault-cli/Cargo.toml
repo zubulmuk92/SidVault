@@ -7,6 +7,24 @@ repository.workspace = true
 rust-version.workspace = true
 publish = false
 
+# `sidvault` est le seul binaire livré. `sidvault-devtest` (derrière la
+# fonctionnalité `devtest`, non activée par défaut) n'est pas un composant du
+# produit : voir sa documentation dans `src/bin/sidvault-devtest.rs`.
+[[bin]]
+name = "sidvault"
+path = "src/bin/sidvault.rs"
+
+[[bin]]
+name = "sidvault-devtest"
+path = "src/bin/sidvault-devtest.rs"
+required-features = ["devtest"]
+
+[features]
+default = []
+# Compile le binaire `sidvault-devtest`, jamais installé ni distribué : voir
+# `src/bin/sidvault-devtest.rs`.
+devtest = []
+
 [lib]
 name = "sidvault_cli"
 path = "src/lib.rs"
