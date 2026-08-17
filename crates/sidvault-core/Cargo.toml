@@ -7,6 +7,16 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+# `fs` : la seule partie de ce crate qui touche un fichier — l'exécution de la
+# rotation des sauvegardes (`src/vault/backup.rs`). Absente par défaut, pour
+# que « ce noyau ne fait aucune I/O » (`docs/design.md` §3) reste une propriété
+# qu'on vérifie en compilant plutôt qu'une promesse. `sidvault-cli` et
+# `sidvault-agent` l'activent : ils partagent alors une implémentation unique
+# de la rotation au lieu d'en porter deux copies divergentes.
+[features]
+default = []
+fs = []
+
 [dependencies]
 argon2.workspace = true
 chacha20poly1305.workspace = true

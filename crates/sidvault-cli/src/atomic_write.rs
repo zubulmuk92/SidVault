@@ -22,11 +22,22 @@
 //!    `MoveFileExW` avec `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`
 //!    pour la toute première écriture, où `ReplaceFileW` échouerait puisque
 //!    la cible n'existe pas encore.
+//! 5. **Purger** les sauvegardes que la politique de rétention ne retient
+//!    plus — après le remplacement, jamais avant, et sans jamais faire
+//!    échouer l'écriture (`docs/j2a-spec.md` §2.3).
 //!
 //! Ce qu'une coupure ne peut jamais produire : un fichier mélangeant les
 //! octets de deux versions. Le renommage est une opération sur les
 //! métadonnées du volume, pas sur le contenu ; avant qu'il n'aboutisse, le
 //! coffre reste intact à sa version précédente.
+//!
+//! # Ce que ce module ne décide plus lui-même
+//!
+//! Le nommage des sauvegardes, la copie de l'ancien fichier et la purge
+//! bornée vivent désormais dans `sidvault_core::vault::backup`, partagés avec
+//! `sidvault-agent` qui en portait une seconde implémentation quasi
+//! identique. Ce module ne garde que la séquence Win32 propre à l'écriture
+//! atomique et l'ordre dans lequel il appelle les deux étapes de rotation.
 
 use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
@@ -34,9 +45,9 @@ use std::path::{Path, PathBuf};
 
 use data_encoding::HEXLOWER;
 use sidvault_core::rng::{random_array, OsRng};
-use sidvault_core::vault::header::Header;
+use sidvault_core::vault::backup::{self, RetentionPolicy};
 
-use crate::time_fmt::{format_compact_utc, now_unix_ms};
+use crate::time_fmt::now_unix_ms;
 
 /// Issue d'une écriture réussie.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,10 +58,23 @@ pub struct WriteReport {
     pub backup_ok: bool,
     /// Une sauvegarde était-elle seulement possible (coffre déjà existant) ?
     pub had_previous: bool,
+    /// Sauvegardes supprimées par la purge, une fois le fichier neuf en place.
+    pub backups_pruned: usize,
+    /// Suppressions que le système a refusées. Comptées et rendues, jamais
+    /// remontées comme une erreur : voir [`write_vault_atomically`].
+    pub prune_failed: usize,
 }
 
 /// Écrit `bytes` à la place de `vault_path`, atomiquement, en sauvegardant
-/// l'ancien contenu dans `backups_dir` au préalable s'il existe.
+/// l'ancien contenu dans `backups_dir` au préalable s'il existe, puis en
+/// purgeant les sauvegardes que la rétention ne retient plus.
+///
+/// **Aucune étape de sauvegarde ne peut faire échouer l'écriture.** Ni la
+/// copie de l'ancien fichier ni la purge ne remontent en `Err` : un coffre qui
+/// refuserait de s'enregistrer parce qu'il n'a pas pu ranger son répertoire de
+/// sauvegardes serait pire qu'un répertoire mal rangé (`docs/design.md` §4.6).
+/// Leur issue est rapportée dans [`WriteReport`], pour que l'appelant puisse la
+/// dire à l'utilisateur.
 pub fn write_vault_atomically(
     vault_path: &Path,
     backups_dir: &Path,
@@ -62,10 +86,11 @@ pub fn write_vault_atomically(
     let tmp_path = unique_temp_path(parent, vault_path);
     write_temp_file(&tmp_path, bytes)?;
 
+    let maintenant = now_unix_ms();
     let had_previous = vault_path.exists();
     let mut backup_ok = true;
     if had_previous {
-        backup_ok = backup_previous(vault_path, backups_dir).is_ok();
+        backup_ok = backup::write_backup(vault_path, backups_dir, maintenant).is_ok();
     }
 
     let replace_result = if had_previous {
@@ -78,14 +103,33 @@ pub fn write_vault_atomically(
         // Le remplacement a échoué : le temporaire n'a jamais pris la place
         // du coffre, qui reste intact. On tente de nettoyer le temporaire
         // orphelin, en meilleur effort — son abandon ne corromprait rien,
-        // il serait simplement balayé plus tard.
+        // il serait simplement balayé plus tard. Aucune purge n'a lieu : rien
+        // n'a été ajouté, et le coffre en place n'est pas celui qu'on croyait
+        // écrire.
         let _ = std::fs::remove_file(&tmp_path);
         return Err(e);
     }
 
+    // Purge **après** le remplacement, et seulement si une sauvegarde vient
+    // réellement d'être ajoutée : c'est l'ordre de `docs/j2a-spec.md` §2.3.
+    // `prune_backups` refuse de lui-même d'agir si le coffre qui vient d'être
+    // écrit ne se relit pas.
+    let purge = if had_previous && backup_ok {
+        backup::prune_backups(
+            vault_path,
+            backups_dir,
+            maintenant,
+            RetentionPolicy::DEFAULT,
+        )
+    } else {
+        Default::default()
+    };
+
     Ok(WriteReport {
         backup_ok,
         had_previous,
+        backups_pruned: purge.deleted,
+        prune_failed: purge.failed,
     })
 }
 
@@ -114,34 +158,6 @@ fn unique_temp_path(parent: &Path, vault_path: &Path) -> PathBuf {
         .unwrap_or_else(|| "vault.svault".to_owned());
     let suffixe: [u8; 8] = random_array(&mut OsRng);
     parent.join(format!("{nom}.tmp.{}", HEXLOWER.encode(&suffixe)))
-}
-
-/// Copie l'ancien coffre dans `backups_dir`, horodaté et étiqueté par sa
-/// génération. Meilleur effort : jamais bloquant pour l'écriture principale.
-fn backup_previous(vault_path: &Path, backups_dir: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(backups_dir)?;
-    let ancien = std::fs::read(vault_path)?;
-
-    // Le suffixe de génération n'est qu'un confort de lecture, jamais une
-    // source de vérité (`docs/j2a-spec.md` §2.3) : un en-tête illisible ne
-    // doit pas empêcher la sauvegarde, seulement priver son nom de cet
-    // indice.
-    let generation = Header::decode(&ancien).map(|h| h.generation).unwrap_or(0);
-    let horodatage = format_compact_utc(now_unix_ms());
-
-    // Évite d'écraser une sauvegarde déjà présente à la même seconde et
-    // génération : très improbable pour un usage interactif, mais un nom de
-    // sauvegarde ne doit jamais faire disparaître un autre en silence.
-    let mut dest = backups_dir.join(format!("vault-{horodatage}-g{generation}.svault"));
-    let mut compteur = 1u32;
-    while dest.exists() {
-        dest = backups_dir.join(format!(
-            "vault-{horodatage}-g{generation}-{compteur}.svault"
-        ));
-        compteur += 1;
-    }
-
-    std::fs::write(&dest, &ancien)
 }
 
 fn to_wide_null(path: &Path) -> Vec<u16> {
@@ -334,8 +350,245 @@ mod tests {
             .filter_map(|e| e.ok())
             .collect();
         // Trois écritures successives (après la toute première, sans
-        // précédent) produisent trois sauvegardes.
+        // précédent) produisent trois sauvegardes — la borne de rétention
+        // (dix) ne mord pas encore.
         assert_eq!(sauvegardes.len(), 3);
+    }
+
+    /// Noms des fichiers présents dans un répertoire, triés. Répertoire absent
+    /// = aucun nom, le dossier des sauvegardes n'existant pas avant la
+    /// première rotation.
+    fn noms_de(dir: &Path) -> Vec<String> {
+        let Ok(entrees) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut noms: Vec<String> = entrees
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        noms.sort();
+        noms
+    }
+
+    /// Sauvegardes reconnues d'un répertoire, de la plus ancienne à la plus
+    /// récente.
+    ///
+    /// Trie sur les champs **analysés**, jamais sur le nom brut : `-g1-1.svault`
+    /// précède `-g1.svault` en lexicographique alors qu'il a été écrit après,
+    /// et `g10` y précéderait `g9`. C'est la raison même pour laquelle la purge
+    /// analyse les noms.
+    fn sauvegardes_triees(dir: &Path) -> Vec<String> {
+        use sidvault_core::vault::backup::BackupName;
+        let mut triees: Vec<(String, u32, u32, String)> = noms_de(dir)
+            .into_iter()
+            .filter_map(|nom| {
+                BackupName::parse(&nom).map(|b| {
+                    (
+                        b.timestamp().to_owned(),
+                        b.generation(),
+                        b.rank(),
+                        nom.clone(),
+                    )
+                })
+            })
+            .collect();
+        triees.sort();
+        triees.into_iter().map(|t| t.3).collect()
+    }
+
+    #[test]
+    fn la_borne_tient_apres_bien_plus_d_ecritures_que_le_quota() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault_path = dir.path().join("vault.svault");
+        let backups = dir.path().join("backups");
+
+        let quota = sidvault_core::vault::backup::DEFAULT_MAX_COUNT;
+        let ecritures = quota * 2 + 5;
+        let mut dernier_avant = Vec::new();
+        for i in 0..ecritures {
+            let octets = coffre_serialise(i as u8);
+            // Le contenu qui est en place avant cette écriture est celui que
+            // la sauvegarde la plus récente devra porter après elle.
+            if i + 1 == ecritures {
+                dernier_avant = std::fs::read(&vault_path).unwrap();
+            }
+            write_vault_atomically(&vault_path, &backups, &octets).unwrap();
+            let combien = noms_de(&backups).len();
+            assert!(
+                combien <= quota,
+                "borne dépassée après {} écritures : {combien} sauvegardes",
+                i + 1
+            );
+        }
+
+        let noms = noms_de(&backups);
+        assert_eq!(noms.len(), quota, "la borne doit être atteinte, pas moins");
+
+        // La plus récente — celle qui porte l'état d'avant la dernière
+        // écriture — est toujours là, et se déverrouille encore.
+        let plus_recente = noms
+            .iter()
+            .map(|n| std::fs::read(backups.join(n)).unwrap())
+            .find(|octets| *octets == dernier_avant)
+            .expect("la sauvegarde la plus récente a été purgée");
+        LockedVault::parse(&plus_recente)
+            .unwrap()
+            .unlock(&creds())
+            .unwrap();
+
+        // Et chaque nom conservé est bien un nom de sauvegarde reconnu.
+        for nom in &noms {
+            assert!(
+                sidvault_core::vault::backup::BackupName::parse(nom).is_some(),
+                "nom inattendu conservé : {nom}"
+            );
+        }
+    }
+
+    #[test]
+    fn un_fichier_etranger_du_repertoire_des_sauvegardes_n_est_jamais_supprime() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault_path = dir.path().join("vault.svault");
+        let backups = dir.path().join("backups");
+        std::fs::create_dir_all(&backups).unwrap();
+
+        // Trois intrus : un nom qui ne ressemble à rien, un nom qui ressemble
+        // beaucoup, et un coffre de secours rangé là à la main.
+        let intrus = [
+            "ma-liste-de-mots-de-passe.txt",
+            "vault-20200101T000000Z-g1.svault.bak",
+            "vault-de-secours.svault",
+        ];
+        for nom in intrus {
+            std::fs::write(backups.join(nom), b"a moi").unwrap();
+        }
+
+        for i in 0..15u8 {
+            write_vault_atomically(&vault_path, &backups, &coffre_serialise(i)).unwrap();
+        }
+
+        let restants = noms_de(&backups);
+        for nom in intrus {
+            assert!(
+                restants.contains(&nom.to_owned()),
+                "l'intrus {nom} a été supprimé"
+            );
+            assert_eq!(std::fs::read(backups.join(nom)).unwrap(), b"a moi");
+        }
+        // Les intrus ne consomment pas non plus le quota des vraies
+        // sauvegardes : la purge ne les compte pas.
+        let vraies = restants
+            .iter()
+            .filter(|n| sidvault_core::vault::backup::BackupName::parse(n).is_some())
+            .count();
+        assert_eq!(vraies, sidvault_core::vault::backup::DEFAULT_MAX_COUNT);
+    }
+
+    #[test]
+    fn un_coffre_courant_illisible_interdit_toute_purge() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault_path = dir.path().join("vault.svault");
+        let backups = dir.path().join("backups");
+
+        for i in 0..15u8 {
+            write_vault_atomically(&vault_path, &backups, &coffre_serialise(i)).unwrap();
+        }
+        let avant = noms_de(&backups);
+        assert_eq!(avant.len(), sidvault_core::vault::backup::DEFAULT_MAX_COUNT);
+
+        // Écriture d'un contenu qui n'est pas un coffre analysable : la
+        // sauvegarde de l'ancien état a lieu, mais la purge doit refuser
+        // d'agir — c'est très exactement le moment où les sauvegardes sont
+        // tout ce qui reste.
+        let rapport =
+            write_vault_atomically(&vault_path, &backups, b"ceci n'est pas un coffre").unwrap();
+        assert!(rapport.backup_ok);
+        assert_eq!(rapport.backups_pruned, 0, "une purge a eu lieu malgré tout");
+
+        let apres = noms_de(&backups);
+        assert_eq!(
+            apres.len(),
+            avant.len() + 1,
+            "la sauvegarde ajoutée devait s'ajouter sans qu'aucune ne parte"
+        );
+        for nom in &avant {
+            assert!(apres.contains(nom), "{nom} a disparu");
+        }
+    }
+
+    #[test]
+    fn un_coffre_absent_interdit_toute_purge() {
+        use sidvault_core::vault::backup::{prune_backups, RetentionPolicy};
+
+        let dir = tempfile::tempdir().unwrap();
+        let vault_path = dir.path().join("vault.svault");
+        let backups = dir.path().join("backups");
+        std::fs::create_dir_all(&backups).unwrap();
+        for i in 0..15u32 {
+            std::fs::write(
+                backups.join(format!("vault-20260818T1015{i:02}Z-g{i}.svault")),
+                b"peu importe",
+            )
+            .unwrap();
+        }
+
+        let issue = prune_backups(
+            &vault_path,
+            &backups,
+            1_787_048_130_000,
+            RetentionPolicy::DEFAULT,
+        );
+        assert!(issue.refused_vault_unreadable);
+        assert_eq!(issue.deleted, 0);
+        assert_eq!(noms_de(&backups).len(), 15, "des sauvegardes ont disparu");
+    }
+
+    #[test]
+    fn une_suppression_impossible_ne_fait_pas_echouer_l_ecriture() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault_path = dir.path().join("vault.svault");
+        let backups = dir.path().join("backups");
+
+        for i in 0..12u8 {
+            write_vault_atomically(&vault_path, &backups, &coffre_serialise(i)).unwrap();
+        }
+
+        // La plus ancienne des sauvegardes est maintenue ouverte sans
+        // `FILE_SHARE_DELETE` : Windows refuse alors de la supprimer, comme le
+        // ferait un antivirus ou l'indexeur en train de la lire. C'est le cas
+        // réel qui ne doit jamais faire échouer un enregistrement de coffre.
+        use std::os::windows::fs::OpenOptionsExt;
+        let plus_ancienne = sauvegardes_triees(&backups).remove(0);
+        let chemin_verrouille = backups.join(&plus_ancienne);
+        let poignee = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ)
+            .open(&chemin_verrouille)
+            .unwrap();
+
+        let attendu = coffre_serialise(200);
+        let rapport = write_vault_atomically(&vault_path, &backups, &attendu).unwrap();
+
+        assert_eq!(
+            std::fs::read(&vault_path).unwrap(),
+            attendu,
+            "l'écriture doit aboutir même si le ménage échoue"
+        );
+        assert_eq!(rapport.prune_failed, 1, "l'échec devait être rapporté");
+        assert!(
+            chemin_verrouille.exists(),
+            "le fichier retenu par un autre processus a été supprimé"
+        );
+
+        // Le fichier relâché repart à l'écriture suivante : la borne finit par
+        // être tenue, sans qu'aucune écriture n'ait échoué entre-temps.
+        drop(poignee);
+        write_vault_atomically(&vault_path, &backups, &coffre_serialise(201)).unwrap();
+        assert!(!chemin_verrouille.exists());
+        assert_eq!(
+            noms_de(&backups).len(),
+            sidvault_core::vault::backup::DEFAULT_MAX_COUNT
+        );
     }
 
     #[test]

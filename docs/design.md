@@ -119,6 +119,8 @@ sidvault          client en ligne de commande. Client du pipe. Ne linke JAMAIS c
 
 L'interdiction faite à `sidvault-ui`, `sidvault-proxy` et `sidvault` de dépendre de `sidvault-core` est une frontière appliquée par le compilateur, pas une convention.
 
+**Une exception au « aucune I/O » de `sidvault-core`, bornée et vérifiable.** Le module `vault::backup` porte la rotation des sauvegardes, partagée par les deux écrivains du coffre plutôt que dupliquée chez chacun (§4.6). Sa partie décisionnelle est pure comme le reste du crate — elle ne voit que des noms de fichiers et un instant injecté. Sa partie qui lit un répertoire et supprime un fichier est derrière la fonctionnalité Cargo `fs`, **absente par défaut** : `cargo build -p sidvault-core` ne compile pas une ligne de `std::fs`, et seuls `sidvault-cli` et `sidvault-agent` demandent cette fonctionnalité. La propriété reste donc contrôlable en compilant, au lieu d'être affaiblie en une convention.
+
 ---
 
 ## 4. Noyau crypto et format de coffre
@@ -218,7 +220,17 @@ Cette granularité ne protège pas un agent déverrouillé dont la mémoire est 
 
 **Écritures atomiques :** fichier temporaire → `fsync` → renommage atomique. Une coupure en cours de sauvegarde ne peut pas détruire un coffre.
 
-**Sauvegardes automatiques :** à chaque écriture, rotation d'un nombre configurable de copies horodatées du fichier chiffré — dix par défaut, borné par `backup_count` (`docs/j2a-spec.md` §2.6). Les copies sont aussi inexploitables que l'original sans le secret. Protection contre corruption, ransomware et suppression accidentelle.
+**Sauvegardes automatiques :** à chaque écriture, rotation de copies horodatées du fichier chiffré. Les copies sont aussi inexploitables que l'original sans le secret. Protection contre corruption, ransomware et suppression accidentelle.
+
+**Ce que la rotation borne réellement aujourd'hui, et pourquoi c'est de la sécurité.** La rotation est bornée par **deux** limites qui s'appliquent ensemble, la première qui mord décidant : les **dix** sauvegardes les plus récentes, et rien de plus vieux que **quatre-vingt-dix jours**. Le compte seul ne suffisait pas : un coffre écrit une fois par trimestre garderait dix copies couvrant deux ans et demi. Car une sauvegarde reste ouvrable avec les facteurs qui étaient valides à l'instant où elle a été écrite — donc quiconque change son mot de passe maître **parce qu'il a fui** laisse, derrière ce mot de passe, autant de copies complètes et lisibles de son coffre qu'il existe de sauvegardes antérieures. Borner la rotation referme cette fenêtre au bout d'un nombre d'écritures et d'une durée connus ; ce n'est pas du ménage, et la croissance du disque en est la moitié la moins grave.
+
+La purge est **conservatrice par construction** : jamais la sauvegarde la plus récente, jamais rien si le coffre courant est absent ou ne se relit pas — c'est exactement le moment où les sauvegardes sont tout ce qui reste —, jamais un nom qui ne correspond pas au motif exact du `docs/j2a-spec.md` §2.3, analysé plutôt que déduit de l'ordre du répertoire ou des horodatages du système de fichiers, et jamais une écriture de coffre mise en échec parce que le ménage a échoué. Elle passe après que le fichier neuf est en place, jamais avant.
+
+**Implémentation unique**, dans `sidvault_core::vault::backup` : le CLI et l'agent l'appellent tous les deux au lieu d'en porter chacun une copie, comme c'était le cas. La décision — quel fichier peut être détruit — y est du calcul pur avec l'instant courant injecté ; la seule partie qui touche au système de fichiers est derrière la fonctionnalité `fs` du crate, absente par défaut, de sorte que « le noyau ne fait aucune I/O » (§3) reste vérifiable en compilant.
+
+**Ce qui n'est pas encore branché** : `backup_count` (`docs/j2a-spec.md` §2.6) n'est pas lu, aucun `config.toml` n'étant encore chargé. Les deux bornes sont donc les constantes ci-dessus, et le réglage par configuration reste à faire.
+
+**Ce que la rotation ne fait délibérément pas :** les commandes de rotation de facteur ne suppriment pas les sauvegardes antérieures et ne proposent pas de le faire. Elles **disent** que ces copies s'ouvrent encore avec l'ancien facteur et où elles sont. Détruire l'état précédent à l'instant même où le coffre vient d'être réécrit serait le plus mauvais moment imaginable — c'est là que ces copies peuvent être la seule version intacte — et une invite à ce moment-là serait pire encore qu'une suppression silencieuse. Le fait est énoncé, la décision laissée au propriétaire, et la borne ci-dessus s'en charge d'elle-même au fil des écritures suivantes.
 
 **Compteur de génération et ses limites, à énoncer honnêtement.** L'en-tête porte un compteur `generation` (`u32`), incrémenté à chaque sauvegarde et lié cryptographiquement à l'index (`docs/format-svault.md` §6.3). Sans lui, un outil de synchronisation défaillant, l'utilisateur restaurant par erreur la mauvaise des sauvegardes rotatives du §4.6 précédent (dix par défaut), ou un malware local qui ignore ce mécanisme peut faire réapparaître silencieusement un mot de passe déjà changé, ressusciter une entrée supprimée ou faire revivre un keyslot révoqué — toute version historique valide du fichier s'authentifiant, sans lui, aussi bien que la version courante.
 

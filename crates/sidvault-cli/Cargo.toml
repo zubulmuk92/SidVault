@@ -30,7 +30,12 @@ name = "sidvault_cli"
 path = "src/lib.rs"
 
 [dependencies]
-sidvault-core = { path = "../sidvault-core" }
+# `features = ["fs"]` : la rotation bornée des sauvegardes vit dans
+# `sidvault-core` pour que ce CLI et l'agent en partagent une seule
+# implémentation (`sidvault_core::vault::backup`). C'est la seule partie du
+# noyau qui touche un fichier, et elle n'est compilée que parce qu'elle est
+# demandée ici.
+sidvault-core = { path = "../sidvault-core", features = ["fs"] }
 # Protocole du pipe : indispensable au mode agent, où ce binaire est un client
 # de `sidvault-agent` comme un autre. Ce crate ne dépend jamais de
 # `sidvault-core` (frontière imposée par le compilateur, `docs/j2a-spec.md`

@@ -17,7 +17,10 @@ name = "sidvault-agent"
 path = "src/bin/sidvault-agent.rs"
 
 [dependencies]
-sidvault-core = { path = "../sidvault-core" }
+# `features = ["fs"]` : la rotation bornée des sauvegardes vit dans
+# `sidvault-core` (`sidvault_core::vault::backup`), partagée avec
+# `sidvault-cli` au lieu d'être réécrite ici comme elle l'était.
+sidvault-core = { path = "../sidvault-core", features = ["fs"] }
 sidvault-proto = { path = "../sidvault-proto" }
 ciborium.workspace = true
 data-encoding.workspace = true

@@ -3,7 +3,14 @@
 //! Seul module de la crate à connaître la disposition binaire du fichier.
 //! Il n'écrit ni ne lit aucun fichier : les octets entrent et sortent par
 //! des tranches, `sidvault-agent` s'occupant des I/O.
+//!
+//! Une exception, explicite et bornée : [`backup`] porte la rotation des
+//! sauvegardes, partagée par les deux écrivains du coffre. Sa partie
+//! décisionnelle est pure comme le reste ; sa partie qui touche au système de
+//! fichiers n'existe que si la fonctionnalité `fs` est activée, et n'est donc
+//! pas compilée dans le crate par défaut. Voir l'en-tête de ce module.
 
+pub mod backup;
 pub mod blob;
 pub mod header;
 

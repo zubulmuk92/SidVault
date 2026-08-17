@@ -58,6 +58,7 @@ use sidvault_cli::{
 };
 use sidvault_core::encode_recovery_key;
 use sidvault_core::rng::OsRng;
+use sidvault_core::vault::backup::{DEFAULT_MAX_AGE_MS, DEFAULT_MAX_COUNT};
 use sidvault_proto::message::RevealReason;
 use sidvault_proto::response::SecretField;
 
@@ -985,6 +986,8 @@ fn run_change_mot_de_passe(contexte: &Contexte) -> Result<(), CliError> {
         recovery_kit::sheet::identifiant_abrege(issue.vault_id.as_bytes())
     );
     annoncer_la_sauvegarde(&issue.rapport, paths);
+    annoncer_les_sauvegardes_apres_rotation(paths, "l'ancien mot de passe maître");
+    println!();
     println!(
         "Votre fichier-clé et votre clé de récupération sont inchangés : ils ouvrent toujours ce \
          coffre."
@@ -1116,6 +1119,11 @@ fn run_renouveler_cle_de_recuperation(contexte: &Contexte) -> Result<(), CliErro
     println!();
     println!("Clé de récupération remplacée. L'ancienne n'ouvre plus ce coffre.");
     annoncer_la_sauvegarde(&rapport, paths);
+    // Même exposition, même raisonnement que pour le mot de passe maître : une
+    // sauvegarde antérieure s'ouvre encore avec l'ancienne clé de récupération,
+    // qui ouvre le coffre à elle seule.
+    annoncer_les_sauvegardes_apres_rotation(paths, "l'ancienne clé de récupération");
+    println!();
     annoncer_le_sort_du_kit(&issue_du_kit, "La clé de récupération est remplacée");
     println!(
         "Détruisez l'ancienne feuille de récupération : elle ne donne plus accès à rien, mais la \
@@ -1155,6 +1163,73 @@ fn annoncer_la_sauvegarde(rapport: &atomic_write::WriteReport, paths: &VaultPath
             paths.backups_dir().display()
         );
     }
+    if rapport.backups_pruned > 0 {
+        println!(
+            "{} sauvegarde(s) trop ancienne(s) ont été retirées de ce dossier au passage : la \
+             rotation n'en garde que les {DEFAULT_MAX_COUNT} plus récentes, et rien de plus vieux \
+             que {} jours.",
+            rapport.backups_pruned,
+            DEFAULT_MAX_AGE_MS / 86_400_000
+        );
+    }
+}
+
+/// Dit ce que deviennent les sauvegardes existantes après la rotation d'un
+/// facteur de déverrouillage.
+///
+/// # Pourquoi ce message existe
+///
+/// Une sauvegarde reste ouvrable avec les facteurs qui étaient valides à
+/// l'instant où elle a été écrite. Quelqu'un qui change son mot de passe maître
+/// **parce que l'ancien a fui** doit savoir que chaque sauvegarde antérieure au
+/// changement est encore une copie complète et lisible de son coffre derrière
+/// le mot de passe qui a fui. Le taire laisserait croire que la rotation a
+/// refermé quelque chose qu'elle n'a pas refermé.
+///
+/// # Pourquoi rien n'est supprimé ici, et pourquoi ce n'est même pas proposé
+///
+/// **Ne transformez pas ce message en suppression, ni en question.** La
+/// tentation est réelle et elle est fausse pour deux raisons qui tiennent
+/// ensemble :
+///
+/// 1. **Le moment est le pire possible.** L'instant qui suit une réécriture du
+///    coffre est exactement celui où les sauvegardes peuvent être la seule
+///    copie intacte, si quelque chose clochait dans le fichier tout juste
+///    écrit. Les détruire là échangerait une exposition contre une perte
+///    irréversible.
+/// 2. **Une invite serait pire qu'une suppression silencieuse.** Elle
+///    arriverait juste après deux saisies de mot de passe, au moment où son
+///    propriétaire est le moins disponible pour juger, et la réponse « oui »
+///    ne se reprend pas.
+///
+/// Le fait est donc énoncé, le chemin donné, la décision laissée à son
+/// propriétaire — qui peut supprimer ces fichiers lui-même une fois sûr du
+/// coffre réécrit. La rotation bornée
+/// (`sidvault_core::vault::backup`) les fera de toute façon disparaître
+/// d'elle-même au fil des écritures suivantes.
+fn annoncer_les_sauvegardes_apres_rotation(paths: &VaultPaths, ancien_facteur: &str) {
+    println!();
+    println!(
+        "Ce qu'il faut savoir sur vos sauvegardes : celles qui existent déjà s'ouvrent toujours \
+         avec {ancien_facteur}. Elles portent le keyslot d'avant cette opération, que la rotation \
+         n'a réécrit que dans le fichier courant. Elles sont dans {}.",
+        paths.backups_dir().display()
+    );
+    println!(
+        "Si vous avez fait cette rotation parce que ce facteur avait fui, traitez donc ces copies \
+         comme des copies complètes de votre coffre derrière le facteur qui a fui."
+    );
+    println!(
+        "SidVault ne les supprime pas, et ne vous propose pas de le faire : elles sont peut-être la \
+         seule copie intacte si quelque chose clochait dans le fichier qui vient d'être écrit, et \
+         les détruire à l'instant même où le coffre a été réécrit serait le plus mauvais moment \
+         imaginable. À vous de les supprimer quand vous serez sûr du coffre réécrit."
+    );
+    println!(
+        "Sinon, elles partiront d'elles-mêmes : la rotation ne garde que les {DEFAULT_MAX_COUNT} \
+         sauvegardes les plus récentes, et rien de plus vieux que {} jours.",
+        DEFAULT_MAX_AGE_MS / 86_400_000
+    );
 }
 
 /// Lit le nouveau mot de passe maître, deux fois, dans une invite masquée.

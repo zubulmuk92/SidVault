@@ -226,6 +226,17 @@ restauration de sauvegarde, une synchronisation malencontreuse — mais pas un
 attaquant qui sait le remettre à jour. Cette limite est documentée plutôt que
 promise.
 
+**Une sauvegarde vaut les facteurs de son époque, et changer de mot de passe ne
+la reverrouille pas.** Chaque copie dans `backups` porte le keyslot qui était
+le sien quand elle a été écrite : elle s'ouvre donc encore avec le mot de passe
+maître de ce moment-là, même après un `change-mot-de-passe`. C'est pourquoi la
+rotation est **bornée** — dix copies, quatre-vingt-dix jours — plutôt que
+laissée croître : cette borne est ce qui referme la fenêtre, et c'est une
+propriété de sécurité avant d'être un choix de rangement. La commande de
+changement de mot de passe le dit et donne le chemin ; elle ne supprime rien
+d'elle-même, parce que l'instant qui suit une réécriture du coffre est
+précisément celui où ces copies peuvent être la seule version intacte.
+
 ## Construire
 
 Rust 1.97 (fixé par [`rust-toolchain.toml`](rust-toolchain.toml)) et Windows.
@@ -275,7 +286,8 @@ sauvegarder : [`docs/installation.md`](docs/installation.md).
 ## Utiliser
 
 Créer le coffre. Il vit par défaut dans `%LOCALAPPDATA%\SidVault\vault.svault`,
-avec ses sauvegardes dans le sous-dossier `backups`.
+avec ses sauvegardes dans le sous-dossier `backups` — dix au plus, et rien de
+plus vieux que quatre-vingt-dix jours.
 
 ```bash
 sidvault init
@@ -314,6 +326,21 @@ aujourd'hui. Le fichier-clé et la clé de récupération restent valables.
 ```bash
 sidvault change-mot-de-passe
 ```
+
+**Une chose à savoir, que cette commande vous dit aussi en clair : vos
+sauvegardes existantes continuent de s'ouvrir avec l'ANCIEN mot de passe.**
+Elles portent le keyslot d'avant l'opération, qui n'a été réécrit que dans le
+fichier courant. Si vous avez changé de mot de passe parce que l'ancien avait
+fui, ces copies sont donc autant de copies complètes de votre coffre derrière
+le mot de passe qui a fui, dans `backups`.
+
+SidVault ne les supprime pas et ne vous propose pas de le faire, délibérément :
+elles sont peut-être la seule copie intacte si quelque chose clochait dans le
+fichier tout juste réécrit, et les détruire à l'instant même de la réécriture
+serait le plus mauvais moment imaginable. Supprimez-les vous-même quand vous
+serez sûr du coffre réécrit — ou laissez-les partir d'elles-mêmes : la rotation
+ne garde que les **dix** sauvegardes les plus récentes, et rien de plus vieux
+que **quatre-vingt-dix jours**.
 
 Remplacer un kit de récupération perdu :
 
