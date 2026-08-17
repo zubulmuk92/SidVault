@@ -1,0 +1,6 @@
+Nom,Site,Identifiant,SecretMDP,Commentaire,CodeOTP,Classeur
+Service Un,https://service-un.example,ident1,mdp-un,"Commentaire simple",otpauth://totp/ServiceUn?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=6&period=30,Perso
+Service Deux,https://service-deux.example,ident2,mdp-deux,"Commentaire avec, virgule
+et saut de ligne",GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ,Perso
+Sans mot de passe,https://service-trois.example,ident3,,,,Perso
+TOTP casse,https://service-quatre.example,ident4,mdp-quatre,,PAS-DU-BASE32,Perso

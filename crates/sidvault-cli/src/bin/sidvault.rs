@@ -3,12 +3,13 @@
 //! Toute la logique vit dans la bibliothèque `sidvault_cli` ; ce binaire ne
 //! fait que l'analyse des arguments, les invites terminal et l'affichage.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use zeroize::Zeroizing;
 
+use sidvault_cli::commands::import::ImportFormat;
 use sidvault_cli::entry_input::EntryFields;
 use sidvault_cli::errors::CliError;
 use sidvault_cli::paths::VaultPaths;
@@ -18,6 +19,31 @@ use sidvault_cli::{
 };
 use sidvault_core::encode_recovery_key;
 use sidvault_core::rng::OsRng;
+
+/// Miroir de [`ImportFormat`] portant les attributs `clap` : la séparation
+/// entre bibliothèque et couche d'arguments (voir l'en-tête de ce fichier)
+/// interdit à `sidvault_cli` de dépendre de la forme des invites de `clap`.
+#[derive(Clone, Copy, ValueEnum)]
+enum FormatImportArg {
+    Bitwarden,
+    #[value(name = "1password")]
+    OnePassword,
+    Keepass,
+    Chrome,
+    Generique,
+}
+
+impl From<FormatImportArg> for ImportFormat {
+    fn from(a: FormatImportArg) -> Self {
+        match a {
+            FormatImportArg::Bitwarden => ImportFormat::Bitwarden,
+            FormatImportArg::OnePassword => ImportFormat::OnePassword,
+            FormatImportArg::Keepass => ImportFormat::KeePass,
+            FormatImportArg::Chrome => ImportFormat::Chrome,
+            FormatImportArg::Generique => ImportFormat::Generic,
+        }
+    }
+}
 
 /// Gestionnaire de mots de passe SidVault — client direct (jalon J2a).
 #[derive(Parser)]
@@ -92,6 +118,27 @@ enum Commande {
         /// Préfixe d'identifiant ou sous-chaîne de titre, insensible à la casse.
         selecteur: String,
     },
+    /// Importe des entrées depuis l'export d'un autre gestionnaire.
+    ///
+    /// Par défaut, n'est qu'un aperçu : rien n'est écrit tant que
+    /// --appliquer n'est pas passé.
+    Import {
+        /// Format du fichier d'export.
+        #[arg(long = "format", value_enum)]
+        format: FormatImportArg,
+        /// Chemin du fichier d'export à lire.
+        fichier: PathBuf,
+        /// Écrit réellement les entrées dans le coffre (sinon : aperçu seul).
+        #[arg(long = "appliquer")]
+        appliquer: bool,
+        /// Met à jour les entrées en doublon au lieu de les ignorer.
+        #[arg(long = "remplacer")]
+        remplacer: bool,
+        /// Mapping de colonnes pour --format generique, par exemple :
+        /// titre=Title,mot-de-passe=Password,utilisateur=User,url=Url,note=Notes,totp=OTP,dossier=Folder
+        #[arg(long = "colonnes")]
+        colonnes: Option<String>,
+    },
     /// Commande interne : efface le presse-papiers après un délai, si son
     /// contenu n'a pas changé entre-temps. Jamais invoquée directement par
     /// l'utilisateur — voir `sidvault_cli::clipboard`.
@@ -148,6 +195,20 @@ fn run(cli: Cli) -> Result<(), CliError> {
             copier,
         } => run_generate(mots, longueur, copier),
         Commande::Totp { selecteur } => run_totp(&paths, &selecteur),
+        Commande::Import {
+            format,
+            fichier,
+            appliquer,
+            remplacer,
+            colonnes,
+        } => run_import(
+            &paths,
+            format.into(),
+            &fichier,
+            appliquer,
+            remplacer,
+            colonnes,
+        ),
         Commande::ClipboardClear { .. } => unreachable!("traité plus haut"),
     }
 }
@@ -487,5 +548,97 @@ fn run_totp(paths: &VaultPaths, selecteur: &str) -> Result<(), CliError> {
     let maintenant = time_fmt::now_unix_secs();
     let (code, restant) = commands::totp::current(&vault, selecteur, maintenant)?;
     println!("{code} (expire dans {restant}s)");
+    Ok(())
+}
+
+/// `sidvault import` : lit et analyse le fichier avant même de demander le
+/// mot de passe maître — un fichier illisible ou dans le mauvais format
+/// doit être signalé sans qu'un déverrouillage inutile ait eu lieu.
+fn run_import(
+    paths: &VaultPaths,
+    format: ImportFormat,
+    fichier: &Path,
+    appliquer: bool,
+    remplacer: bool,
+    colonnes: Option<String>,
+) -> Result<(), CliError> {
+    let octets = std::fs::read(fichier)
+        .map_err(|e| CliError::ImportUnreadable(format!("{} : {e}", fichier.display())))?;
+
+    let mapping = colonnes
+        .as_deref()
+        .map(commands::import::parse_column_mapping)
+        .transpose()?;
+    let parsed = commands::import::parse(format, &octets, mapping.as_ref())?;
+
+    let mdp = unlock_password_prompt()?;
+    let mut vault = vault_ops::open(paths, mdp.as_bytes())?;
+
+    let plan = commands::import::plan_import(vault.list(), parsed.records);
+
+    println!("Fichier analysé : {}", fichier.display());
+    println!();
+    if !parsed.dropped.is_empty() {
+        println!(
+            "Lignes ignorées ({}), avec leur emplacement dans le fichier source :",
+            parsed.dropped.len()
+        );
+        for d in &parsed.dropped {
+            println!("  {} : {}", d.location, d.reason);
+        }
+        println!();
+    }
+
+    println!("Entrées à ajouter ({}) :", plan.to_add.len());
+    for r in &plan.to_add {
+        println!("  {}", r.title);
+    }
+
+    if !plan.duplicates.is_empty() {
+        println!();
+        if remplacer {
+            println!(
+                "Entrées existantes qui seront remplacées ({}) :",
+                plan.duplicates.len()
+            );
+        } else {
+            println!(
+                "Entrées déjà présentes (même titre, même utilisateur), ignorées ({}). \
+                 Relancez avec --remplacer pour les mettre à jour à la place :",
+                plan.duplicates.len()
+            );
+        }
+        for (r, _) in &plan.duplicates {
+            println!("  {}", r.title);
+        }
+    }
+
+    if !appliquer {
+        println!();
+        println!(
+            "Aperçu seul : rien n'a été modifié dans le coffre. Relancez avec --appliquer pour \
+             importer réellement."
+        );
+        return Ok(());
+    }
+
+    let mut rng = OsRng;
+    let maintenant = time_fmt::now_unix_ms();
+    let resume = commands::import::apply_import(&mut vault, plan, remplacer, maintenant, &mut rng)?;
+    vault_ops::save(paths, &mut vault, &mut rng)?;
+
+    println!();
+    println!(
+        "Import terminé : {} ajoutée(s), {} remplacée(s), {} ignorée(s) en doublon.",
+        resume.added, resume.replaced, resume.skipped_duplicates
+    );
+    println!();
+    println!(
+        "ATTENTION : {} contient des mots de passe en clair. Supprimez ce fichier maintenant — \
+         il se trouve peut-être aussi encore dans votre dossier de téléchargements, et \
+         potentiellement synchronisé dans un service cloud (OneDrive, Google Drive, iCloud...). \
+         SidVault ne le supprime pas lui-même : c'est à vous de le faire.",
+        fichier.display()
+    );
     Ok(())
 }

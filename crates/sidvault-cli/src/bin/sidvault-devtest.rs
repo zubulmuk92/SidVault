@@ -27,14 +27,39 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 
+use sidvault_cli::commands::import::ImportFormat;
 use sidvault_cli::entry_input::EntryFields;
 use sidvault_cli::errors::CliError;
 use sidvault_cli::paths::VaultPaths;
 use sidvault_cli::{argon2_calib, atomic_write, commands, selector, time_fmt, vault_ops};
 use sidvault_core::encode_recovery_key;
 use sidvault_core::rng::OsRng;
+
+/// Voir `FormatImportArg` dans `sidvault.rs` : même raison de dupliquer ce
+/// petit miroir plutôt que de faire dépendre `sidvault_cli` de `clap`.
+#[derive(Clone, Copy, ValueEnum)]
+enum FormatImportArg {
+    Bitwarden,
+    #[value(name = "1password")]
+    OnePassword,
+    Keepass,
+    Chrome,
+    Generique,
+}
+
+impl From<FormatImportArg> for ImportFormat {
+    fn from(a: FormatImportArg) -> Self {
+        match a {
+            FormatImportArg::Bitwarden => ImportFormat::Bitwarden,
+            FormatImportArg::OnePassword => ImportFormat::OnePassword,
+            FormatImportArg::Keepass => ImportFormat::KeePass,
+            FormatImportArg::Chrome => ImportFormat::Chrome,
+            FormatImportArg::Generique => ImportFormat::Generic,
+        }
+    }
+}
 
 #[derive(Parser)]
 #[command(
@@ -105,6 +130,17 @@ enum Commande {
     },
     Totp {
         selecteur: String,
+    },
+    Import {
+        #[arg(long = "format", value_enum)]
+        format: FormatImportArg,
+        fichier: PathBuf,
+        #[arg(long = "appliquer")]
+        appliquer: bool,
+        #[arg(long = "remplacer")]
+        remplacer: bool,
+        #[arg(long = "colonnes")]
+        colonnes: Option<String>,
     },
 }
 
@@ -262,6 +298,49 @@ fn run(cli: Cli) -> Result<(), CliError> {
             let maintenant = time_fmt::now_unix_secs();
             let (code, restant) = commands::totp::current(&vault, &selecteur, maintenant)?;
             println!("{code} (expire dans {restant}s)");
+            Ok(())
+        }
+        Commande::Import {
+            format,
+            fichier,
+            appliquer,
+            remplacer,
+            colonnes,
+        } => {
+            let octets = std::fs::read(&fichier)
+                .map_err(|e| CliError::ImportUnreadable(format!("{} : {e}", fichier.display())))?;
+            let mapping = colonnes
+                .as_deref()
+                .map(commands::import::parse_column_mapping)
+                .transpose()?;
+            let parsed = commands::import::parse(format.into(), &octets, mapping.as_ref())?;
+
+            let mut vault = ouvrir(&paths, &cli.mot_de_passe)?;
+            let plan = commands::import::plan_import(vault.list(), parsed.records);
+
+            println!(
+                "Analyse : {} à ajouter, {} doublon(s), {} ligne(s) ignorée(s).",
+                plan.to_add.len(),
+                plan.duplicates.len(),
+                parsed.dropped.len()
+            );
+            for d in &parsed.dropped {
+                println!("  ignorée — {} : {}", d.location, d.reason);
+            }
+
+            if !appliquer {
+                println!("Aperçu seul (--appliquer absent).");
+                return Ok(());
+            }
+
+            let maintenant = time_fmt::now_unix_ms();
+            let resume =
+                commands::import::apply_import(&mut vault, plan, remplacer, maintenant, &mut rng)?;
+            vault_ops::save(&paths, &mut vault, &mut rng)?;
+            println!(
+                "Import terminé : {} ajoutée(s), {} remplacée(s), {} ignorée(s).",
+                resume.added, resume.replaced, resume.skipped_duplicates
+            );
             Ok(())
         }
     }

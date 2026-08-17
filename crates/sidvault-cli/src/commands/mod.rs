@@ -8,6 +8,7 @@
 pub mod add;
 pub mod edit;
 pub mod generate;
+pub mod import;
 pub mod init;
 pub mod list;
 pub mod remove;

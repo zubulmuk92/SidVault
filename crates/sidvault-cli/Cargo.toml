@@ -36,6 +36,22 @@ rpassword = { workspace = true }
 data-encoding = { workspace = true }
 zeroize = { workspace = true }
 thiserror = { workspace = true }
+# `import` uniquement, ajoutées directement ici plutôt qu'à la table
+# `[workspace.dependencies]` (propriété d'une autre tâche en cours) :
+# - `csv` : les exports 1Password/KeePass/Chrome et le CSV générique doivent
+#   gérer des champs entre guillemets contenant virgule et saut de ligne
+#   (notes, commentaires) — un découpage naïf sur les virgules et les lignes
+#   les corromprait silencieusement. `csv` fournit aussi la position exacte
+#   (numéro de ligne) de chaque enregistrement, y compris ceux qui
+#   s'étendent sur plusieurs lignes de fichier, ce qu'exige le rapport
+#   « chaque ligne rejetée, avec son numéro ».
+# - `serde` / `serde_json` : l'export Bitwarden est un document JSON
+#   imbriqué (items, dossiers, sous-objet `login`) ; l'analyser à la main
+#   par recherche de sous-chaînes serait fragile et bien plus long à
+#   auditer qu'une poignée de structs `#[derive(Deserialize)]`.
+csv = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

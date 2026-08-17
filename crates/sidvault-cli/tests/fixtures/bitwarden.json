@@ -1,0 +1,63 @@
+{
+  "encrypted": false,
+  "folders": [
+    { "id": "f1", "name": "Finances" }
+  ],
+  "items": [
+    {
+      "id": "i1",
+      "folderId": "f1",
+      "type": 1,
+      "name": "Banque Alpha",
+      "notes": "Compte principal",
+      "login": {
+        "username": "chris@exemple.test",
+        "password": "correct-cheval-batterie-agrafe",
+        "totp": "otpauth://totp/Banque?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=6&period=30",
+        "uris": [ { "uri": "https://banque-alpha.example" } ]
+      }
+    },
+    {
+      "id": "i2",
+      "folderId": null,
+      "type": 1,
+      "name": "Courriel",
+      "notes": null,
+      "login": {
+        "username": "chris",
+        "password": "un-autre-mot-de-passe",
+        "totp": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+        "uris": []
+      }
+    },
+    {
+      "id": "i3",
+      "folderId": null,
+      "type": 1,
+      "name": "Sans mot de passe",
+      "login": {
+        "username": "personne",
+        "password": "",
+        "uris": []
+      }
+    },
+    {
+      "id": "i4",
+      "folderId": null,
+      "type": 1,
+      "name": "TOTP invalide",
+      "login": {
+        "username": "x",
+        "password": "un-mot-de-passe",
+        "totp": "!!!pas-du-base32!!!",
+        "uris": []
+      }
+    },
+    {
+      "id": "i5",
+      "type": 3,
+      "name": "Carte bancaire (hors périmètre)",
+      "login": null
+    }
+  ]
+}

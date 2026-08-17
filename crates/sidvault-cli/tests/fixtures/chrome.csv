@@ -1,0 +1,7 @@
+name,url,username,password,totp
+Site Un,https://site-un.example,user1,mdp-un,otpauth://totp/SiteUn?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=6&period=30
+Site Deux,https://site-deux.example,user2,mdp-deux,GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ
+"Site, avec virgule
+et saut de ligne",https://site-cinq.example,user5,mdp-cinq,
+Sans mot de passe,https://site-trois.example,user3,,
+TOTP casse,https://site-quatre.example,user4,mdp-quatre,PAS-DU-BASE32

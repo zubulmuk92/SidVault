@@ -57,6 +57,12 @@ pub enum CliError {
     RemovalNotConfirmed,
     /// `sidvault-devtest` uniquement : `--mot-de-passe` non fourni.
     MissingTestPassword,
+    /// Le fichier d'import ne correspond pas au format annoncé (JSON
+    /// invalide, en-tête CSV attendu absent).
+    ImportUnreadable(String),
+    /// Le mapping `--colonnes` du CSV générique est invalide, ou une colonne
+    /// qu'il désigne est absente du fichier.
+    InvalidColumnMapping(String),
 }
 
 impl fmt::Display for CliError {
@@ -150,6 +156,16 @@ impl fmt::Display for CliError {
                 f,
                 "--mot-de-passe est requis (sidvault-devtest n'a pas de terminal à interroger)."
             ),
+            Self::ImportUnreadable(detail) => write!(
+                f,
+                "le fichier d'import n'a pas pu être interprété comme le format annoncé \
+                 ({detail}). Vérifiez le format choisi avec --format, ou que le fichier est bien \
+                 un export non chiffré."
+            ),
+            Self::InvalidColumnMapping(detail) => write!(
+                f,
+                "le mapping de colonnes --colonnes est invalide ({detail})."
+            ),
         }
     }
 }
@@ -178,6 +194,7 @@ impl CliError {
             Self::VaultCorrupted | Self::VaultUnreadable(_) => 7,
             Self::NoTotp => 8,
             Self::InvalidGeneratorParams | Self::InvalidTotpSecret | Self::EmptyTitle => 9,
+            Self::ImportUnreadable(_) | Self::InvalidColumnMapping(_) => 10,
             Self::VaultNotFound(_)
             | Self::VaultAlreadyExists(_)
             | Self::KeyfileUnreadable(_)

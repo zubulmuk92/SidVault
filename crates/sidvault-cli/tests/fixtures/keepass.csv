@@ -1,0 +1,6 @@
+Group,Title,Username,Password,URL,Notes,TOTP
+Personnel,Site Un,user1,mdp-un,https://site-un.example,"Note simple",otpauth://totp/SiteUn?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=6&period=30
+Personnel/Sous-dossier,Site Deux,user2,mdp-deux,https://site-deux.example,"Note avec, virgule et
+saut de ligne",GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ
+Personnel,Sans mot de passe,user3,,https://site-trois.example,"vide",
+Personnel,TOTP casse,user4,mdp-quatre,https://site-quatre.example,"casse",PAS-DU-BASE32
