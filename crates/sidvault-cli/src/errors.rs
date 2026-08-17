@@ -63,6 +63,25 @@ pub enum CliError {
     /// Le mapping `--colonnes` du CSV générique est invalide, ou une colonne
     /// qu'il désigne est absente du fichier.
     InvalidColumnMapping(String),
+    /// Mode agent : la liaison avec l'agent a échoué **après** la poignée de
+    /// main. Distinct du repli en mode direct, qui n'est pas une erreur : ici
+    /// la commande était déjà en cours et ne peut pas reprendre depuis le
+    /// début sans risquer de rejouer une écriture.
+    AgentTransport(String),
+    /// Mode agent : l'agent a répondu autre chose que ce que cette requête
+    /// attend. Porte le nom de la requête, jamais le contenu de la réponse.
+    AgentUnexpectedResponse(&'static str),
+    /// Mode agent : l'agent ne voit aucun coffre là où il le cherche.
+    AgentNoVault,
+    /// Mode agent : l'agent détient un coffre verrouillé alors que la commande
+    /// exigeait qu'il soit ouvert.
+    AgentVaultLocked,
+    /// Mode agent : la classe de confiance de ce binaire ne l'autorise pas à
+    /// envoyer ce message.
+    AgentClientNotAllowed,
+    /// Mode agent : échec métier renvoyé par l'agent, déjà formulé en français
+    /// et déjà sans secret par le protocole (`sidvault_proto::ErrorKind`).
+    AgentBusiness(String),
 }
 
 impl fmt::Display for CliError {
@@ -166,6 +185,34 @@ impl fmt::Display for CliError {
                 f,
                 "le mapping de colonnes --colonnes est invalide ({detail})."
             ),
+            Self::AgentTransport(detail) => write!(
+                f,
+                "la liaison avec l'agent SidVault s'est interrompue en cours de commande \
+                 ({detail}). Vérifiez que l'agent tourne toujours, puis relancez la commande."
+            ),
+            Self::AgentUnexpectedResponse(requete) => write!(
+                f,
+                "l'agent SidVault a répondu autre chose que ce qu'attendait la requête \
+                 « {requete} ». Cet agent et ce client ne sont probablement pas de la même \
+                 version : relancez-les tous les deux depuis la même compilation."
+            ),
+            Self::AgentNoVault => write!(
+                f,
+                "l'agent SidVault ne voit aucun coffre. Créez-en un avec « sidvault init », puis \
+                 redémarrez l'agent : il ne lit le fichier coffre qu'à son démarrage."
+            ),
+            Self::AgentVaultLocked => write!(
+                f,
+                "le coffre détenu par l'agent SidVault s'est verrouillé entre-temps. Relancez la \
+                 commande : le mot de passe maître sera redemandé une fois."
+            ),
+            Self::AgentClientNotAllowed => write!(
+                f,
+                "l'agent SidVault a refusé cette opération à ce client. Ce n'est pas un problème \
+                 de mot de passe : ce binaire n'a pas la classe de confiance qu'exige cette \
+                 opération."
+            ),
+            Self::AgentBusiness(message) => write!(f, "l'agent SidVault a refusé : {message}"),
         }
     }
 }
@@ -176,11 +223,12 @@ impl CliError {
     /// Code de sortie du processus pour cette erreur.
     ///
     /// Regroupement volontairement plus modeste que la table complète de
-    /// `docs/j2a-spec.md` §6.4, écrite pour un CLI qui parle à un agent
-    /// résident (codes distincts pour « agent injoignable », etc., sans
-    /// objet ici) : ce CLI en mode direct distingue seulement ce qu'un
-    /// script appelant ce binaire a intérêt à discriminer sans analyser le
-    /// texte du message.
+    /// `docs/j2a-spec.md` §6.4 : ce CLI distingue seulement ce qu'un script
+    /// appelant ce binaire a intérêt à discriminer sans analyser le texte du
+    /// message. Les codes déjà attribués ne sont pas renumérotés pour
+    /// accueillir le mode agent — un script existant s'en trouverait cassé
+    /// sans avertissement — mais `3` (« agent injoignable ») et `4` (« coffre
+    /// verrouillé ») reprennent la valeur que la spécification leur donne.
     pub fn exit_code(&self) -> u8 {
         match self {
             Self::StdinNotATerminal
@@ -188,7 +236,10 @@ impl CliError {
             | Self::CreationNotConfirmed
             | Self::RemovalNotConfirmed
             | Self::MissingTestPassword => 2,
-            Self::BadCredentials | Self::NoPasswordKeyslot => 4,
+            Self::AgentTransport(_)
+            | Self::AgentUnexpectedResponse(_)
+            | Self::AgentClientNotAllowed => 3,
+            Self::BadCredentials | Self::NoPasswordKeyslot | Self::AgentVaultLocked => 4,
             Self::SelectorNotFound(_) => 5,
             Self::SelectorAmbiguous(..) => 6,
             Self::VaultCorrupted | Self::VaultUnreadable(_) => 7,
@@ -200,7 +251,33 @@ impl CliError {
             | Self::KeyfileUnreadable(_)
             | Self::Core(_)
             | Self::Io(_)
-            | Self::ClipboardUnavailable(_) => 1,
+            | Self::ClipboardUnavailable(_)
+            | Self::AgentNoVault
+            | Self::AgentBusiness(_) => 1,
+        }
+    }
+
+    /// Traduit une erreur métier de l'agent en erreur du CLI.
+    ///
+    /// `ErrorKind` porte déjà un message français sans secret : les variantes
+    /// qui ont un équivalent exact côté CLI y sont ramenées, pour que
+    /// l'utilisateur lise la même phrase et qu'un script reçoive le même code
+    /// de sortie dans les deux modes. `EntryNotFound` n'en fait pas partie :
+    /// l'agent s'en sert aussi bien pour « cette entrée n'existe pas » que
+    /// pour « ce champ est absent de cette entrée », et seul l'appelant sait
+    /// laquelle des deux il vient de demander (`crate::agent::session`).
+    pub fn from_agent_error(erreur: sidvault_proto::ErrorKind) -> Self {
+        use sidvault_proto::ErrorKind as E;
+        let message = erreur.to_string();
+        match erreur {
+            E::InvalidCredentials => Self::BadCredentials,
+            E::NoVault => Self::AgentNoVault,
+            E::VaultLocked => Self::AgentVaultLocked,
+            E::ClientNotAllowed => Self::AgentClientNotAllowed,
+            E::InvalidGeneratorParams => Self::InvalidGeneratorParams,
+            E::EntryNotFound | E::ProtocolVersionMismatch | E::MalformedFrame | E::Internal => {
+                Self::AgentBusiness(message)
+            }
         }
     }
 }

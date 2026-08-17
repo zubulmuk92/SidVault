@@ -31,6 +31,20 @@ path = "src/lib.rs"
 
 [dependencies]
 sidvault-core = { path = "../sidvault-core" }
+# Protocole du pipe : indispensable au mode agent, où ce binaire est un client
+# de `sidvault-agent` comme un autre. Ce crate ne dépend jamais de
+# `sidvault-core` (frontière imposée par le compilateur, `docs/j2a-spec.md`
+# §5) ; c'est bien `sidvault-cli` qui lie les deux, ce que sa classe de
+# confiance `Terminal` autorise (`docs/design.md` §5.2 point 3).
+#
+# Ce qui n'est **pas** ajouté ici, et délibérément : une dépendance vers
+# `sidvault-agent`. C'est le processus résident, il lie `tokio` et le serveur
+# de pipe, et faire dépendre un client de son serveur inverserait la relation
+# que toute l'architecture existe pour tenir. Les quelques lignes réellement
+# communes (SID de l'utilisateur, forme du nom de pipe) sont donc écrites des
+# deux côtés, avec un test qui épingle la forme exacte — voir
+# `src/agent/sid.rs`.
+sidvault-proto = { path = "../sidvault-proto" }
 clap = { workspace = true }
 rpassword = { workspace = true }
 data-encoding = { workspace = true }
@@ -54,12 +68,19 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
+# `Win32_Security`, `Win32_Security_Authorization` et `Win32_System_Threading`
+# servent uniquement à résoudre le SID de l'utilisateur courant, qui nomme le
+# pipe de l'agent : il est résolu à l'exécution et jamais codé en dur
+# (`docs/j2a-spec.md` §4.1). Voir `src/agent/sid.rs`.
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_System_DataExchange",
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_SystemInformation",
+    "Win32_System_Threading",
     "Win32_Storage_FileSystem",
 ] }
 

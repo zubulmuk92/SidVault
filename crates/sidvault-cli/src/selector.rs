@@ -7,6 +7,14 @@
 //! résout le sélecteur ; zéro ou plusieurs sont chacun un échec explicite —
 //! jamais un choix silencieux du premier résultat sur un objet aussi
 //! sensible qu'un mot de passe.
+//!
+//! **Une seule implémentation pour les deux modes du CLI.** La correspondance
+//! vit dans [`resolve_position`], qui ne connaît que des couples
+//! (identifiant hexadécimal, titre) : le mode direct la nourrit depuis les
+//! métadonnées de `sidvault-core`, le mode agent depuis celles que l'agent
+//! renvoie sur le pipe. Deux résolutions parallèles finiraient par diverger
+//! sur un cas d'ambiguïté, c'est-à-dire précisément là où un choix implicite
+//! serait le plus dommageable.
 
 use std::collections::HashSet;
 
@@ -28,32 +36,33 @@ pub fn id_hex(id: &EntryId) -> String {
     HEXLOWER.encode(id.as_bytes())
 }
 
-/// Résout un sélecteur parmi une liste d'entrées.
+/// Résout un sélecteur parmi des couples (identifiant hexadécimal minuscule
+/// complet, titre), et renvoie la **position** de l'unique correspondance.
 ///
-/// `entries` est parcouru dans l'ordre fourni ; l'ordre du résultat n'a pas
+/// `candidates` est parcouru dans l'ordre fourni ; l'ordre du résultat n'a pas
 /// d'importance, seule compte sa cardinalité.
-pub fn resolve<'a>(
-    entries: &'a [EntryMeta],
+pub fn resolve_position(
+    candidates: &[(String, String)],
     selector: &str,
-) -> Result<&'a EntryMeta, SelectorError> {
+) -> Result<usize, SelectorError> {
     let selector_lower = selector.to_lowercase();
     let looks_like_hex_prefix =
         !selector.is_empty() && selector.chars().all(|c| c.is_ascii_hexdigit());
 
-    let mut vus: HashSet<EntryId> = HashSet::new();
-    let mut matches: Vec<&EntryMeta> = Vec::new();
+    let mut vus: HashSet<usize> = HashSet::new();
+    let mut matches: Vec<usize> = Vec::new();
 
     if looks_like_hex_prefix {
-        for e in entries {
-            if id_hex(&e.id).starts_with(&selector_lower) && vus.insert(e.id) {
-                matches.push(e);
+        for (position, (id, _)) in candidates.iter().enumerate() {
+            if id.starts_with(&selector_lower) && vus.insert(position) {
+                matches.push(position);
             }
         }
     }
 
-    for e in entries {
-        if e.title.to_lowercase().contains(&selector_lower) && vus.insert(e.id) {
-            matches.push(e);
+    for (position, (_, title)) in candidates.iter().enumerate() {
+        if title.to_lowercase().contains(&selector_lower) && vus.insert(position) {
+            matches.push(position);
         }
     }
 
@@ -64,10 +73,23 @@ pub fn resolve<'a>(
             selector.to_owned(),
             matches
                 .iter()
-                .map(|e| (id_hex(&e.id), e.title.clone()))
+                .map(|&position| candidates[position].clone())
                 .collect(),
         )),
     }
+}
+
+/// Résout un sélecteur parmi les métadonnées du noyau (mode direct).
+pub fn resolve<'a>(
+    entries: &'a [EntryMeta],
+    selector: &str,
+) -> Result<&'a EntryMeta, SelectorError> {
+    let candidates: Vec<(String, String)> = entries
+        .iter()
+        .map(|e| (id_hex(&e.id), e.title.clone()))
+        .collect();
+    let position = resolve_position(&candidates, selector)?;
+    Ok(&entries[position])
 }
 
 #[cfg(test)]
@@ -209,5 +231,56 @@ mod tests {
             resolve(&[], "quoi que ce soit"),
             Err(SelectorError::NotFound("quoi que ce soit".to_owned()))
         );
+    }
+
+    // --- Le cœur de la résolution, sans dépendre du type d'entrée : c'est ce
+    // que le mode agent appelle avec les métadonnées venues du pipe. ---
+
+    fn couples() -> Vec<(String, String)> {
+        vec![
+            (
+                "0102030405060708090a0b0c0d0e0f10".to_owned(),
+                "Banque".to_owned(),
+            ),
+            (
+                "aabbccddeeff00112233445566778899".to_owned(),
+                "Courriel".to_owned(),
+            ),
+        ]
+    }
+
+    #[test]
+    fn les_positions_se_resolvent_par_titre_et_par_prefixe() {
+        let c = couples();
+        assert_eq!(resolve_position(&c, "banque").unwrap(), 0);
+        assert_eq!(resolve_position(&c, "COURRIEL").unwrap(), 1);
+        assert_eq!(resolve_position(&c, "01020304").unwrap(), 0);
+        assert_eq!(resolve_position(&c, "AABBCCDD").unwrap(), 1);
+    }
+
+    #[test]
+    fn une_position_ambigue_liste_les_candidats_avec_leur_identifiant_complet() {
+        let mut c = couples();
+        c[1].1 = "Banque secondaire".to_owned();
+        match resolve_position(&c, "banque").unwrap_err() {
+            SelectorError::Ambiguous(_, candidats) => {
+                assert_eq!(candidats.len(), 2);
+                assert!(candidats.iter().all(|(id, _)| id.len() == 32));
+            }
+            autre => panic!("attendu Ambiguous, obtenu {autre:?}"),
+        }
+    }
+
+    #[test]
+    fn une_entree_correspondant_par_les_deux_voies_n_apparait_qu_une_fois() {
+        // Titre égal au préfixe de son propre identifiant : la voie « préfixe
+        // d'identifiant » et la voie « sous-chaîne de titre » désignent la
+        // même position, qui ne doit pas compter deux fois et faire croire à
+        // une ambiguïté.
+        let c = vec![(
+            "0102030405060708090a0b0c0d0e0f10".to_owned(),
+            "0102".to_owned(),
+        )];
+        assert_eq!(resolve_position(&c, "0102").unwrap(), 0);
     }
 }

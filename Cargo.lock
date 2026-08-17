@@ -784,6 +784,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sidvault-core",
+ "sidvault-proto",
  "tempfile",
  "thiserror",
  "windows-sys 0.59.0",
