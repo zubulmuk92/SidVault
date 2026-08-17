@@ -340,6 +340,50 @@ impl UnlockedVault {
         projeter_keyslots(&self.header.keyslots)
     }
 
+    /// Revérifie que les facteurs fournis ouvrent bien la clé de coffre déjà
+    /// tenue par cette instance, sans rien modifier.
+    ///
+    /// Renvoie [`Error::NoMatchingKeyslot`] si aucun keyslot de ce type de
+    /// facteurs n'existe dans ce coffre, et [`Error::IntegrityFailure`] si un
+    /// keyslot de ce type existe mais que les facteurs fournis sont
+    /// incorrects — les deux mêmes issues que [`LockedVault::unlock`], sans
+    /// qu'une troisième ne s'y ajoute.
+    ///
+    /// La comparaison entre la clé obtenue et celle déjà tenue par cette
+    /// instance se fait en temps constant ([`Key`] implémente `PartialEq`
+    /// via `subtle::ConstantTimeEq`, spec §4.4) : ce n'est pas un simple
+    /// constat de succès de l'ouverture AEAD d'un keyslot quelconque du bon
+    /// type, mais une vérification que les facteurs redonnent précisément
+    /// *cette* clé de coffre. La clé candidate ([`Key`], qui implémente
+    /// `ZeroizeOnDrop`) ne survit pas au delà de cette comparaison — comme
+    /// [`Keyslot::unwrap_vault_key`] efface déjà ses copies intermédiaires.
+    ///
+    /// **Décision de politique volontairement absente d'ici** : cette
+    /// méthode n'est câblée ni dans [`change_master_password`](Self::change_master_password)
+    /// ni dans [`remove_keyslot`](Self::remove_keyslot). Décider si l'une de
+    /// ces opérations destructrices doit exiger cette nouvelle preuve plutôt
+    /// que de faire confiance à un coffre déjà déverrouillé est une décision
+    /// de politique d'autorisation, tranchée par l'agent, pas par cette
+    /// bibliothèque.
+    pub fn verify_credentials(&self, credentials: &Credentials) -> Result<()> {
+        let aad_core = self.header.aad_core();
+        let kind = credentials.kind();
+
+        if !self.header.keyslots.iter().any(|s| s.kind == kind) {
+            return Err(Error::NoMatchingKeyslot);
+        }
+
+        for slot in self.header.keyslots.iter().filter(|s| s.kind == kind) {
+            if let Ok(candidate) = slot.unwrap_vault_key(credentials, &aad_core) {
+                if candidate == self.vault_key {
+                    return Ok(());
+                }
+                // `candidate` sort de portée ici et s'efface (ZeroizeOnDrop).
+            }
+        }
+        Err(Error::IntegrityFailure)
+    }
+
     /// Crée l'entrée si son identifiant est inconnu, la remplace sinon.
     pub fn upsert(
         &mut self,
@@ -1225,6 +1269,168 @@ mod tests {
             .any(|i| i.kind == KeyslotKind::Machine && i.label_id == 55));
         assert!(verrouille.has_machine_slot(55));
         assert!(!verrouille.has_machine_slot(999));
+    }
+
+    // --- API 2 : `verify_credentials` -------------------------------------
+
+    #[test]
+    fn verify_credentials_accepte_mot_de_passe_et_fichier_cle_corrects() {
+        let mut rng = TestRng::new(110);
+        let (coffre, _) = nouveau(&mut rng);
+        assert!(coffre.verify_credentials(&creds()).is_ok());
+    }
+
+    #[test]
+    fn verify_credentials_refuse_un_mauvais_mot_de_passe() {
+        let mut rng = TestRng::new(111);
+        let (coffre, _) = nouveau(&mut rng);
+        let mauvais = Credentials::PasswordKeyfile {
+            password: b"un mauvais mot de passe",
+            keyfile: KEYFILE,
+        };
+        assert_eq!(
+            coffre.verify_credentials(&mauvais).unwrap_err(),
+            Error::IntegrityFailure
+        );
+    }
+
+    #[test]
+    fn verify_credentials_refuse_un_mauvais_fichier_cle() {
+        let mut rng = TestRng::new(112);
+        let (coffre, _) = nouveau(&mut rng);
+        let mauvais = Credentials::PasswordKeyfile {
+            password: MDP,
+            keyfile: &[0x99; 32],
+        };
+        assert_eq!(
+            coffre.verify_credentials(&mauvais).unwrap_err(),
+            Error::IntegrityFailure
+        );
+    }
+
+    #[test]
+    fn verify_credentials_accepte_la_cle_de_recuperation() {
+        let mut rng = TestRng::new(113);
+        let (coffre, recuperation) = nouveau(&mut rng);
+        assert!(coffre
+            .verify_credentials(&Credentials::Recovery { key: &recuperation })
+            .is_ok());
+    }
+
+    #[test]
+    fn verify_credentials_accepte_un_secret_machine_existant() {
+        let mut rng = TestRng::new(114);
+        let (mut coffre, _) = nouveau(&mut rng);
+        let machine = Credentials::Machine {
+            password: MDP,
+            machine_secret: &[0xAB; 32],
+        };
+        coffre.add_keyslot(&machine, params(), 1, &mut rng).unwrap();
+        assert!(coffre.verify_credentials(&machine).is_ok());
+    }
+
+    #[test]
+    fn verify_credentials_refuse_un_mauvais_type_de_facteur() {
+        let mut rng = TestRng::new(115);
+        let (coffre, _) = nouveau(&mut rng);
+        // Ce coffre fraîchement créé ne porte aucun slot Machine.
+        let machine = Credentials::Machine {
+            password: MDP,
+            machine_secret: &[0xAB; 32],
+        };
+        assert_eq!(
+            coffre.verify_credentials(&machine).unwrap_err(),
+            Error::NoMatchingKeyslot
+        );
+    }
+
+    #[test]
+    fn verify_credentials_apres_changement_de_mot_de_passe_accepte_le_nouveau_et_refuse_l_ancien() {
+        let mut rng = TestRng::new(116);
+        let (mut coffre, _) = nouveau(&mut rng);
+        coffre
+            .change_master_password(b"le tout nouveau mot de passe", KEYFILE, params(), &mut rng)
+            .unwrap();
+
+        assert!(coffre
+            .verify_credentials(&Credentials::PasswordKeyfile {
+                password: b"le tout nouveau mot de passe",
+                keyfile: KEYFILE,
+            })
+            .is_ok());
+        assert_eq!(
+            coffre.verify_credentials(&creds()).unwrap_err(),
+            Error::IntegrityFailure,
+            "l'ancien mot de passe est encore accepté après changement"
+        );
+    }
+
+    /// Propriété de sécurité centrale : `verify_credentials` doit comparer la
+    /// clé obtenue à celle réellement tenue par cette instance, pas se
+    /// contenter de constater qu'*un* keyslot du bon type s'ouvre. On
+    /// fabrique ici un keyslot étranger qui enveloppe une clé de coffre
+    /// différente de celle du coffre courant — scénario impossible à
+    /// produire par l'API publique, reconstruit en manipulant directement le
+    /// champ privé du header, comme le fait déjà
+    /// `le_changement_de_mot_de_passe_neutralise_tout_ancien_slot` plus haut.
+    /// Si l'implémentation ne comparait pas la clé (en temps constant, via
+    /// `Key: PartialEq`), ce test échouerait.
+    #[test]
+    fn verify_credentials_compare_la_cle_reellement_tenue_pas_seulement_le_succes_aead() {
+        let mut rng = TestRng::new(117);
+        let (mut coffre, _) = nouveau(&mut rng);
+
+        let autre_cle_de_coffre = crate::rng::random_key(&mut rng);
+        let etranger = Credentials::PasswordKeyfile {
+            password: b"mot de passe d'un autre coffre",
+            keyfile: KEYFILE,
+        };
+        let slot_etranger = Keyslot::create(
+            &etranger,
+            &autre_cle_de_coffre,
+            params(),
+            0,
+            &coffre.header.aad_core(),
+            &mut rng,
+        )
+        .unwrap();
+        coffre.header.keyslots.push(slot_etranger);
+
+        assert_eq!(
+            coffre.verify_credentials(&etranger).unwrap_err(),
+            Error::IntegrityFailure,
+            "un keyslot qui s'ouvre mais enveloppe une autre clé de coffre a été accepté"
+        );
+    }
+
+    #[test]
+    fn verify_credentials_ne_mute_rien() {
+        let mut rng = TestRng::new(118);
+        let (mut coffre, _) = nouveau(&mut rng);
+        coffre
+            .upsert(meta(&mut rng, "Test"), &secret("x"), T0, &mut rng)
+            .unwrap();
+
+        let generation_avant = coffre.generation();
+        let liste_avant = coffre.list().to_vec();
+        let keyslots_avant = coffre.header.keyslots.clone();
+
+        let _ = coffre.verify_credentials(&creds());
+        let _ = coffre.verify_credentials(&Credentials::PasswordKeyfile {
+            password: b"un mauvais mot de passe",
+            keyfile: KEYFILE,
+        });
+
+        assert_eq!(coffre.generation(), generation_avant, "generation modifiée");
+        assert_eq!(
+            coffre.list().to_vec(),
+            liste_avant,
+            "liste des entrées modifiée"
+        );
+        assert_eq!(
+            coffre.header.keyslots, keyslots_avant,
+            "les keyslots ont été modifiés"
+        );
     }
 
     #[test]
