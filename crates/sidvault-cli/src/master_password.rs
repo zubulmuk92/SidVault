@@ -24,9 +24,11 @@ use crate::terminal::require_terminal_stdin;
 /// Lit le mot de passe maître une seule fois, masqué.
 pub fn read_once(prompt: &str) -> Result<Zeroizing<String>, CliError> {
     require_terminal_stdin()?;
-    rpassword::prompt_password(prompt)
-        .map(Zeroizing::new)
-        .map_err(|e| CliError::Io(e.to_string()))
+    // L'invite est affichée par `crate::terminal`, jamais par `rpassword` :
+    // voir `read_masked_with_prompt` pour la raison — les accents y seraient
+    // rendus selon la page de codes de la console, et « maître » s'affichait
+    // « ma├«tre » à l'endroit précis où l'on réclame le mot de passe maître.
+    crate::terminal::read_masked_with_prompt(prompt).map(Zeroizing::new)
 }
 
 /// Lit le mot de passe maître deux fois et vérifie qu'elles correspondent —
@@ -34,8 +36,8 @@ pub fn read_once(prompt: &str) -> Result<Zeroizing<String>, CliError> {
 /// verrouillerait le coffre derrière un mot de passe que personne ne connaît.
 pub fn read_with_confirmation(prompt1: &str, prompt2: &str) -> Result<Zeroizing<String>, CliError> {
     require_terminal_stdin()?;
-    let premiere = rpassword::prompt_password(prompt1).map_err(|e| CliError::Io(e.to_string()))?;
-    let seconde = rpassword::prompt_password(prompt2).map_err(|e| CliError::Io(e.to_string()))?;
+    let premiere = crate::terminal::read_masked_with_prompt(prompt1)?;
+    let seconde = crate::terminal::read_masked_with_prompt(prompt2)?;
     if !passwords_match(&premiere, &seconde) {
         return Err(CliError::PasswordConfirmationMismatch);
     }

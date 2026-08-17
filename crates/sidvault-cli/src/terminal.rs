@@ -24,9 +24,33 @@ pub fn require_terminal_stdin() -> Result<(), CliError> {
 /// Affiche une invite sans retour à la ligne, en vidant immédiatement la
 /// sortie — sans quoi elle resterait bloquée dans le tampon jusqu'à la
 /// prochaine ligne complète.
-fn print_prompt(prompt: &str) {
+pub(crate) fn print_prompt(prompt: &str) {
     print!("{prompt}");
     let _ = std::io::stdout().flush();
+}
+
+/// Lit une ligne masquée en affichant l'invite **soi-même**.
+///
+/// **Pourquoi ne pas laisser `rpassword` afficher l'invite.** Sur Windows, la
+/// sortie standard de Rust reconnaît une console et y écrit par
+/// `WriteConsoleW`, donc en UTF-16 : les caractères accentués s'affichent
+/// correctement quelle que soit la page de codes active. `rpassword`, lui,
+/// ouvre la console comme un fichier et y écrit les octets UTF-8 bruts de
+/// l'invite, que la console interprète alors selon sa page de codes — CP850 ou
+/// CP437 par défaut en français. « Nouveau mot de passe maître : » s'affichait
+/// ainsi « mot de passe ma├«tre », et seulement sur les invites masquées,
+/// pendant que le reste du texte passait sans encombre.
+///
+/// Ce n'est pas seulement inélégant : le tout premier texte que lit
+/// l'utilisateur au moment de saisir son mot de passe maître doit être
+/// irréprochable. Une invite abîmée à cet instant précis ressemble à un
+/// programme qui ne maîtrise pas ce qu'il fait — là où il demande justement
+/// qu'on lui confie tous ses secrets.
+///
+/// L'invite passe donc par `print_prompt`, et `rpassword` n'en reçoit aucune.
+pub(crate) fn read_masked_with_prompt(prompt: &str) -> Result<String, CliError> {
+    print_prompt(prompt);
+    rpassword::prompt_password("").map_err(|e| CliError::Io(e.to_string()))
 }
 
 /// Lit une ligne de texte, sans masquage. La fin de ligne est retirée.
@@ -41,9 +65,7 @@ pub fn read_line(prompt: &str) -> Result<String, CliError> {
 /// maître — voir `crate::master_password` pour celui-ci).
 pub fn read_masked(prompt: &str) -> Result<Zeroizing<String>, CliError> {
     require_terminal_stdin()?;
-    rpassword::prompt_password(prompt)
-        .map(Zeroizing::new)
-        .map_err(|e| CliError::Io(e.to_string()))
+    read_masked_with_prompt(prompt).map(Zeroizing::new)
 }
 
 /// Pose une question fermée. Une réponse vide vaut `default_yes`.
