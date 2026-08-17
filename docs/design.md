@@ -424,7 +424,11 @@ Le processus d'effacement compare donc le contenu réel du presse-papiers au tex
 
 ### 7.5 Démarrage, mise à jour, désinstallation
 
-L'agent démarre à l'ouverture de session via une **tâche planifiée au niveau utilisateur** (aucun droit administrateur requis, contrairement à une clé de registre `Run`), et démarre **verrouillé**.
+L'agent démarre à l'ouverture de session via un **raccourci dans le dossier Démarrage de l'utilisateur**, et démarre **verrouillé**.
+
+**Pourquoi ce mécanisme plutôt qu'une tâche planifiée.** Une version antérieure de cette section prescrivait une tâche planifiée au niveau utilisateur, au motif qu'elle éviterait les droits administrateur « contrairement à une clé de registre `Run` ». Ce motif était faux : `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` n'exige pas plus de droits qu'une tâche planifiée, les trois mécanismes fonctionnant sous le seul compte de l'utilisateur. Le critère retenu est donc un autre : **la visibilité**. Un raccourci dans le dossier Démarrage se voit, se lit et se supprime depuis l'Explorateur, sans éditeur de registre ni planificateur de tâches. Pour un outil de sécurité, qu'un propriétaire puisse constater lui-même ce qui se lance avec sa session — et le retirer sans outil spécialisé — vaut mieux qu'un mécanisme plus élégant mais qu'il faut savoir aller chercher.
+
+Le script d'installation n'exige aucun droit administrateur et ne touche jamais le `PATH` de la machine, seulement celui de l'utilisateur.
 
 La fenêtre Tauri est lancée à la demande depuis l'icône de barre système ou un raccourci global ; son processus se termine à la fermeture de la fenêtre.
 

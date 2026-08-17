@@ -47,12 +47,21 @@ Un exécutable en ligne de commande, `sidvault` :
 | `totp` | Code TOTP courant d'une entrée et ses secondes restantes |
 | `import` | Reprise depuis Bitwarden, 1Password, KeePass, Chrome/Edge, ou un CSV quelconque |
 
-Chaque commande vous demande votre mot de passe maître : l'agent résident qui
-gardera la clé en mémoire n'est pas encore livré.
+Et un **agent résident**, `sidvault-agent`, qui garde la clé du coffre en
+mémoire : quand il tourne, le mot de passe maître est demandé une fois par
+déverrouillage au lieu d'une fois par commande. Le CLI le détecte tout seul et
+retombe sur son mode direct s'il est absent — en disant lequel des deux modes
+a servi, jamais en silence.
+
+Deux commandes restent toujours en mode direct, et ce n'est pas un oubli.
+`init` crée le coffre, ce que l'agent ne sait délibérément pas faire. Et
+`edit` d'une entrée dotée d'un générateur TOTP : le protocole ne permet pas de
+relire les paramètres d'un générateur existant, et les réécrire aux valeurs
+standard casserait un générateur importé d'une URI `otpauth://` à huit
+chiffres ou en SHA-256.
 
 ## Ce qui n'est pas encore livré
 
-- **L'agent résident** — d'où le mot de passe maître à retaper chaque fois
 - **L'interface graphique** et l'icône de barre système
 - **L'extension navigateur** et le remplissage automatique
 - **Windows Hello / TPM** pour déverrouiller sans retaper le mot de passe
