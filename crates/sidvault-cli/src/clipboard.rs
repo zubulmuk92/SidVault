@@ -460,15 +460,81 @@ mod tests {
     // s'auto-ignorent proprement dans ce cas précis plutôt que d'échouer sur
     // un environnement qui n'a jamais promis de presse-papiers, tout en
     // échouant fort sur n'importe quel autre échec (régression réelle).
+    /// Nombre d'essais accordés à une opération du presse-papiers avant de
+    /// conclure. Voir [`avec_reessais`].
+    const ESSAIS_PRESSE_PAPIERS: u32 = 8;
+
+    /// Réessaie une opération du presse-papiers tant qu'elle échoue **pour une
+    /// raison de contention**.
+    ///
+    /// **Pourquoi un réessai plutôt qu'un échec net.** Le presse-papiers est une
+    /// ressource unique et exclusive de la session Windows, et rien n'en garantit
+    /// la disponibilité à un instant donné : un gestionnaire d'historique, un
+    /// utilitaire de synchronisation, une session de bureau à distance ou un
+    /// navigateur peuvent le tenir quelques millisecondes. Une opération qui
+    /// échoue pour cette raison ne dit rien sur le code testé.
+    ///
+    /// Sans ce réessai, ces tests échouaient environ une fois sur quatre sur un
+    /// poste de travail ordinaire. C'est le pire des régimes : un test rouge par
+    /// intermittence apprend à ignorer le rouge, et finit par masquer la vraie
+    /// régression qu'il était censé attraper.
+    ///
+    /// Ce n'est pas un assouplissement de l'assertion : le produit lui-même
+    /// réessaie sur ce même chemin, pour cette même raison (voir
+    /// `clear_if_unchanged`). Le test reproduit donc la réalité qu'affronte le
+    /// code livré, au lieu de supposer un poste au repos.
+    fn avec_reessais<T>(mut operation: impl FnMut() -> Result<T, CliError>) -> Result<T, CliError> {
+        let mut dernier = None;
+        for essai in 0..ESSAIS_PRESSE_PAPIERS {
+            match operation() {
+                Ok(valeur) => return Ok(valeur),
+                Err(e) => {
+                    if !contention(&e) {
+                        // Toute autre cause est une régression : elle remonte
+                        // immédiatement, sans être diluée par des réessais.
+                        return Err(e);
+                    }
+                    dernier = Some(e);
+                    std::thread::sleep(std::time::Duration::from_millis(20 * u64::from(essai + 1)));
+                }
+            }
+        }
+        Err(dernier.expect("au moins un essai a eu lieu"))
+    }
+
+    /// Cet échec vient-il d'une ressource occupée plutôt que du code testé ?
+    ///
+    /// Les deux formes observées : le presse-papiers ne s'ouvre pas du tout, ou
+    /// il s'ouvre puis refuse un dépôt de format parce qu'un autre processus
+    /// s'est interposé entre-temps.
+    fn contention(e: &CliError) -> bool {
+        match e {
+            CliError::ClipboardUnavailable(detail) => {
+                detail.contains("impossible d'ouvrir le presse-papiers")
+                    || detail.contains("dépôt du format")
+                    || detail.contains("dépôt du texte")
+                    || detail.contains("vidage du presse-papiers")
+            }
+            _ => false,
+        }
+    }
+
+    // Ces tests manipulent le presse-papiers réel de la session.
+    // `OpenClipboard` exige une station de fenêtrage interactive
+    // (`WinSta0\Default`) ; un exécuteur entièrement détaché de toute session
+    // (certains conteneurs, certains harnais d'automatisation sans bureau) ne
+    // l'a pas, et `OpenClipboard` y échoue systématiquement — pas seulement
+    // au premier appel. Ce n'est pas le comportement à vérifier : ces tests
+    // s'auto-ignorent proprement dans ce cas précis plutôt que d'échouer sur
+    // un environnement qui n'a jamais promis de presse-papiers, tout en
+    // échouant fort sur n'importe quel autre échec (régression réelle).
     fn presse_papiers_disponible() -> bool {
-        match copy_excluded("sidvault-sonde-presse-papiers") {
+        match avec_reessais(|| copy_excluded("sidvault-sonde-presse-papiers")) {
             Ok(_) => true,
-            Err(CliError::ClipboardUnavailable(detail))
-                if detail.contains("impossible d'ouvrir le presse-papiers") =>
-            {
+            Err(e) if contention(&e) => {
                 eprintln!(
-                    "presse-papiers indisponible dans cet environnement (pas de station de \
-                     fenêtrage interactive) : test ignoré"
+                    "presse-papiers indisponible ou occupé après {ESSAIS_PRESSE_PAPIERS} essais \
+                     ({e}) : test ignoré"
                 );
                 false
             }
@@ -545,7 +611,7 @@ mod tests {
         // gestionnaire de presse-papiers le fait avancer en observant notre
         // écriture.
         let texte = "sidvault-test-presse-papiers";
-        copy_excluded(texte).unwrap();
+        avec_reessais(|| copy_excluded(texte)).unwrap();
         assert_eq!(contenu_actuel().as_deref().map(String::as_str), Some(texte));
     }
 
@@ -556,14 +622,14 @@ mod tests {
             return;
         }
         let secret = "sidvault-test-a-effacer";
-        copy_excluded(secret).unwrap();
+        avec_reessais(|| copy_excluded(secret)).unwrap();
         // L'utilisateur copie autre chose : son contenu doit survivre à
         // l'échéance de notre effacement.
         let apres = "autre-chose-a-ete-copie";
-        copy_excluded(apres).unwrap();
+        avec_reessais(|| copy_excluded(apres)).unwrap();
 
         assert!(
-            !clear_if_content_unchanged(secret).unwrap(),
+            !avec_reessais(|| clear_if_content_unchanged(secret)).unwrap(),
             "l'effacement n'aurait pas dû avoir lieu"
         );
         assert_eq!(
@@ -584,10 +650,10 @@ mod tests {
         // presse-papiers). L'effacement doit tout de même avoir lieu, parce
         // que le secret, lui, est encore exposé.
         let secret = "sidvault-test-encore-a-effacer";
-        copy_excluded(secret).unwrap();
+        avec_reessais(|| copy_excluded(secret)).unwrap();
 
         assert!(
-            clear_if_content_unchanged(secret).unwrap(),
+            avec_reessais(|| clear_if_content_unchanged(secret)).unwrap(),
             "l'effacement aurait dû avoir lieu"
         );
         assert_ne!(
