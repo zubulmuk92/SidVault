@@ -27,6 +27,18 @@ fuzz/corpus/*
 fuzz/corpus/parse_vault/*
 !fuzz/corpus/parse_header/
 fuzz/corpus/parse_header/*
+# Les graines des trois cibles suivantes ne s'appellent pas `*.svault` : aucune
+# règle plus bas ne les réattrape, donc leurs ré-exceptions tiennent ici, au
+# plus près de la règle qu'elles annulent, plutôt qu'en fin de fichier.
+!fuzz/corpus/origin_verdict/
+fuzz/corpus/origin_verdict/*
+!fuzz/corpus/origin_verdict/graine-*.txt
+!fuzz/corpus/native_message/
+fuzz/corpus/native_message/*
+!fuzz/corpus/native_message/graine-*.bin
+!fuzz/corpus/decode_frame/
+fuzz/corpus/decode_frame/*
+!fuzz/corpus/decode_frame/graine-*.bin
 
 # IDE
 .vscode/

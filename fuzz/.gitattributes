@@ -1,0 +1,17 @@
+# Les graines du corpus sont des entrées d'analyseur, pas du texte.
+#
+# La règle `* text=auto eol=lf` du `.gitattributes` racine normalise les fins de
+# ligne de tout fichier que Git ne devine pas binaire — et une graine de
+# `origin_verdict` est du texte pur, donc exactement ce cas. Or cette cible
+# découpe son entrée sur les octets `\n` **exactement** : un `\r` surnuméraire
+# cesserait d'être un séparateur pour devenir un caractère de contrôle au milieu
+# d'une origine, et la graine changerait de sens sans que rien ne le signale.
+#
+# Les graines binaires des deux cibles de trame contiennent toutes un octet nul
+# — un préfixe de longueur en a par construction — et Git les devinerait donc
+# binaires de lui-même. Les déclarer quand même évite que cela dépende d'une
+# heuristique.
+#
+# `binary` plutôt que `-text` seul : il ôte aussi le rendu de diff, qui n'a
+# aucun sens sur ces fichiers.
+corpus/** binary

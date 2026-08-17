@@ -88,3 +88,54 @@ jobs:
       - run: cargo install cargo-fuzz --version 0.13.2 --locked
       - run: cargo +nightly fuzz run parse_header -- -max_total_time=60
       - run: cargo +nightly fuzz run parse_vault -- -max_total_time=60
+      # `sidvault-proto` ne lie rien de propre à Windows : le codec du pipe se
+      # fuzze donc ici, avec les deux parseurs du format de fichier. C'est la
+      # cible que `crates/sidvault-proto/src/codec.rs` nomme en tête de module,
+      # sa totalité étant promise « prouvée par fuzzing ».
+      - run: cargo +nightly fuzz run decode_frame -- -max_total_time=60
+
+  # Les deux cibles restantes visent `sidvault_agent::origin` — la défense
+  # anti-hameçonnage — et `sidvault_proxy::trame`, le codec de trame que le
+  # navigateur alimente. Leurs crates lient Win32 **sans conditionnel** et ne se
+  # compilent donc que sous Windows (voir `fuzz/Cargo.toml`), d'où ce second
+  # job : ce n'est pas une duplication du précédent, c'est la seule plateforme
+  # où ces deux cibles existent.
+  #
+  # Même condition de déclenchement et même budget borné que ci-dessus : un pas
+  # de fuzzing sans borne est une construction suspendue, pas une construction
+  # lente.
+  fuzz-smoke-windows:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install cargo-fuzz --version 0.13.2 --locked
+      # Une cible produite par `cargo-fuzz` charge au démarrage
+      # `clang_rt.asan_dynamic-x86_64.dll`. Ce fichier est livré avec les outils
+      # MSVC, donc présent sur l'exécuteur, mais son répertoire n'est pas sur le
+      # `PATH` : sans cette étape la cible meurt en `STATUS_DLL_NOT_FOUND` avant
+      # sa première itération, et rien dans le message ne dit pourquoi. Sur
+      # Linux, la bibliothèque du désinfecteur est dans `rust-std` et la question
+      # ne se pose pas — d'où cette étape ici et nulle part ailleurs.
+      #
+      # `--sanitizer none` n'est pas la porte de sortie qu'il paraît être : sous
+      # MSVC, l'édition de liens de `libfuzzer-sys` échoue alors sur
+      # `__stop___sancov_pcs`, les sections de couverture venant justement de
+      # l'instrumentation du désinfecteur. Il n'est donc pas facultatif ici.
+      #
+      # Le `throw` est délibéré : si l'image de l'exécuteur déplace ce fichier,
+      # mieux vaut un job qui s'arrête en le nommant qu'un job qui échoue plus
+      # loin sur un code d'erreur Windows.
+      - name: Mettre le runtime ASan de MSVC sur le PATH
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem -Path 'C:\Program Files*\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\clang_rt.asan_dynamic-x86_64.dll' -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $dll) {
+            throw "clang_rt.asan_dynamic-x86_64.dll introuvable sous l'installation Visual Studio"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $dll.Directory.FullName
+      - run: cargo +nightly fuzz run origin_verdict -- -max_total_time=60
+      - run: cargo +nightly fuzz run native_message -- -max_total_time=60

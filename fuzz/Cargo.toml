@@ -10,6 +10,23 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 sidvault-core = { path = "../crates/sidvault-core" }
+# Le codec du pipe est indépendant de la plateforme : sa cible se construit et
+# tourne partout, y compris sur les exécuteurs Linux de la CI.
+sidvault-proto = { path = "../crates/sidvault-proto" }
+
+# `sidvault-agent` et `sidvault-proxy` lient Win32 **sans conditionnel** : ils
+# ne se compilent que sous Windows. Les déclarer ici plutôt que dans
+# `[dependencies]` garde le graphe de dépendances vide de ces deux crates
+# ailleurs, sans quoi une simple `cargo fuzz run parse_header` sur Linux —
+# c'est ce que fait la CI — échouerait à compiler des dépendances dont la cible
+# demandée n'a que faire (Cargo construit les dépendances du paquet, pas celles
+# du seul binaire choisi).
+#
+# Les deux cibles concernées se réduisent d'elles-mêmes à un corps vide hors
+# Windows, pour que `cargo fuzz build` reste utilisable partout.
+[target.'cfg(windows)'.dependencies]
+sidvault-agent = { path = "../crates/sidvault-agent" }
+sidvault-proxy = { path = "../crates/sidvault-proxy" }
 
 [[bin]]
 name = "parse_vault"
@@ -20,5 +37,23 @@ doc = false
 [[bin]]
 name = "parse_header"
 path = "fuzz_targets/parse_header.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "origin_verdict"
+path = "fuzz_targets/origin_verdict.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "native_message"
+path = "fuzz_targets/native_message.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "decode_frame"
+path = "fuzz_targets/decode_frame.rs"
 test = false
 doc = false
