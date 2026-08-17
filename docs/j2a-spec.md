@@ -1,9 +1,40 @@
 # SidVault — Spécification du jalon J2a
 
 **Date :** 2026-08-17
-**Statut :** validé, prêt pour le plan d'implémentation
+**Statut : document de planification, en partie dépassé par le code livré.** Voir « Divergences connues » ci-dessous avant de s'y fier.
 **Portée :** `sidvault-agent` hors session de bureau, `sidvault-proto`, client `sidvault` (CLI)
 **Document liant :** `docs/design.md`. En cas de divergence, `docs/design.md` prévaut, sauf sur les points que la présente spécification amende explicitement et qui ont été reportés dans le document liant.
+
+> ## Ce que ce document est, et ce qu'il n'est pas
+>
+> C'est la spécification **telle qu'elle a été écrite avant l'implémentation**.
+> Elle est conservée parce qu'elle explique des choix que le code ne raconte
+> pas — pourquoi une machine à états plutôt qu'un verrou, pourquoi une classe de
+> confiance par capacité. Elle n'a **pas** été réécrite au fil des livraisons.
+>
+> **Là où elle contredit le code, le code a raison**, et `docs/design.md` est le
+> document tenu à jour. Une spécification de jalon périmée qui se lit comme une
+> référence est plus nuisible qu'une spécification absente : on y cherche la
+> vérité et on y trouve une intention abandonnée.
+>
+> ### Divergences connues
+>
+> - **`RequestUnlockWindow` attend l'issue du déverrouillage.** Le §5.2 décrit une
+>   réponse immédiate « demande reçue » qui n'attend pas ; la réponse livrée porte
+>   le résultat. Le tableau des messages le donne encore pour `NotYetSupported`.
+> - **`OriginNotAuthorized` n'existe pas.** Un refus d'origine se rend par
+>   `ClientNotAllowed`, ajouter une variante d'erreur cassant la compilation de
+>   quatre crates qui les épuisent. Les quatre raisons de refus ne sont
+>   distinguées que dans le journal local de l'agent.
+> - **La limitation de débit des tentatives de déverrouillage est livrée**, alors
+>   qu'elle y figure comme différée.
+> - **Le protocole compte plus de messages que ce document n'en énumère** :
+>   `FillCredential` et `RevealTotpConfig` sont arrivés après lui.
+> - **Le tableau des commandes du §6.2** décrit un CLI (`status`, `unlock`,
+>   `lock`, `keyslot list`, `--json`, `--field`) qui n'a jamais été livré sous
+>   cette forme.
+> - **`FillArgs` porte deux origines**, celle du cadre et celle du document de
+>   premier niveau, là où le §5.2 n'en prévoyait qu'une structurée autrement.
 
 ---
 

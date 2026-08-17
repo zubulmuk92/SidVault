@@ -1,9 +1,37 @@
 # SidVault — Spécification du jalon J2b
 
 **Date :** 2026-08-17
-**Statut :** validé, prêt pour le plan d'implémentation — **sous réserve des sondes de la §14**
+**Statut : document de planification, partiellement livré et jamais réécrit.** Voir « État réel » ci-dessous.
 **Portée :** la part de `sidvault-agent` qui exige une session Windows interactive réelle
 **Document liant :** `docs/design.md`. Prérequis : `docs/j2a-spec.md`.
+
+> ## État réel de ce jalon
+>
+> Comme `docs/j2a-spec.md`, ce document est la spécification écrite **avant**
+> l'implémentation, conservée pour son raisonnement et non réécrite au fil des
+> livraisons. **Là où il contredit le code, le code a raison**, et
+> `docs/design.md` est le document tenu à jour.
+>
+> **Livré** : la fenêtre de déverrouillage native, l'icône de barre système, la
+> fenêtre du kit de récupération et son impression, l'agent qui ferme lui-même
+> la console que Windows lui crée.
+>
+> **Non livré, et bloqué sur une mesure** : tout ce qui touche Windows Hello et
+> le TPM. La §14 de ce document énumère des sondes à exécuter sur une machine
+> réelle ; celle qui compte — `ui-policy` — demande si Windows exige un geste
+> Hello pour **chiffrer** avec une clé TPM ou seulement pour **déchiffrer**.
+>
+> Ce n'est pas une formalité. Si un geste est exigé pour chiffrer, l'agent
+> devrait réclamer une empreinte **au moment où l'utilisateur quitte son
+> bureau**, ce qui est absurde, et le verrouillage de session sur clé TPM
+> s'effondre en tant que mécanisme. Or la relecture a établi que c'est la seule
+> défense que ce projet revendique contre un vidage mémoire complet. Une réponse
+> défavorable est donc une ligne du modèle de menace à réécrire, pas une
+> fonctionnalité à ajuster — et c'est pour cela qu'aucune ligne de code Hello
+> n'a été écrite sur la foi d'une hypothèse.
+>
+> Cette sonde exige un geste biométrique ou un code PIN, donc une personne
+> devant la machine. Elle ne peut pas être automatisée.
 
 ---
 
