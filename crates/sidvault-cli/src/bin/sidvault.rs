@@ -732,6 +732,25 @@ fn run_edit_agent(
     let entrees = session.list_entries()?;
     let choisie = &entrees[resoudre_par_l_agent(&entrees, selecteur)?];
 
+    // Une entrée qui possède déjà un générateur TOTP est éditée en mode
+    // direct, même quand l'agent est joignable. La faille est en lecture, pas
+    // en écriture : `TotpDraft` transporte bien le nombre de chiffres, le pas
+    // et la fonction de condensation, mais `RevealSecret { TotpSeed }` ne rend
+    // que la graine — aucun message de cette ossature ne permet de relire les
+    // paramètres d'un générateur existant. Les réécrire aux valeurs standard
+    // casserait un générateur importé d'une URI `otpauth://` à huit chiffres
+    // ou en SHA-256, et l'utilisateur ne le découvrirait qu'au moment de se
+    // connecter, son second facteur déjà perdu. Le mode direct ouvre le
+    // coffre et conserve le générateur tel quel : il coûte une invite de mot
+    // de passe, moins cher qu'un facteur d'authentification à rétablir.
+    if choisie.has_totp {
+        println!(
+            "Cette entrée possède un générateur TOTP : modification en mode direct, pour \
+             conserver ses paramètres d'origine que le protocole de l'agent ne sait pas relire."
+        );
+        return run_edit_direct(contexte, selecteur);
+    }
+
     let mot_de_passe = session
         .reveal(&choisie.id, SecretField::Password, RevealReason::Display)?
         .map(|m| (*m).clone())
@@ -749,31 +768,18 @@ fn run_edit_agent(
         note,
         totp_present: choisie.has_totp,
     };
-    let (champs, totp_laisse_vide) = saisir_edition(&actuel)?;
+    // `totp_laisse_vide` ne sert pas ici : le garde ci-dessus a renvoyé en
+    // mode direct toute entrée possédant déjà un générateur, donc il n'y a
+    // jamais rien à conserver sur ce chemin. Un générateur **nouvellement**
+    // saisi voyage dans `champs.totp_secret` avec ses paramètres complets,
+    // l'écriture ne perdant rien.
+    let (champs, _totp_laisse_vide) = saisir_edition(&actuel)?;
+    debug_assert!(
+        !choisie.has_totp,
+        "une entrée à générateur TOTP ne doit jamais être éditée en mode agent"
+    );
 
-    // Conserver un générateur TOTP existant exige de le renvoyer en entier,
-    // et le protocole n'en rend que la graine : ses paramètres repartent donc
-    // aux valeurs standard. C'est une perte réelle pour une entrée qui n'en
-    // utilisait pas, et elle est dite plutôt que subie.
-    let totp = if totp_laisse_vide && choisie.has_totp {
-        let graine = session.reveal(&choisie.id, SecretField::TotpSeed, RevealReason::Display)?;
-        match graine {
-            Some(graine) => {
-                eprintln!(
-                    "Avertissement : le générateur TOTP a été conservé avec les paramètres \
-                     standard (6 chiffres, 30 s, SHA-1). Le protocole de l'agent n'en transporte \
-                     que la graine, jamais ses paramètres d'origine : si ce générateur en \
-                     utilisait d'autres, ressaisissez son URI otpauth:// pour les rétablir."
-                );
-                Some(agent::session::totp_draft_conserve(&graine))
-            }
-            None => None,
-        }
-    } else {
-        None
-    };
-
-    let id = session.update_entry(&choisie.id, champs, totp)?;
+    let id = session.update_entry(&choisie.id, champs, None)?;
     println!("Entrée modifiée : {id}");
     Ok(())
 }

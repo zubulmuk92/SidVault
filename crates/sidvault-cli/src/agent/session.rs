@@ -32,13 +32,6 @@ use crate::errors::CliError;
 use crate::keyfile;
 use crate::paths::VaultPaths;
 
-/// Nombre de chiffres d'un générateur TOTP reconstruit faute de mieux.
-const TOTP_DIGITS_PAR_DEFAUT: u8 = 6;
-/// Pas d'un générateur TOTP reconstruit faute de mieux, en secondes.
-const TOTP_PERIODE_PAR_DEFAUT: u32 = 30;
-/// Fonction de condensation d'un générateur TOTP reconstruit faute de mieux.
-const TOTP_ALGORITHME_PAR_DEFAUT: &str = "sha1";
-
 /// Session ouverte avec l'agent : une connexion vérifiée, poignée de main
 /// faite.
 pub struct AgentSession {
@@ -360,26 +353,17 @@ fn totp_draft_depuis_config(config: &TotpConfig) -> TotpDraft {
     }
 }
 
-/// Reconstruit un générateur TOTP à conserver tel quel lors d'une édition,
-/// à partir de la seule graine que l'agent sait rendre.
-///
-/// **Ce que cette fonction perd, et pourquoi elle le dit.** `RevealSecret`
-/// avec `TotpSeed` ne rend que la graine en Base32 ; le nombre de chiffres, le
-/// pas et la fonction de condensation ne sont portés par aucun message de
-/// cette ossature du protocole — `EntrySummary` n'expose qu'un booléen
-/// `has_totp`. Une entrée conservée par ce chemin repart donc avec les
-/// paramètres standard, ce qui change réellement le générateur d'une entrée
-/// qui n'en utilisait pas (import d'une URI `otpauth://` à huit chiffres, ou à
-/// pas de soixante secondes). L'appelant doit le dire à l'utilisateur : c'est
-/// une dégradation, et `docs/design.md` en interdit la version silencieuse.
-pub fn totp_draft_conserve(graine_base32: &str) -> TotpDraft {
-    TotpDraft {
-        secret_base32: SecretText::new(graine_base32.to_owned()),
-        digits: TOTP_DIGITS_PAR_DEFAUT,
-        period_secs: TOTP_PERIODE_PAR_DEFAUT,
-        algorithm: TOTP_ALGORITHME_PAR_DEFAUT.to_owned(),
-    }
-}
+// Il n'existe volontairement **aucune** fonction reconstruisant un générateur
+// TOTP à partir de la seule graine. `RevealSecret { TotpSeed }` ne rend que
+// celle-ci : le nombre de chiffres, le pas et la fonction de condensation d'un
+// générateur existant ne sont relisibles par aucun message de cette ossature.
+// Les remplacer par les valeurs standard casserait un générateur importé d'une
+// URI `otpauth://` à huit chiffres ou en SHA-256, et son propriétaire ne le
+// découvrirait qu'au moment de se connecter. `sidvault edit` renvoie donc en
+// mode direct toute entrée dotée d'un générateur, plutôt que d'appeler une
+// telle fonction en avertissant : un avertissement ne répare pas un second
+// facteur perdu. `TotpDraft` reste utilisé en écriture — un générateur
+// nouvellement saisi voyage avec ses paramètres complets.
 
 #[cfg(test)]
 mod tests {
@@ -442,15 +426,6 @@ mod tests {
             draft_depuis_champs(None, mauvais),
             Err(CliError::InvalidTotpSecret)
         ));
-    }
-
-    #[test]
-    fn un_generateur_conserve_repart_avec_les_parametres_standard() {
-        let conserve = totp_draft_conserve("GEZDGNBVGY3TQOJQ");
-        assert_eq!(conserve.digits, TOTP_DIGITS_PAR_DEFAUT);
-        assert_eq!(conserve.period_secs, TOTP_PERIODE_PAR_DEFAUT);
-        assert_eq!(conserve.algorithm, TOTP_ALGORITHME_PAR_DEFAUT);
-        assert_eq!(conserve.secret_base32.expose(), "GEZDGNBVGY3TQOJQ");
     }
 
     #[test]
