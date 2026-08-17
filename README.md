@@ -92,13 +92,33 @@ Cette clé **ne peut pas être réaffichée plus tard** : le coffre n'en conserv
 que le keyslot qu'elle ouvre, jamais la clé. Imprimez la feuille ou recopiez-la
 avant de confirmer la création — c'est ce que la confirmation atteste.
 
+Une **icône de barre système**, portée par l'agent, qui dit d'un coup d'œil si
+le coffre est verrouillé et offre de le déverrouiller, de le verrouiller ou
+d'ouvrir la fenêtre. Elle réapparaît d'elle-même après un redémarrage de
+l'Explorateur, qui emporte sinon toutes les icônes de la zone de notification.
+
+Et une **extension pour Chrome et Edge**, avec son relais `sidvault-proxy` :
+liste des entrées correspondant à l'onglet, remplissage sur geste explicite
+seulement, et proposition d'enregistrer un identifiant à la soumission d'un
+formulaire.
+
+Elle ne demande que **deux** permissions — `nativeMessaging` et `activeTab` —
+et n'a, elle non plus, aucun champ de mot de passe maître. Elle ne peut pas
+énumérer vos secrets : le message qui révèle une entrée lui est fermé. Un
+remplissage passe par un message dédié auquel l'agent ne répond que si
+l'origine de l'entrée correspond **exactement** à celle de la page, et il
+refuse un formulaire situé dans une iframe d'origine tierce même quand cette
+iframe correspond — c'est le cas où vous croyez confier vos identifiants au
+site que vous voyez.
+
 ## Ce qui n'est pas encore livré
 
-- **L'icône de barre système**
-- **L'extension navigateur** et le remplissage automatique
 - **Windows Hello / TPM** pour déverrouiller sans retaper le mot de passe
 - **Le remplacement d'un kit de récupération perdu** : tirer une nouvelle clé
   et réemballer son keyslot
+- **Changer le mot de passe maître**
+- **L'édition d'une entrée à générateur TOTP depuis la fenêtre ou l'extension**,
+  faute d'un message qui relise les paramètres d'un générateur existant
 
 ## Conception cryptographique
 
@@ -135,7 +155,11 @@ Il vaut mieux savoir où s'arrête un outil de sécurité que le croire complet.
 inexploitable sans le mot de passe maître et le fichier-clé.
 
 **Protège contre** le hameçonnage, dans la mesure où le remplissage sera lié à
-l'origine du site plutôt qu'à son apparence — à livrer avec l'extension.
+l'origine du site plutôt qu'à son apparence. La décision est prise par l'agent,
+jamais par l'extension : un site contrefait peut imiter l'apparence de votre
+banque, il ne peut pas se faire passer pour son origine. Reste que cette défense
+ne vaut que pour les identifiants que vous laissez SidVault remplir — elle ne
+vous protège pas d'avoir tapé un mot de passe à la main sur la fausse page.
 
 **Ne protège pas** contre un logiciel malveillant qui tourne déjà sous votre
 compte pendant que le coffre est déverrouillé. Un code qui s'exécute avec vos
@@ -182,12 +206,28 @@ cargo test --workspace
 
 ## Installer
 
-Un script PowerShell, sans droits administrateur : il copie les exécutables
-dans `%LOCALAPPDATA%\Programs\SidVault`, ajoute ce répertoire au `PATH` de
-l'utilisateur et fait démarrer l'agent à l'ouverture de session.
+Un script PowerShell, sans droits administrateur : il copie les quatre
+exécutables — le CLI, l'agent, la fenêtre et le relais de l'extension — dans
+`%LOCALAPPDATA%\Programs\SidVault`, ajoute ce répertoire au `PATH` de
+l'utilisateur, fait démarrer l'agent à l'ouverture de session, et déclare le
+relais auprès de Chrome et d'Edge.
+
+Les quatre doivent vivre dans **le même répertoire** : l'agent n'accorde sa
+confiance qu'aux binaires situés sous sa propre racine, et un relais installé
+ailleurs se verrait fermer la connexion sans explication.
 
 ```powershell
 .\scripts\install.ps1
+```
+
+Pour que le remplissage fonctionne, l'extension doit aussi être chargée non
+empaquetée et son identifiant transmis au script — voir
+[`docs/extension.md`](docs/extension.md). Sans cet identifiant, la liste
+d'autorisation du relais reste **vide** : rien n'est relayé, ce qui est la
+direction sûre.
+
+```powershell
+.\scripts\install.ps1 -ExtensionId <identifiant lu dans chrome://extensions>
 ```
 
 Passez `-WhatIf` pour voir ce qu'il ferait sans qu'il le fasse.
