@@ -342,17 +342,22 @@ fn run_show(paths: &VaultPaths, selecteur: &str, afficher: bool) -> Result<(), C
             println!("Mot de passe : {mdp_entree}");
         }
         (Some(mdp_entree), false) => match clipboard::copy_excluded(mdp_entree) {
-            Ok(_) => {
-                println!(
+            // L'effacement est programmé **avant** d'être annoncé : annoncer
+            // d'abord ferait lire à l'utilisateur une promesse, puis son
+            // démenti. Le démenti part sur la sortie standard comme la
+            // promesse qu'il corrige, et non sur la sortie d'erreur, pour
+            // qu'il ne disparaisse pas quand la sortie est redirigée.
+            Ok(_) => match clipboard::schedule_clear(mdp_entree) {
+                Ok(()) => println!(
                     "Mot de passe copié dans le presse-papiers (effacement automatique dans {}s).",
                     clipboard::CLEAR_AFTER_SECS
-                );
-                if let Err(e) = clipboard::schedule_clear(mdp_entree) {
-                    eprintln!(
-                        "Avertissement : l'effacement automatique n'a pas pu être programmé ({e})."
-                    );
-                }
-            }
+                ),
+                Err(e) => println!(
+                    "Mot de passe copié dans le presse-papiers, mais son effacement \
+                     automatique n'a pas pu être programmé ({e}) : videz le presse-papiers \
+                     vous-même après usage."
+                ),
+            },
             Err(e) => {
                 eprintln!("Avertissement : {e}. Utilisez --afficher pour le voir directement.")
             }
@@ -532,17 +537,18 @@ fn run_generate(
 
     if copier {
         match clipboard::copy_excluded(&valeur) {
-            Ok(_) => {
-                println!(
+            // Même ordre que pour `show` : programmer, puis annoncer ce qui
+            // est effectivement vrai.
+            Ok(_) => match clipboard::schedule_clear(&valeur) {
+                Ok(()) => println!(
                     "Copié dans le presse-papiers (effacement automatique dans {}s).",
                     clipboard::CLEAR_AFTER_SECS
-                );
-                if let Err(e) = clipboard::schedule_clear(&valeur) {
-                    eprintln!(
-                        "Avertissement : l'effacement automatique n'a pas pu être programmé ({e})."
-                    );
-                }
-            }
+                ),
+                Err(e) => println!(
+                    "Copié dans le presse-papiers, mais l'effacement automatique n'a pas \
+                     pu être programmé ({e}) : videz le presse-papiers vous-même après usage."
+                ),
+            },
             Err(e) => {
                 eprintln!("Avertissement : {e}. Impression à la place.");
                 println!("{}", *valeur);

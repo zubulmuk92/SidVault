@@ -414,6 +414,14 @@ Ce dernier point est critique : `VirtualLock` protège du fichier d'échange, ma
 
 Effacement automatique après 20 secondes. Les données copiées sont marquées avec les formats `ExcludeClipboardContentFromMonitorProcessing` et `CanIncludeInClipboardHistory=0`, sans quoi l'historique du presse-papiers de Windows — et sa synchronisation cloud si elle est active — archiverait les mots de passe en clair.
 
+**Échec fermé à la pose des marqueurs.** Le texte entre dans le presse-papiers avant que ses marqueurs d'exclusion puissent y être posés : l'ordre est imposé par Win32. Si leur pose échoue, le presse-papiers est vidé immédiatement et l'appelant reçoit une erreur. Un secret déposé sans ses marqueurs serait archivé par l'historique de Windows et synchronisé vers le cloud, c'est-à-dire pire qu'un secret non copié.
+
+**L'effacement se décide sur le contenu, jamais sur le numéro de séquence.** Il serait tentant de n'effacer que si `GetClipboardSequenceNumber` n'a pas bougé depuis la copie, afin de ne pas détruire ce que l'utilisateur aurait copié entre-temps. Ce compteur est inutilisable pour cela : tout moniteur de presse-papiers — gestionnaire d'historique, utilitaire de synchronisation, session RDP — le fait avancer en réagissant à notre propre écriture, sans que le contenu change. Mesuré sur une machine de développement ordinaire, il avait déjà changé lors de la relecture suivant immédiatement la copie. Un tel verrou ne se déclencherait donc presque jamais, et l'effacement automatique n'aurait été qu'une promesse.
+
+Le processus d'effacement compare donc le contenu réel du presse-papiers au texte attendu, et n'efface qu'en cas d'égalité exacte. Il obtient ce texte par le **tube d'entrée standard** du processus détaché, jamais par sa ligne de commande : sous Windows, la ligne de commande d'un processus est lisible par tout processus du même utilisateur (`Win32_Process.CommandLine`), et un condensat du secret y serait tout aussi attaquable hors ligne.
+
+**Si l'effacement ne peut pas être programmé**, l'utilisateur en est averti dans le même message que la copie, et sur le même flux — l'annonce n'est jamais émise avant que la programmation ait réussi. Rien n'est effacé sur une information incomplète : détruire un contenu que l'on n'a pas pu identifier ferait perdre à l'utilisateur ce qu'il venait de copier.
+
 ### 7.5 Démarrage, mise à jour, désinstallation
 
 L'agent démarre à l'ouverture de session via une **tâche planifiée au niveau utilisateur** (aucun droit administrateur requis, contrairement à une clé de registre `Run`), et démarre **verrouillé**.
