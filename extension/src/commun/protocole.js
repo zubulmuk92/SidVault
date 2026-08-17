@@ -135,6 +135,23 @@ const TEXTES_ECHEC = Object.freeze({
   "onglet-sans-page": "Aucune page joignable dans cet onglet.",
   "aucun-champ": "Aucun champ d'identifiant ni de mot de passe trouvé sur cette page.",
   "entree-inconnue": "Cette entrée n'existe pas ou plus.",
+
+  // Codes émis par le relais lui-même (`crates/sidvault-proxy/`). Sans eux, ces
+  // pannes tombaient sur la phrase générique de `texteEchec`, qui dit
+  // seulement « pour une raison que cette extension ne sait pas nommer » — or
+  // chacune de celles-ci a une cause précise et une action précise, et « le
+  // relais est là mais l'agent ne tourne pas » ne se répare pas comme
+  // « l'extension n'est pas autorisée ».
+  "agent-absent":
+    "L'agent SidVault ne tourne pas. Lancez-le depuis l'icône de la barre système, ou ouvrez une fenêtre SidVault : rien n'est rempli tant qu'il n'écoute pas.",
+  "agent-refuse":
+    "L'agent a refusé le relais : son empreinte ne figure pas au manifeste. Cela arrive après une recompilation — redémarrez l'agent pour qu'il rebalaie son répertoire.",
+  "appelant-refuse":
+    "Le relais a refusé cet appel : l'identifiant de cette extension n'est pas dans la liste d'autorisation du manifeste d'hôte natif. Relancez le script d'installation avec l'identifiant lu dans chrome://extensions.",
+  "pont-incompatible":
+    "Le relais et cette extension ne parlent pas la même version du pont. Réinstallez les deux ensemble.",
+  "reponse-trop-grande":
+    "La réponse dépassait la taille maximale d'un message et a été refusée plutôt que lue.",
 });
 
 /** Libellés français des `ErrorKind` de l'agent (`crates/sidvault-proto/src/response.rs`). */

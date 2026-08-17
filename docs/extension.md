@@ -184,7 +184,8 @@ Les structures de `sidvault-proto` sont la référence ; ce qui suit est le JSON
 que le relais aura à traduire, champ par champ.
 
 ```json
-FillCredential → { "origin": "https://exemple.fr", "id": "0102…0f10" }
+FillCredential → { "origin": "https://exemple.fr",
+                   "top_origin": "https://exemple.fr", "id": "0102…0f10" }
                ← { "kind": "Secret", "field": "Password",
                    "value": "<mot de passe>", "username": "camille" | null }
 
@@ -195,8 +196,18 @@ CreateEntry    → { "id": null, "kind": "Login", "title": "exemple.fr",
                    "username": "camille" | null, "urls": ["https://exemple.fr"],
                    "folder": null, "tags": [],
                    "secret": { "password": "…", "note": null, "totp": null } }
-               ← { "kind": "EntrySaved", "id": "0102…0f10" }
+               ← { "kind": "EntrySaved", "entry_id": "0102…0f10" }
 ```
+
+**`entry_id`, et non `id`, et ce n'est pas cosmétique.** Une rédaction
+antérieure nommait ce champ `id`. Or `id` est déjà pris au niveau de la trame du
+pont : c'est l'identifiant de corrélation par lequel `transport.js` rattache une
+réponse à la requête qui l'attend. Les deux ne peuvent pas posséder le même nom
+— et c'est la corrélation qui gagne, sans quoi la réponse serait tout simplement
+inacheminable. L'identifiant de l'entrée créée voyage donc sous `entry_id`.
+Aucun code ne lisait ni l'un ni l'autre au moment où l'écart a été constaté,
+donc rien n'était cassé ; c'est exactement le genre de collision qui ne se
+manifeste que le jour où quelqu'un s'y fie.
 
 La réponse à `FillCredential` est `Response::Secret(RevealedSecret)`, la même
 qu'à `RevealSecret`, avec `username` renseigné pour ce message-là seulement — pas
@@ -241,17 +252,31 @@ précisant que c'est une probabilité, au lieu de rendre le texte général de
 `ClientNotAllowed` (« l'agent refuse cette opération à une extension »), qui
 serait faux ici.
 
-### Ce que l'agent ne peut pas encore vérifier, et que l'extension applique donc seule
+### L'interdiction des iframes tierces est appliquée des deux côtés
 
-`FillCredential` ne porte aucun champ où dirait qu'un formulaire se trouve dans
-une iframe : `sidvault_agent::origin` le note explicitement et n'applique donc
-pas `docs/design.md` §6.2 point 4. **Aujourd'hui, l'interdiction de remplir dans
-une iframe d'origine tierce est appliquée par l'extension, et par elle seule.**
-Le §6 dit exactement comment. C'est une garde côté navigateur, donc plus faible
-qu'une décision d'agent ; elle est réelle — elle repose sur la politique de même
-origine du navigateur, pas sur du code de ce projet — mais elle disparaît si
-l'extension est compromise. La combler exige un champ de plus sur `FillArgs`,
-demandé au §12.
+**Ce paragraphe disait le contraire, et il avait cessé d'être vrai.** Il
+énonçait que `FillCredential` ne portait aucun champ où dire qu'un formulaire se
+trouve dans une iframe, et que l'interdiction du §6.2 point 4 de
+`docs/design.md` reposait donc sur l'extension seule.
+
+`FillArgs` porte désormais **deux** origines : `origin`, celle du cadre qui
+contient le formulaire, et `top_origin`, celle du document de premier niveau —
+celle que l'utilisateur lit dans sa barre d'adresse. L'agent refuse dès qu'elles
+diffèrent, avant même de comparer aux URLs enregistrées, et le refus est nommé
+`FillRefusal::ThirdPartyFrame` dans son journal.
+
+La garde de l'extension **reste en place** et n'est pas devenue redondante. Elle
+évite d'émettre une demande qui serait refusée, ce qui est une correction et non
+une défense : une requête qu'on n'aurait jamais dû envoyer est un défaut même
+quand elle est rejetée. Mais elle n'est plus la seule barrière, et c'est la
+différence qui compte — une extension compromise ne peut plus remplir dans une
+iframe tierce en se contentant de sauter sa propre vérification.
+
+L'extension calcule `top_origin` dans son service worker, depuis l'URL de
+l'onglet, et jamais depuis un contenu que la page contrôle. `origin`, lui, ne
+peut venir que du cadre lui-même. Une `top_origin` absente est **refusée** par
+l'agent, jamais supposée égale à celle du cadre : la supposer offrirait le
+contournement consistant à omettre le champ.
 
 ### Ce qui n'est jamais envoyé
 
@@ -476,7 +501,12 @@ en obtient un.
 
 S'y ajoute, du côté de l'extension, une raison qui n'existe pas côté agent : elle
 n'a pas le droit d'envoyer un domaine enregistrable pré-calculé
-(`docs/design.md` §7.1), et `FillArgs` n'a d'ailleurs aucun champ où l'écrire.
+(`docs/design.md` §7.1), et `FillArgs` n'a aucun champ où l'écrire. La
+distinction tient à ceci : `FillArgs` transporte des **faits** observables par
+le navigateur — l'origine du cadre, celle du document de premier niveau — et
+jamais une **conclusion** calculée par le client. L'agent accepte les premiers
+comme des affirmations à vérifier ; il n'accepterait pas la seconde, qui
+déplacerait la décision de sécurité vers le composant le plus exposé.
 
 Quatre règles de `origin.rs` ont été reprises telles quelles dans l'extension,
 pour qu'elle ne propose pas ce que l'agent refusera ni l'inverse : égalité exacte
@@ -710,11 +740,9 @@ addition au protocole ou un composant qui n'existe pas.
 - **Un champ `origin` sur `ListEntries`**, pour que le filtrage ait lieu côté
   agent plutôt que sous les yeux de la classe `Browser`, qui reçoit aujourd'hui
   l'inventaire complet des métadonnées du coffre (§3).
-- **De quoi appliquer `docs/design.md` §6.2 point 4 côté agent** : `FillArgs` n'a
-  aucun champ où dire qu'un formulaire est dans une iframe, donc la règle des
-  iframes tierces n'est appliquée que par l'extension (§6). Un champ le disant —
-  et l'agent refusant de servir dès lors qu'il est vrai — déplacerait la décision
-  du côté qui a autorité.
+- ~~**De quoi appliquer `docs/design.md` §6.2 point 4 côté agent.**~~ **Fait** :
+  `FillArgs` porte `top_origin` en plus de `origin`, et l'agent refuse dès que
+  les deux diffèrent. La décision est passée du côté qui a autorité.
 - **`OpenDesktopWindow`**, ou le motif généralisé que `docs/j2b-spec.md` §16
   point 8 envisage.
 - **L'amendement de `docs/design.md` §6.2 point 1** : exactitude ou domaine

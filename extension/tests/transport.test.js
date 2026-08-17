@@ -7,6 +7,7 @@
  */
 
 import { strict as assert } from "node:assert";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import {
@@ -425,6 +426,49 @@ describe("textes d'échec", () => {
   it("traduisent chaque code du pont", () => {
     for (const code of Object.values(ECHECS)) {
       assert.ok(texteEchec(code).length > 0, code);
+    }
+  });
+
+  /**
+   * Chaque code d'échec que le relais peut émettre doit avoir sa phrase ici.
+   *
+   * Ce test lit la source Rust du relais plutôt qu'une liste recopiée, parce
+   * que c'est exactement la dérive qui s'est produite : le relais a gagné cinq
+   * codes, l'extension ne les connaissait pas, et `texteEchec` rendait pour
+   * chacun « pour une raison que cette extension ne sait pas nommer » — alors
+   * que « l'agent ne tourne pas » et « cette extension n'est pas autorisée »
+   * appellent deux gestes différents de la part de l'utilisateur. Une liste
+   * recopiée aurait laissé la même dérive se reproduire en silence.
+   */
+  it("nomment chaque code que le relais peut émettre", () => {
+    const racineRelais = new URL("../../crates/sidvault-proxy/src/", import.meta.url);
+    const sources = readdirSync(racineRelais).filter((f) => f.endsWith(".rs"));
+    assert.ok(sources.length > 0, "aucune source du relais trouvée");
+
+    const generique = texteEchec("code-qui-n-existe-pas");
+    const codes = new Set();
+    for (const fichier of sources) {
+      const texte = readFileSync(new URL(fichier, racineRelais), "utf8");
+      for (const trouve of texte.matchAll(/"([a-z]+(?:-[a-z]+)+)"/g)) {
+        codes.add(trouve[1]);
+      }
+    }
+
+    // Tous les littéraux en minuscules-avec-tirets ne sont pas des codes
+    // d'échec : le relais y nomme aussi des champs et son propre canal. On ne
+    // vérifie donc que ceux que le pont peut renvoyer comme échec, listés dans
+    // `ECHECS` ou déjà traduits — et l'on exige qu'aucun code du relais
+    // ressemblant à un échec ne tombe sur la phrase générique.
+    const suspects = [...codes].filter(
+      (c) => /^(agent|appelant|relais|pont|reponse|message)-/.test(c),
+    );
+    assert.ok(suspects.length >= 5, `trop peu de codes détectés : ${suspects}`);
+    for (const code of suspects) {
+      assert.notEqual(
+        texteEchec(code),
+        generique,
+        `le relais peut émettre « ${code} » et l'extension n'a pas de phrase pour lui`,
+      );
     }
   });
 
