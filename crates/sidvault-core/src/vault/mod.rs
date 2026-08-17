@@ -21,6 +21,52 @@ use crate::secret::Key;
 use blob::{open_index, seal_index, EntryRecord};
 use header::Header;
 
+/// Projection non secrète d'un keyslot, consultable sans déverrouiller le
+/// coffre (`LockedVault::keyslots`) ou sur un coffre déjà déverrouillé
+/// (`UnlockedVault::keyslots`).
+///
+/// Chaque champ ci-dessous est déjà en clair dans l'en-tête du fichier
+/// `.svault` (`docs/format-svault.md` §2, §3) : `kind`, les paramètres
+/// Argon2 et `label_id` n'ont jamais été chiffrés, qu'on détienne ou non les
+/// facteurs de déverrouillage. Cette structure ne fait donc que les exposer
+/// sous une forme pratique pour l'appelant — elle ne révèle rien de plus à
+/// un attaquant qui ne détiendrait que le fichier. `argon2` est inclus pour
+/// que l'appelant puisse décider s'il doit recalibrer les paramètres sur la
+/// machine courante.
+///
+/// **Aucun champ secret ne doit jamais être ajouté à cette structure.** Le
+/// sel, le nonce et la clé de coffre enveloppée (`wrapped`) doivent rester
+/// exclusivement portés par [`Keyslot`] (`crate::keyslot`), jamais recopiés
+/// ici : c'est précisément la garantie que documente ce commentaire, et
+/// qu'une revue doit vérifier avant d'accepter un nouveau champ sur ce type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyslotInfo {
+    /// Position du keyslot dans le fichier. Utilisable directement comme
+    /// argument de [`UnlockedVault::remove_keyslot`].
+    pub index: usize,
+    /// Méthode de déverrouillage portée par ce slot.
+    pub kind: KeyslotKind,
+    /// Identifiant de machine pour un slot [`KeyslotKind::Machine`], zéro
+    /// pour tout autre type.
+    pub label_id: u64,
+    /// Paramètres Argon2id de ce slot, absents pour un slot
+    /// [`KeyslotKind::Recovery`].
+    pub argon2: Option<Argon2Params>,
+}
+
+fn projeter_keyslots(keyslots: &[Keyslot]) -> Vec<KeyslotInfo> {
+    keyslots
+        .iter()
+        .enumerate()
+        .map(|(index, slot)| KeyslotInfo {
+            index,
+            kind: slot.kind,
+            label_id: slot.label_id,
+            argon2: slot.argon2,
+        })
+        .collect()
+}
+
 /// Coffre lu depuis un fichier, encore chiffré.
 #[derive(Debug, Clone)]
 pub struct LockedVault {
@@ -79,6 +125,17 @@ impl LockedVault {
     /// Types de keyslots présents, dans l'ordre du fichier.
     pub fn keyslot_kinds(&self) -> Vec<KeyslotKind> {
         self.header.keyslots.iter().map(|s| s.kind).collect()
+    }
+
+    /// Énumère les keyslots de ce coffre sans le déverrouiller.
+    ///
+    /// Chaque [`KeyslotInfo`] ne porte que des champs déjà en clair dans
+    /// l'en-tête (voir sa documentation) : cette méthode ne révèle rien
+    /// qu'un attaquant tenant le fichier ne connaisse déjà. `index`
+    /// correspond à la position attendue par
+    /// [`UnlockedVault::remove_keyslot`] une fois le coffre déverrouillé.
+    pub fn keyslots(&self) -> Vec<KeyslotInfo> {
+        projeter_keyslots(&self.header.keyslots)
     }
 
     /// Compteur de génération porté par ce fichier.
@@ -266,6 +323,21 @@ impl UnlockedVault {
     pub fn reveal(&self, id: &EntryId) -> Result<EntrySecret> {
         let record = self.records.get(id).ok_or(Error::EntryNotFound)?;
         record.open(&self.vault_key, &self.header.aad_core())
+    }
+
+    /// Énumère les keyslots de ce coffre.
+    ///
+    /// Chaque [`KeyslotInfo`] ne porte que des champs déjà en clair dans
+    /// l'en-tête (voir sa documentation) : cette méthode ne révèle rien de
+    /// plus que ce qu'un attaquant tenant le fichier connaît déjà. `index`
+    /// est directement l'argument attendu par
+    /// [`remove_keyslot`](Self::remove_keyslot) — sans lui, un appelant
+    /// devrait lire les types de keyslots avant déverrouillage et transporter
+    /// ce vecteur à travers `unlock` (qui consomme `self`), en espérant que
+    /// les positions restent valides, ce qu'un `add_keyslot` entre-temps
+    /// romprait.
+    pub fn keyslots(&self) -> Vec<KeyslotInfo> {
+        projeter_keyslots(&self.header.keyslots)
     }
 
     /// Crée l'entrée si son identifiant est inconnu, la remplace sinon.
@@ -1008,6 +1080,151 @@ mod tests {
         octets.extend_from_slice(&[0u8; TAG_LEN - 1]);
 
         assert_eq!(LockedVault::parse(&octets).unwrap_err(), Error::Malformed);
+    }
+
+    // --- API 1 : `KeyslotInfo` / `keyslots()` -----------------------------
+
+    #[test]
+    fn keyslots_de_locked_vault_correspond_au_header_dans_l_ordre() {
+        let mut rng = TestRng::new(102);
+        let (mut coffre, _) = nouveau(&mut rng);
+        coffre
+            .add_keyslot(
+                &Credentials::Machine {
+                    password: MDP,
+                    machine_secret: &[7u8; 32],
+                },
+                params(),
+                5,
+                &mut rng,
+            )
+            .unwrap();
+        let octets = coffre.serialize(&mut rng).unwrap();
+        let verrouille = LockedVault::parse(&octets).unwrap();
+
+        let infos = verrouille.keyslots();
+        assert_eq!(infos.len(), verrouille.header.keyslots.len());
+        for (i, (info, slot)) in infos
+            .iter()
+            .zip(verrouille.header.keyslots.iter())
+            .enumerate()
+        {
+            assert_eq!(info.index, i);
+            assert_eq!(info.kind, slot.kind);
+            assert_eq!(info.label_id, slot.label_id);
+            assert_eq!(info.argon2, slot.argon2);
+        }
+    }
+
+    #[test]
+    fn keyslots_de_unlocked_vault_correspond_au_header_dans_l_ordre() {
+        let mut rng = TestRng::new(103);
+        let (mut coffre, _) = nouveau(&mut rng);
+        coffre
+            .add_keyslot(
+                &Credentials::Machine {
+                    password: MDP,
+                    machine_secret: &[7u8; 32],
+                },
+                params(),
+                5,
+                &mut rng,
+            )
+            .unwrap();
+
+        let infos = coffre.keyslots();
+        assert_eq!(infos.len(), coffre.header.keyslots.len());
+        for (i, (info, slot)) in infos.iter().zip(coffre.header.keyslots.iter()).enumerate() {
+            assert_eq!(info.index, i);
+            assert_eq!(info.kind, slot.kind);
+            assert_eq!(info.label_id, slot.label_id);
+            assert_eq!(info.argon2, slot.argon2);
+        }
+    }
+
+    #[test]
+    fn l_index_de_keyslots_est_utilisable_directement_avec_remove_keyslot() {
+        let mut rng = TestRng::new(104);
+        let (mut coffre, _) = nouveau(&mut rng);
+        let machine = Credentials::Machine {
+            password: MDP,
+            machine_secret: &[0xAB; 32],
+        };
+        coffre
+            .add_keyslot(&machine, params(), 42, &mut rng)
+            .unwrap();
+
+        let position_machine = coffre
+            .keyslots()
+            .iter()
+            .find(|i| i.kind == KeyslotKind::Machine)
+            .unwrap()
+            .index;
+
+        coffre.remove_keyslot(position_machine).unwrap();
+        assert!(
+            !coffre
+                .keyslots()
+                .iter()
+                .any(|i| i.kind == KeyslotKind::Machine),
+            "le slot Machine désigné par son index n'a pas été retiré"
+        );
+    }
+
+    #[test]
+    fn keyslots_reste_correct_apres_add_keyslot() {
+        let mut rng = TestRng::new(105);
+        let (mut coffre, _) = nouveau(&mut rng);
+        assert_eq!(coffre.keyslots().len(), 2);
+
+        coffre
+            .add_keyslot(
+                &Credentials::Machine {
+                    password: MDP,
+                    machine_secret: &[9u8; 32],
+                },
+                params(),
+                77,
+                &mut rng,
+            )
+            .unwrap();
+
+        let infos = coffre.keyslots();
+        assert_eq!(infos.len(), 3);
+        let ajoute = infos.last().unwrap();
+        assert_eq!(ajoute.index, 2);
+        assert_eq!(ajoute.kind, KeyslotKind::Machine);
+        assert_eq!(ajoute.label_id, 77);
+        assert_eq!(ajoute.argon2, Some(params()));
+    }
+
+    #[test]
+    fn keyslots_est_coherent_avec_keyslot_kinds_et_has_machine_slot() {
+        let mut rng = TestRng::new(106);
+        let (mut coffre, _) = nouveau(&mut rng);
+        coffre
+            .add_keyslot(
+                &Credentials::Machine {
+                    password: MDP,
+                    machine_secret: &[3u8; 32],
+                },
+                params(),
+                55,
+                &mut rng,
+            )
+            .unwrap();
+        let octets = coffre.serialize(&mut rng).unwrap();
+        let verrouille = LockedVault::parse(&octets).unwrap();
+
+        let infos = verrouille.keyslots();
+        let kinds_depuis_infos: Vec<KeyslotKind> = infos.iter().map(|i| i.kind).collect();
+        assert_eq!(kinds_depuis_infos, verrouille.keyslot_kinds());
+
+        assert!(infos
+            .iter()
+            .any(|i| i.kind == KeyslotKind::Machine && i.label_id == 55));
+        assert!(verrouille.has_machine_slot(55));
+        assert!(!verrouille.has_machine_slot(999));
     }
 
     #[test]

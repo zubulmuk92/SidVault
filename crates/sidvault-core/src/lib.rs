@@ -25,4 +25,4 @@ pub use error::{Error, Result};
 pub use keyslot::{Credentials, KeyslotKind};
 pub use recovery::{encode_recovery_key, parse_recovery_key, RecoveryKey};
 pub use secret::{Key, SecretBytes, SecretVec};
-pub use vault::{LockedVault, UnlockedVault};
+pub use vault::{KeyslotInfo, LockedVault, UnlockedVault};
