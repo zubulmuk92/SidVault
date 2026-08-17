@@ -28,6 +28,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+#[cfg(feature = "devtest")]
+use std::sync::Arc;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use zeroize::Zeroizing;
@@ -40,8 +42,8 @@ use sidvault_cli::entry_input::EntryFields;
 use sidvault_cli::errors::CliError;
 use sidvault_cli::paths::VaultPaths;
 use sidvault_cli::{
-    agent, argon2_calib, atomic_write, clipboard, commands, master_password, selector, terminal,
-    time_fmt, vault_ops,
+    agent, argon2_calib, atomic_write, clipboard, commands, master_password, recovery_kit,
+    selector, terminal, time_fmt, vault_ops,
 };
 use sidvault_core::encode_recovery_key;
 use sidvault_core::rng::OsRng;
@@ -121,6 +123,34 @@ struct Cli {
     #[cfg(feature = "devtest")]
     #[arg(long = "mot-de-passe-de-test", global = true, hide = true)]
     mot_de_passe_de_test: Option<String>,
+
+    /// Écrit une capture `PrintWindow` de la fenêtre du kit dans ce fichier.
+    ///
+    /// **Compilé hors du binaire livré**, comme `--mot-de-passe-de-test` et
+    /// pour la même raison : une fenêtre Win32 ne se clique pas depuis un
+    /// script, et sans cette option « la fenêtre du kit affiche bien la clé, le
+    /// code QR et le coffre » resterait une affirmation sans transcription.
+    /// L'image obtenue porte le kit en clair : elle n'a de sens que contre un
+    /// coffre temporaire (`sidvault_cli::recovery_kit::devtest`).
+    #[cfg(feature = "devtest")]
+    #[arg(long = "kit-capture", global = true, hide = true)]
+    kit_capture: Option<PathBuf>,
+
+    /// Geste à effectuer sur la fenêtre du kit : `rien`, ou `annuler-dialogue`
+    /// (ouvre la vraie boîte de dialogue d'impression et l'annule). Voir
+    /// `--kit-capture` pour la raison d'être de ces options.
+    #[cfg(feature = "devtest")]
+    #[arg(long = "kit-action", global = true, hide = true)]
+    kit_action: Option<String>,
+
+    /// Écrit dans ce fichier le rendu de la feuille **à la résolution d'une
+    /// page A4 à 300 points par pouce**, par le même appel de dessin que celui
+    /// que reçoit le contexte de périphérique de l'imprimante. C'est ce qui
+    /// permet de contrôler la sortie imprimée — et d'y décoder le code QR —
+    /// sans mettre du papier dans une imprimante. Voir `--kit-capture`.
+    #[cfg(feature = "devtest")]
+    #[arg(long = "kit-rendu-impression", global = true, hide = true)]
+    kit_rendu_impression: Option<PathBuf>,
 
     #[command(subcommand)]
     commande: Commande,
@@ -217,6 +247,19 @@ struct Contexte {
     /// Voir `Cli::mot_de_passe_de_test` : absent du binaire livré.
     #[cfg(feature = "devtest")]
     mot_de_passe_de_test: Option<String>,
+    /// Voir `Cli::kit_capture` : absent du binaire livré.
+    #[cfg(feature = "devtest")]
+    kit_capture: Option<PathBuf>,
+    /// Voir `Cli::kit_action` : absent du binaire livré.
+    #[cfg(feature = "devtest")]
+    kit_action: Option<String>,
+    /// Voir `Cli::kit_rendu_impression` : absent du binaire livré.
+    #[cfg(feature = "devtest")]
+    kit_rendu_impression: Option<PathBuf>,
+    /// Levé par le point d'accroche de vérification quand ses gestes sont
+    /// faits. Absent du binaire livré.
+    #[cfg(feature = "devtest")]
+    kit_pilote_termine: Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn main() -> ExitCode {
@@ -233,6 +276,12 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<(), CliError> {
     #[cfg(feature = "devtest")]
     let mot_de_passe_de_test = cli.mot_de_passe_de_test.clone();
+    #[cfg(feature = "devtest")]
+    let kit_capture = cli.kit_capture.clone();
+    #[cfg(feature = "devtest")]
+    let kit_action = cli.kit_action.clone();
+    #[cfg(feature = "devtest")]
+    let kit_rendu_impression = cli.kit_rendu_impression.clone();
 
     let Cli {
         coffre,
@@ -271,10 +320,18 @@ fn run(cli: Cli) -> Result<(), CliError> {
         instance_tag: instance_tag.unwrap_or_default(),
         #[cfg(feature = "devtest")]
         mot_de_passe_de_test,
+        #[cfg(feature = "devtest")]
+        kit_capture,
+        #[cfg(feature = "devtest")]
+        kit_action,
+        #[cfg(feature = "devtest")]
+        kit_rendu_impression,
+        #[cfg(feature = "devtest")]
+        kit_pilote_termine: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };
 
     match commande {
-        Commande::Init => run_init(&contexte.paths),
+        Commande::Init => run_init(&contexte),
         Commande::List => run_list(&contexte),
         Commande::Show {
             selecteur,
@@ -595,7 +652,17 @@ fn saisir_edition(actuel: &ValeursActuelles) -> Result<(EntryFields, bool), CliE
 /// message qui puisse lui faire créer un coffre, et la création reste le rôle
 /// de ce binaire. C'est aussi ce qui explique que l'agent doive être redémarré
 /// après un `init` : il ne lit le fichier coffre qu'à son démarrage.
-fn run_init(paths: &VaultPaths) -> Result<(), CliError> {
+///
+/// # Le kit de récupération vient avant la confirmation
+///
+/// La séquence est : préparer le coffre en mémoire, **faire apparaître le kit**
+/// dans une fenêtre native, demander la confirmation tapée, et n'écrire
+/// qu'ensuite. La confirmation atteste donc « je détiens ce kit », pas « j'ai
+/// vu défiler du texte » : la fenêtre reste ouverte pendant qu'elle est tapée,
+/// et rien n'est écrit sur disque avant qu'elle ne soit correcte
+/// (`docs/design.md` §4.8, §7.2 état « Création en attente »).
+fn run_init(contexte: &Contexte) -> Result<(), CliError> {
+    let paths = &contexte.paths;
     if paths.vault().exists() {
         return Err(CliError::VaultAlreadyExists(paths.vault().to_path_buf()));
     }
@@ -614,41 +681,83 @@ fn run_init(paths: &VaultPaths) -> Result<(), CliError> {
     );
     println!();
 
-    let mdp = master_password::read_with_confirmation(
-        "Nouveau mot de passe maître : ",
-        "Confirmez le mot de passe maître : ",
-    )?;
+    let mdp = lire_mot_de_passe_maitre_de_creation(contexte)?;
 
     let mut rng = OsRng;
     let maintenant = time_fmt::now_unix_ms();
     let prepared = commands::init::prepare(mdp.as_bytes(), argon2, maintenant, &mut rng)?;
+    drop(mdp);
+
+    let kit = recovery_kit::Kit::etablir(
+        &prepared.recovery_key,
+        &prepared.keyfile_bytes,
+        prepared.vault.vault_id().as_bytes(),
+        maintenant,
+    )?;
+    rendre_le_kit_pour_impression(contexte, &kit);
+    let mut poignee = recovery_kit::afficher(kit, pilote_du_kit(contexte));
 
     println!();
-    println!("=== KIT DE RÉCUPÉRATION — À TRANSCRIRE MAINTENANT SUR UN SUPPORT PAPIER ===");
+    println!("=== KIT DE RÉCUPÉRATION ===");
     println!();
-    println!("{}", *encode_recovery_key(&prepared.recovery_key));
+    if poignee.attendre_l_apparition(std::time::Duration::from_secs(10)) {
+        println!(
+            "Une fenêtre SidVault affiche votre kit de récupération : la clé, le code QR du \
+             fichier-clé, et le coffre auquel ils appartiennent."
+        );
+        println!(
+            "Imprimez-la depuis cette fenêtre, ou recopiez la clé à la main sur du papier. Elle \
+             reste affichée pendant que vous confirmez ci-dessous."
+        );
+        println!(
+            "Cette clé ne sera plus jamais réaffichée : le coffre n'en garde que de quoi la \
+             vérifier, jamais la clé elle-même."
+        );
+    } else {
+        // Repli : sans fenêtre, la clé doit rester lisible quelque part, même
+        // au prix de l'historique du terminal — la perdre serait bien pire.
+        println!(
+            "La fenêtre du kit n'a pas pu s'ouvrir sur cette machine. La clé est donc affichée \
+             ici, faute de mieux :"
+        );
+        println!();
+        println!("{}", *encode_recovery_key(&prepared.recovery_key));
+        println!();
+        println!(
+            "ATTENTION : l'historique de ce terminal contient maintenant cette clé en clair. \
+             Recopiez-la sur du papier, puis fermez cette fenêtre de terminal."
+        );
+        println!(
+            "Cette clé ne sera plus jamais réaffichée : le coffre n'en garde que de quoi la \
+             vérifier, jamais la clé elle-même."
+        );
+    }
     println!();
-    println!("ATTENTION :");
-    println!("  - Cette clé ne sera plus jamais réaffichée par SidVault : c'est le seul");
-    println!("    moyen de récupérer ce coffre si vous perdez le mot de passe maître ET");
-    println!("    le fichier-clé.");
-    println!("  - Transcrivez-la immédiatement sur un support physique, rangé hors ligne.");
-    println!("  - L'historique (scrollback) de ce terminal contient maintenant cette clé");
-    println!("    en clair. Fermez cette fenêtre une fois la transcription terminée.");
-    println!();
+
+    attendre_le_pilote_du_kit(contexte);
 
     let confirmation = terminal::read_line(&format!(
-        "Tapez « {} » pour confirmer la création du coffre : ",
+        "Tapez « {} » pour attester que vous détenez ce kit — imprimé ou recopié — et créer le \
+         coffre : ",
         commands::init::CONFIRMATION_TOKEN
     ))?;
     if !commands::init::confirmation_matches(&confirmation) {
+        // La fenêtre se referme avec la poignée : rien n'a été écrit, et le
+        // coffre préparé disparaît avec le processus.
         return Err(CliError::CreationNotConfirmed);
     }
+
+    poignee.demander_fermeture();
+    // Borné : une boîte de dialogue d'impression encore ouverte tient le fil de
+    // la fenêtre dans sa boucle modale, et attendre sans fin donnerait un
+    // programme figé sans un mot.
+    let issue = poignee.attendre_au_plus(std::time::Duration::from_secs(60));
 
     commands::init::commit(paths, prepared, &mut rng)?;
     println!();
     println!("Coffre créé : {}", paths.vault().display());
     println!("Fichier-clé écrit : {}", paths.keyfile().display());
+    annoncer_le_sort_du_kit(&issue);
     println!(
         "Conservez le fichier-clé séparément du coffre : lui seul, avec le mot de passe \
          maître, ouvre ce coffre sur cette machine."
@@ -658,6 +767,139 @@ fn run_init(paths: &VaultPaths) -> Result<(), CliError> {
          démarrage."
     );
     Ok(())
+}
+
+/// Dit ce qu'il est advenu du kit, sans jamais laisser croire qu'il a été
+/// imprimé quand il ne l'a pas été.
+///
+/// `None` : la fenêtre n'était pas refermée au bout du délai, donc l'issue de
+/// l'impression n'est pas connue. Ce cas se dit, il ne se devine pas — et il ne
+/// se range surtout pas du côté « imprimé ».
+fn annoncer_le_sort_du_kit(issue: &Option<recovery_kit::KitOutcome>) {
+    let Some(issue) = issue else {
+        println!(
+            "Kit de récupération : la fenêtre du kit est encore ouverte — probablement derrière \
+             une boîte de dialogue d'impression. L'état de l'impression n'est donc pas connu : \
+             vérifiez la feuille sortie de l'imprimante, et fermez la fenêtre quand vous aurez \
+             fini."
+        );
+        return;
+    };
+    if issue.imprime() {
+        println!(
+            "Kit de récupération : envoyé à l'imprimante. Vérifiez que la feuille est lisible, \
+             puis rangez-la hors ligne."
+        );
+        return;
+    }
+    println!(
+        "Kit de récupération : AUCUNE IMPRESSION N'A ABOUTI. Le coffre est créé, mais votre seul \
+         exemplaire de la clé de récupération est celui que vous venez de recopier à la main."
+    );
+    if let Some(raison) = issue.dernier_echec() {
+        println!("  Dernière tentative d'impression : {raison}");
+    }
+    println!(
+        "  Si vous ne l'avez pas recopiée, ce coffre n'a pas de kit de récupération : personne, \
+         éditeur compris, ne pourra le rouvrir sans le mot de passe maître et le fichier-clé."
+    );
+}
+
+/// Lit le mot de passe maître de création, deux fois, dans une invite masquée.
+///
+/// Même règle et même exception de vérification que
+/// [`lire_mot_de_passe_maitre`] : la branche `devtest` n'existe pas dans le
+/// binaire livré, où seule une invite masquée d'un vrai terminal est acceptée.
+fn lire_mot_de_passe_maitre_de_creation(
+    contexte: &Contexte,
+) -> Result<Zeroizing<String>, CliError> {
+    #[cfg(feature = "devtest")]
+    if let Some(valeur) = &contexte.mot_de_passe_de_test {
+        return Ok(Zeroizing::new(valeur.clone()));
+    }
+    let _ = contexte;
+    master_password::read_with_confirmation(
+        "Nouveau mot de passe maître : ",
+        "Confirmez le mot de passe maître : ",
+    )
+}
+
+/// Rend la feuille à la résolution d'une page imprimée, si un harnais de
+/// vérification l'a demandé. Sans la fonctionnalité `devtest`, ne fait rien —
+/// **le binaire livré n'écrit jamais le kit dans un fichier**
+/// (`sidvault_cli::recovery_kit::draw`).
+fn rendre_le_kit_pour_impression(contexte: &Contexte, kit: &recovery_kit::Kit) {
+    #[cfg(feature = "devtest")]
+    if let Some(chemin) = &contexte.kit_rendu_impression {
+        // A4 à 300 points par pouce : 8,27 × 11,69 pouces.
+        match recovery_kit::devtest::rendre_pour_impression(kit, 2_480, 3_508, chemin) {
+            Ok(()) => eprintln!(
+                "[pilote-kit] rendu d'impression écrit dans {}",
+                chemin.display()
+            ),
+            Err(raison) => eprintln!("[pilote-kit] rendu d'impression impossible : {raison}"),
+        }
+    }
+    #[cfg(not(feature = "devtest"))]
+    {
+        let _ = (contexte, kit);
+    }
+}
+
+/// Point d'accroche de vérification de la fenêtre du kit.
+///
+/// Toujours `None` dans le binaire livré : la fonction et le champ qu'elle lit
+/// n'existent pas sans la fonctionnalité `devtest`
+/// (`sidvault_cli::recovery_kit::devtest`).
+fn pilote_du_kit(contexte: &Contexte) -> Option<recovery_kit::window::Pilote> {
+    #[cfg(feature = "devtest")]
+    {
+        let action = contexte
+            .kit_action
+            .as_deref()
+            .and_then(recovery_kit::devtest::Action::depuis_le_nom);
+        if contexte.kit_capture.is_none() && action.is_none() {
+            return None;
+        }
+        Some(
+            recovery_kit::devtest::Pilotage {
+                capture: contexte.kit_capture.clone(),
+                action: action.unwrap_or(recovery_kit::devtest::Action::Rien),
+                termine: Arc::clone(&contexte.kit_pilote_termine),
+            }
+            .en_pilote(),
+        )
+    }
+    #[cfg(not(feature = "devtest"))]
+    {
+        let _ = contexte;
+        None
+    }
+}
+
+/// Attend que le point d'accroche de vérification ait fini ses gestes avant de
+/// demander la confirmation, pour ne pas fermer la fenêtre sous ses pieds.
+/// Sans la fonctionnalité `devtest`, ne fait rien.
+fn attendre_le_pilote_du_kit(contexte: &Contexte) {
+    #[cfg(feature = "devtest")]
+    {
+        if contexte.kit_capture.is_none() && contexte.kit_action.is_none() {
+            return;
+        }
+        let debut = std::time::Instant::now();
+        while !contexte
+            .kit_pilote_termine
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            if debut.elapsed() > std::time::Duration::from_secs(120) {
+                eprintln!("[pilote-kit] délai dépassé, poursuite sans attendre");
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    #[cfg(not(feature = "devtest"))]
+    let _ = contexte;
 }
 
 fn run_list(contexte: &Contexte) -> Result<(), CliError> {

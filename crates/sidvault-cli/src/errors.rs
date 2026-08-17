@@ -57,6 +57,11 @@ pub enum CliError {
     RemovalNotConfirmed,
     /// `sidvault-devtest` uniquement : `--mot-de-passe` non fourni.
     MissingTestPassword,
+    /// Le kit de récupération n'a pas pu être établi : l'encodeur de code QR a
+    /// refusé la charge. Aucun coffre n'est écrit dans ce cas — un coffre créé
+    /// sans kit serait un coffre dont la clé de récupération n'a jamais été
+    /// montrée à personne.
+    RecoveryKitUnbuildable,
     /// Le fichier d'import ne correspond pas au format annoncé (JSON
     /// invalide, en-tête CSV attendu absent).
     ImportUnreadable(String),
@@ -175,6 +180,12 @@ impl fmt::Display for CliError {
                 f,
                 "--mot-de-passe est requis (sidvault-devtest n'a pas de terminal à interroger)."
             ),
+            Self::RecoveryKitUnbuildable => write!(
+                f,
+                "le kit de récupération n'a pas pu être établi : le code QR du fichier-clé est \
+                 inencodable. Aucun coffre n'a été créé — un coffre sans kit de récupération \
+                 serait un coffre dont la clé de secours n'a jamais été montrée."
+            ),
             Self::ImportUnreadable(detail) => write!(
                 f,
                 "le fichier d'import n'a pas pu être interprété comme le format annoncé \
@@ -253,6 +264,7 @@ impl CliError {
             | Self::Io(_)
             | Self::ClipboardUnavailable(_)
             | Self::AgentNoVault
+            | Self::RecoveryKitUnbuildable
             | Self::AgentBusiness(_) => 1,
         }
     }

@@ -73,12 +73,32 @@ de porter ce secret. Quand le coffre est verrouillé, elle demande à l'agent
 d'ouvrir sa propre fenêtre de déverrouillage, écrite en Win32 brut — le mot de
 passe est saisi là, dans le processus qui détient déjà la clé.
 
+Et un **kit de récupération**, présenté par `init` dans une fenêtre native au
+moment où le coffre est créé : la clé de récupération en gros caractères à pas
+fixe, le fichier-clé en code QR, l'identifiant du coffre, et sur la feuille
+elle-même ce qu'elle ouvre et où la ranger. Il s'imprime depuis cette fenêtre,
+par la boîte de dialogue d'impression de Windows : **aucun fichier
+intermédiaire n'est écrit**, ni PDF ni image, parce qu'un tel fichier porterait
+la clé en clair sur le disque dont la perte est justement ce contre quoi ce kit
+existe.
+
+Cette fenêtre est en Win32 brut, comme celle du déverrouillage, et pour la même
+raison : ni la clé de récupération ni les octets du fichier-clé ne traversent un
+moteur de rendu web, dans un sens comme dans l'autre. La clé de récupération
+ouvre le coffre à elle seule — c'est le secret qu'il faut le moins laisser
+approcher de WebView2.
+
+Cette clé **ne peut pas être réaffichée plus tard** : le coffre n'en conserve
+que le keyslot qu'elle ouvre, jamais la clé. Imprimez la feuille ou recopiez-la
+avant de confirmer la création — c'est ce que la confirmation atteste.
+
 ## Ce qui n'est pas encore livré
 
 - **L'icône de barre système**
 - **L'extension navigateur** et le remplissage automatique
 - **Windows Hello / TPM** pour déverrouiller sans retaper le mot de passe
-- **L'impression du kit de récupération**
+- **Le remplacement d'un kit de récupération perdu** : tirer une nouvelle clé
+  et réemballer son keyslot
 
 ## Conception cryptographique
 
@@ -188,6 +208,13 @@ sidvault init
 `init` écrit aussi le fichier-clé. **Copiez-le hors de cette machine** — sur
 une clé USB rangée ailleurs, par exemple. Sans lui, aucun accès depuis une
 autre machine.
+
+Avant d'écrire quoi que ce soit, `init` fait apparaître le **kit de
+récupération** dans une fenêtre à part et demande une confirmation tapée. Rien
+n'est écrit sur disque tant qu'elle n'est pas donnée, et elle atteste que vous
+détenez ce kit — imprimé, ou recopié à la main. Sans imprimante, sans papier, ou
+si vous fermez la fenêtre sans rien recopier, `init` vous le dit en clair plutôt
+que de laisser croire le contraire.
 
 Ajouter une entrée en générant son mot de passe :
 

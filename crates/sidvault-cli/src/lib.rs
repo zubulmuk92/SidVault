@@ -31,6 +31,7 @@ pub mod errors;
 pub mod keyfile;
 pub mod master_password;
 pub mod paths;
+pub mod recovery_kit;
 pub mod selector;
 pub mod terminal;
 pub mod time_fmt;

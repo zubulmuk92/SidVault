@@ -76,9 +76,33 @@ pub fn format_compact_utc(unix_ms: i64) -> String {
     format!("{a:04}{m:02}{j:02}T{h:02}{mi:02}{s:02}Z")
 }
 
+/// Formate un instant Unix (en millisecondes) en `AAAA-MM-JJ (UTC)`.
+///
+/// Destiné à être **lu par un humain** sur le kit de récupération imprimé, là
+/// où `format_compact_utc` est fait pour trier des noms de fichiers. UTC plutôt
+/// que l'heure locale : ce module ne connaît aucun fuseau, et une date fausse
+/// d'une heure sur un papier d'archive n'a aucune conséquence, tandis qu'une
+/// dépendance de calendrier pour si peu en aurait une.
+pub fn format_day_utc(unix_ms: i64) -> String {
+    let (a, m, j, _, _, _) = civil_from_unix_ms(unix_ms);
+    format!("{a:04}-{m:02}-{j:02} (UTC)")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_date_lisible_est_celle_du_jour_utc() {
+        assert_eq!(format_day_utc(0), "1970-01-01 (UTC)");
+        assert_eq!(format_day_utc(1_787_048_130_000), "2026-08-18 (UTC)");
+    }
+
+    #[test]
+    fn la_date_lisible_ne_panique_pas_sur_les_extremes() {
+        let _ = format_day_utc(i64::MIN);
+        let _ = format_day_utc(i64::MAX);
+    }
 
     #[test]
     fn epoque_formatee_correctement() {

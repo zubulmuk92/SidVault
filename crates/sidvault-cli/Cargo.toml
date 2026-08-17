@@ -66,22 +66,56 @@ thiserror = { workspace = true }
 csv = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Kit de récupération : le code QR du fichier-clé (`src/recovery_kit/qr.rs`).
+# Rust pur, sans dépendance transitive, sans accès réseau ni processus
+# externe — il ne fait que produire une matrice de modules, que ce crate
+# recopie puis dessine lui-même en GDI. Ajouté ici plutôt qu'à la table
+# `[workspace.dependencies]`, qui est la propriété d'une autre tâche.
+qrcodegen = "1.8"
 
 [target.'cfg(windows)'.dependencies]
 # `Win32_Security`, `Win32_Security_Authorization` et `Win32_System_Threading`
 # servent uniquement à résoudre le SID de l'utilisateur courant, qui nomme le
 # pipe de l'agent : il est résolu à l'exécution et jamais codé en dur
 # (`docs/j2a-spec.md` §4.1). Voir `src/agent/sid.rs`.
+#
+# Les cinq dernières sont celles du kit de récupération
+# (`src/recovery_kit/`), qui est une surface Win32 brute — aucune de ces
+# déclarations n'entraîne de moteur de rendu web, ce qu'interdirait
+# `docs/design.md` §7.1 pour ce secret :
+#   - `Win32_UI_WindowsAndMessaging` : la fenêtre elle-même (`CreateWindowExW`,
+#     sa classe, sa boucle de messages).
+#   - `Win32_Graphics_Gdi` : le dessin de la feuille, à l'écran comme sur
+#     l'imprimante (`CreateFontW`, `TextOutW`, `FillRect`). C'est GDI, le
+#     moteur de dessin de Windows, pas un navigateur.
+#   - `Win32_UI_Controls_Dialogs` : `PrintDlgW`, la boîte de dialogue
+#     d'impression commune. C'est elle qui rend le contexte de périphérique de
+#     l'imprimante, et c'est ce qui permet d'imprimer **sans jamais écrire de
+#     fichier**.
+#   - `Win32_Storage_Xps` : `StartDocW` / `StartPage` / `EndPage` / `EndDoc`,
+#     les quatre appels GDI qui encadrent un travail d'impression, plus
+#     `PrintWindow` (capture d'une fenêtre par son propre dessin, utilisée par
+#     le point d'accroche de vérification).
+#   - `Win32_UI_Input_KeyboardAndMouse` : `SetFocus` et `EnableWindow` pendant
+#     l'impression, et la touche Échap qui referme la fenêtre.
+#   - `Win32_System_LibraryLoader` : `GetModuleHandleW`, l'instance de module
+#     que réclament `RegisterClassW` et `CreateWindowExW`.
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Storage_Xps",
     "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_Storage_FileSystem",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]
