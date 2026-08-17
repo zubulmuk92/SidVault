@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/sidvault-core"]
+members = ["crates/sidvault-core", "crates/sidvault-cli"]
 exclude = ["fuzz"]
 
 [workspace.package]
@@ -33,6 +33,12 @@ subtle = "2.6"
 thiserror = "2"
 zeroize = { version = "1.8", features = ["derive"] }
 proptest = "1"
+
+# Dépendances propres à `sidvault-cli` (client direct, jalon J2a).
+clap = { version = "4", features = ["derive"] }
+rpassword = "7"
+tempfile = "3"
+windows-sys = "0.59"
 
 # `panic = "abort"` interdit les vidages mémoire contenant des clés (spec §8).
 [profile.release]

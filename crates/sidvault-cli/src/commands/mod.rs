@@ -1,0 +1,15 @@
+//! Logique de chaque commande, testable sans terminal.
+//!
+//! Chaque fonction ci-dessous prend déjà tout ce dont elle a besoin en
+//! paramètre — mot de passe, réponses de l'utilisateur, horloge, aléa — et
+//! ne lit jamais l'entrée standard elle-même. `src/bin/sidvault.rs` est la
+//! seule couche qui lit un terminal et appelle ces fonctions.
+
+pub mod add;
+pub mod edit;
+pub mod generate;
+pub mod init;
+pub mod list;
+pub mod remove;
+pub mod show;
+pub mod totp;

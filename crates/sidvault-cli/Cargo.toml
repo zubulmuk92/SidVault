@@ -1,0 +1,51 @@
+[package]
+name = "sidvault-cli"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+# `sidvault` est le seul binaire livré. `sidvault-devtest` (derrière la
+# fonctionnalité `devtest`, non activée par défaut) n'est pas un composant du
+# produit : voir sa documentation dans `src/bin/sidvault-devtest.rs`.
+[[bin]]
+name = "sidvault"
+path = "src/bin/sidvault.rs"
+
+[[bin]]
+name = "sidvault-devtest"
+path = "src/bin/sidvault-devtest.rs"
+required-features = ["devtest"]
+
+[features]
+default = []
+# Compile le binaire `sidvault-devtest`, jamais installé ni distribué : voir
+# `src/bin/sidvault-devtest.rs`.
+devtest = []
+
+[lib]
+name = "sidvault_cli"
+path = "src/lib.rs"
+
+[dependencies]
+sidvault-core = { path = "../sidvault-core" }
+clap = { workspace = true }
+rpassword = { workspace = true }
+data-encoding = { workspace = true }
+zeroize = { workspace = true }
+thiserror = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_SystemInformation",
+    "Win32_Storage_FileSystem",
+] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
