@@ -1,0 +1,230 @@
+//! Erreurs du CLI : toujours en français, jamais un secret ni le détail
+//! interne d'un format de fichier (`docs/design.md` §8).
+
+use std::fmt;
+
+use crate::selector::SelectorError;
+
+/// Erreur observable par l'utilisateur du CLI.
+///
+/// Chaque variante porte déjà son message final : `main` n'a qu'à
+/// l'afficher, jamais à reconstruire une phrase à partir d'un code interne.
+#[derive(Debug)]
+pub enum CliError {
+    /// L'entrée standard n'est pas un terminal : aucune saisie masquée n'est
+    /// possible, et aucun repli (variable d'environnement, fichier, tube)
+    /// n'est ouvert à sa place (spec §6.1).
+    StdinNotATerminal,
+    /// Les deux saisies du mot de passe maître à la création ne
+    /// correspondent pas.
+    PasswordConfirmationMismatch,
+    /// La confirmation explicite de création n'a pas été tapée correctement.
+    CreationNotConfirmed,
+    /// Le coffre n'existe pas au chemin attendu.
+    VaultNotFound(std::path::PathBuf),
+    /// Un coffre existe déjà à ce chemin : `init` ne l'écrase jamais.
+    VaultAlreadyExists(std::path::PathBuf),
+    /// Le fichier-clé n'a pas pu être lu.
+    KeyfileUnreadable(std::path::PathBuf),
+    /// Mot de passe maître ou fichier-clé incorrects.
+    BadCredentials,
+    /// Ce coffre ne porte aucun keyslot mot de passe + fichier-clé.
+    NoPasswordKeyslot,
+    /// Le coffre est corrompu ou incohérent.
+    VaultCorrupted,
+    /// Le fichier coffre est illisible ou d'un format non reconnu.
+    VaultUnreadable(String),
+    /// Erreur venant du noyau cryptographique, déjà en français et déjà
+    /// sans secret (voir `sidvault_core::Error`).
+    Core(sidvault_core::Error),
+    /// Aucune entrée ne correspond au sélecteur.
+    SelectorNotFound(String),
+    /// Plusieurs entrées correspondent au sélecteur.
+    SelectorAmbiguous(String, Vec<(String, String)>),
+    /// Cette entrée n'a pas de générateur TOTP configuré.
+    NoTotp,
+    /// Le secret TOTP fourni est illisible.
+    InvalidTotpSecret,
+    /// Le titre saisi est vide.
+    EmptyTitle,
+    /// Erreur d'entrée-sortie sur le disque.
+    Io(String),
+    /// Paramètres de génération invalides (longueur ou nombre de mots).
+    InvalidGeneratorParams,
+    /// Le presse-papiers n'a pas pu être écrit.
+    ClipboardUnavailable(String),
+    /// Suppression annulée : confirmation refusée.
+    RemovalNotConfirmed,
+    /// `sidvault-devtest` uniquement : `--mot-de-passe` non fourni.
+    MissingTestPassword,
+}
+
+impl fmt::Display for CliError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::StdinNotATerminal => write!(
+                f,
+                "l'entrée standard n'est pas un terminal : le mot de passe maître ne peut être \
+                 saisi que dans un vrai terminal, jamais par un argument, une variable \
+                 d'environnement, un fichier ou un tube. Lancez cette commande depuis un \
+                 terminal interactif."
+            ),
+            Self::PasswordConfirmationMismatch => write!(
+                f,
+                "les deux saisies du mot de passe maître ne correspondent pas. Recommencez."
+            ),
+            Self::CreationNotConfirmed => write!(
+                f,
+                "création annulée : la confirmation attendue n'a pas été saisie. Aucun fichier \
+                 n'a été écrit."
+            ),
+            Self::VaultNotFound(chemin) => write!(
+                f,
+                "aucun coffre trouvé à {}. Utilisez « sidvault init » pour en créer un.",
+                chemin.display()
+            ),
+            Self::VaultAlreadyExists(chemin) => write!(
+                f,
+                "un coffre existe déjà à {} : « init » ne l'écrase pas. Supprimez-le ou \
+                 utilisez --coffre pour en créer un autre.",
+                chemin.display()
+            ),
+            Self::KeyfileUnreadable(chemin) => write!(
+                f,
+                "le fichier-clé à {} est introuvable ou illisible. Vérifiez le chemin, ou \
+                 précisez-le avec --fichier-cle.",
+                chemin.display()
+            ),
+            Self::BadCredentials => write!(
+                f,
+                "mot de passe maître ou fichier-clé incorrects. Vérifiez les deux et réessayez."
+            ),
+            Self::NoPasswordKeyslot => write!(
+                f,
+                "ce coffre ne peut pas être ouvert par mot de passe et fichier-clé sur cette \
+                 machine."
+            ),
+            Self::VaultCorrupted => write!(
+                f,
+                "le fichier coffre a été modifié ou endommagé depuis la dernière ouverture. Des \
+                 sauvegardes horodatées existent dans le dossier « backups » à côté du coffre ; \
+                 vous pouvez en restaurer une manuellement en la recopiant à la place de \
+                 vault.svault."
+            ),
+            Self::VaultUnreadable(detail) => write!(
+                f,
+                "le fichier coffre n'a pas pu être lu ({detail}). Ce n'est pas forcément une \
+                 corruption : vérifiez que le chemin est correct."
+            ),
+            Self::Core(e) => write!(f, "{e}"),
+            Self::SelectorNotFound(selecteur) => {
+                write!(f, "aucune entrée ne correspond à « {selecteur} ».")
+            }
+            Self::SelectorAmbiguous(selecteur, candidats) => {
+                writeln!(
+                    f,
+                    "« {selecteur} » correspond à plusieurs entrées, précisez :"
+                )?;
+                for (id, titre) in candidats {
+                    writeln!(f, "  {id}  {titre}")?;
+                }
+                Ok(())
+            }
+            Self::NoTotp => write!(f, "cette entrée n'a pas de générateur TOTP configuré."),
+            Self::InvalidTotpSecret => write!(
+                f,
+                "le secret TOTP saisi n'est pas un Base32 valide. Vérifiez la saisie."
+            ),
+            Self::EmptyTitle => write!(f, "le titre ne peut pas être vide."),
+            Self::Io(detail) => write!(f, "erreur d'entrée-sortie : {detail}"),
+            Self::InvalidGeneratorParams => {
+                write!(f, "paramètres de génération invalides.")
+            }
+            Self::ClipboardUnavailable(detail) => {
+                write!(f, "le presse-papiers n'a pas pu être utilisé ({detail}).")
+            }
+            Self::RemovalNotConfirmed => {
+                write!(f, "suppression annulée : confirmation refusée.")
+            }
+            Self::MissingTestPassword => write!(
+                f,
+                "--mot-de-passe est requis (sidvault-devtest n'a pas de terminal à interroger)."
+            ),
+        }
+    }
+}
+
+impl std::error::Error for CliError {}
+
+impl CliError {
+    /// Code de sortie du processus pour cette erreur.
+    ///
+    /// Regroupement volontairement plus modeste que la table complète de
+    /// `docs/j2a-spec.md` §6.4, écrite pour un CLI qui parle à un agent
+    /// résident (codes distincts pour « agent injoignable », etc., sans
+    /// objet ici) : ce CLI en mode direct distingue seulement ce qu'un
+    /// script appelant ce binaire a intérêt à discriminer sans analyser le
+    /// texte du message.
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            Self::StdinNotATerminal
+            | Self::PasswordConfirmationMismatch
+            | Self::CreationNotConfirmed
+            | Self::RemovalNotConfirmed
+            | Self::MissingTestPassword => 2,
+            Self::BadCredentials | Self::NoPasswordKeyslot => 4,
+            Self::SelectorNotFound(_) => 5,
+            Self::SelectorAmbiguous(..) => 6,
+            Self::VaultCorrupted | Self::VaultUnreadable(_) => 7,
+            Self::NoTotp => 8,
+            Self::InvalidGeneratorParams | Self::InvalidTotpSecret | Self::EmptyTitle => 9,
+            Self::VaultNotFound(_)
+            | Self::VaultAlreadyExists(_)
+            | Self::KeyfileUnreadable(_)
+            | Self::Core(_)
+            | Self::Io(_)
+            | Self::ClipboardUnavailable(_) => 1,
+        }
+    }
+}
+
+/// Traduit une erreur du noyau en erreur du CLI.
+///
+/// Ne renvoie jamais la variante brute `IntegrityFailure` du noyau pour un
+/// mauvais mot de passe : le CLI reformule en français ce que l'utilisateur
+/// doit faire, comme l'exige `docs/design.md` §8.
+impl From<sidvault_core::Error> for CliError {
+    fn from(e: sidvault_core::Error) -> Self {
+        use sidvault_core::Error;
+        // Le message est capturé avant le `match` : certaines branches
+        // consomment `e` par valeur, et le noyau garantit déjà que ce
+        // message est en français et sans secret (voir sa documentation).
+        let message = e.to_string();
+        match e {
+            Error::IntegrityFailure | Error::NoMatchingKeyslot => Self::BadCredentials,
+            Error::VaultCorrupted => Self::VaultCorrupted,
+            Error::BadMagic | Error::Malformed | Error::ReservedFieldSet => {
+                Self::VaultUnreadable(message)
+            }
+            Error::InvalidGeneratorParams => Self::InvalidGeneratorParams,
+            autre => Self::Core(autre),
+        }
+    }
+}
+
+impl From<SelectorError> for CliError {
+    fn from(e: SelectorError) -> Self {
+        match e {
+            SelectorError::NotFound(selecteur) => Self::SelectorNotFound(selecteur),
+            SelectorError::Ambiguous(selecteur, candidats) => {
+                Self::SelectorAmbiguous(selecteur, candidats)
+            }
+        }
+    }
+}
+
+impl From<std::io::Error> for CliError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e.to_string())
+    }
+}
