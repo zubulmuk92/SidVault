@@ -35,10 +35,20 @@
 
     Il n'y a rien à coder en dur : cet identifiant dépend du chemin
     d'installation et change si l'extension est supprimée puis rechargée
-    (docs\extension.md §2). Omis, le manifeste d'hôte est quand même écrit,
-    avec une liste d'autorisation VIDE — donc rien ne sera relayé, et ce script
-    le dit. C'est la direction sûre : une liste vide refuse tout, là où une
+    (docs\extension.md §2).
+
+    Les origines déjà autorisées par une installation précédente sont
+    **conservées**, et celles passées ici s'y ajoutent : réinstaller des
+    binaires corrigés ne casse donc pas une extension qui fonctionnait.
+    Une première installation sans cet argument écrit une liste VIDE, ce que le
+    script dit — c'est la direction sûre, une liste vide refusant tout là où une
     liste permissive laisserait passer n'importe quelle extension.
+
+.PARAMETER RemplacerExtensions
+    Repart d'une liste d'autorisation vide au lieu de conserver les origines
+    déjà installées. À employer pour révoquer une extension dont l'identifiant a
+    changé, ou pour repartir proprement. Vider la liste devient ainsi une
+    intention explicite, jamais un effet de bord d'une réinstallation.
 
 .EXAMPLE
     .\scripts\install.ps1
@@ -63,7 +73,10 @@ param(
     [switch]$SkipBuild,
 
     [Parameter()]
-    [string[]]$ExtensionId = @()
+    [string[]]$ExtensionId = @(),
+
+    [Parameter()]
+    [switch]$RemplacerExtensions
 )
 
 Set-StrictMode -Version 2.0
@@ -413,7 +426,44 @@ if (Test-CheminEnConflit -Premier $Prefix -Second $DossierCoffre) {
 # Les identifiants d'extension sont validés **avant** la première écriture : une
 # faute de frappe doit arrêter le script, pas produire une liste d'autorisation
 # à moitié juste.
+# Les origines deja autorisees sont **reprises**, pas ecrasees.
+#
+# Ce script construisait cette liste uniquement depuis -ExtensionId. Le relancer
+# sans cet argument -- pour reinstaller des binaires corriges, par exemple --
+# reecrivait donc une liste VIDE, et le relais refusait ensuite toute extension.
+# La panne etait silencieuse et sans rapport apparent avec la commande tapee :
+# on reinstallait l'agent, et le remplissage automatique cessait de fonctionner.
+#
+# Une reinstallation ne doit pas detruire une configuration qui marchait. Les
+# origines presentes dans le manifeste d'hote sont donc relues et conservees, et
+# -ExtensionId ajoute a cette liste. Pour repartir de zero, il faut le demander
+# explicitement avec -RemplacerExtensions : vider est alors une intention, jamais
+# un effet de bord.
 $OriginesExtension = @()
+if (-not $RemplacerExtensions) {
+    $manifesteExistant = Join-Path -Path $Prefix -ChildPath "$NomHoteNatif.json"
+    if (Test-Path -LiteralPath $manifesteExistant) {
+        try {
+            $dejaLa = (Get-Content -LiteralPath $manifesteExistant -Raw |
+                ConvertFrom-Json).allowed_origins
+            foreach ($origine in $dejaLa) {
+                $net = Get-OrigineExtension -Valeur $origine
+                if ($null -ne $net -and $OriginesExtension -notcontains $net) {
+                    $OriginesExtension += $net
+                }
+            }
+        }
+        catch {
+            # Manifeste illisible ou malforme : on ne devine pas son contenu, et
+            # on ne s'arrete pas pour autant -- il va etre reecrit juste apres.
+            Write-Avertissement ('Manifeste d''hote existant illisible : ses origines ' +
+                'ne peuvent pas etre reprises. Repassez -ExtensionId si besoin.')
+        }
+    }
+    if ($OriginesExtension.Count -gt 0) {
+        Write-Etape "Extensions : $($OriginesExtension.Count) origine(s) reprise(s) de l'installation existante"
+    }
+}
 foreach ($valeur in $ExtensionId) {
     $origine = Get-OrigineExtension -Valeur $valeur
     if ($null -eq $origine) {
