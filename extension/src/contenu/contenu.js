@@ -24,14 +24,31 @@
  *     peut pas modifier — contrairement à `document.domain`, qui n'est lu nulle
  *     part dans ce fichier.
  *
- * La valeur saisie par l'utilisateur, en revanche, est bien retenue
- * transitoirement : c'est ce qu'exige la proposition d'enregistrement
- * (docs/design.md §6.5), et c'est un chemin distinct du précédent. La différence
- * est nette et vaut d'être dite : un mot de passe **rempli** vient du coffre et
- * n'a aucune raison d'être gardé ; un mot de passe **saisi** n'est pas encore
- * dans le coffre, et l'oublier avant que l'utilisateur ait pu répondre à
- * l'invite reviendrait à ne pas offrir la fonction. Le tampon est vidé dès la
- * réponse, au départ de la page, et au bout de deux minutes sans soumission.
+ * La valeur **saisie** par l'utilisateur suit un chemin distinct, et ce fichier
+ * ne la retient pas non plus. La différence vaut d'être dite : un mot de passe
+ * rempli vient du coffre et n'a aucune raison d'être gardé ; un mot de passe saisi
+ * n'est pas encore dans le coffre, et l'oublier avant que son propriétaire ait pu
+ * répondre à l'invite reviendrait à ne pas offrir la fonction (docs/design.md
+ * §6.5). Il est donc gardé — mais **ailleurs**.
+ *
+ * **Pourquoi ailleurs, et c'est la correction d'un défaut qui rendait la fonction
+ * inutilisable.** Ce fichier relevait les champs pendant l'événement `submit`,
+ * ce qui marchait, puis remettait l'invite à un tour de boucle plus tard. Sur une
+ * connexion ordinaire, la page a déjà navigué à cet instant : ce script est
+ * détruit, et l'invite meurt avec lui. Le propriétaire du coffre n'avait donc
+ * jamais l'occasion d'enregistrer quoi que ce soit. Cela ne se répare pas en
+ * allant plus vite — une navigation ne se bloque pas de façon fiable, et tenter de
+ * la bloquer serait pire que le défaut. Ce qui doit survivre à la page, c'est
+ * l'observation : elle est confiée au service worker **dans la portée de
+ * l'événement**, jamais depuis un minuteur, et c'est lui qui ramène l'invite sur
+ * la page suivante (`../arriere-plan/propositions.js`).
+ *
+ * Ce fichier ne garde donc, entre deux événements, **aucune valeur de champ** : il
+ * relit les champs au moment où il en a besoin — la soumission — et transmet.
+ * L'invite qu'il affiche ensuite ne porte pas le mot de passe : elle nomme une
+ * origine, propose un nom d'utilisateur, et le clic fait écrire le service worker
+ * depuis sa propre copie. Un mot de passe saisi ne repasse donc jamais par une
+ * page, pas même par celle qui l'a saisi.
  */
 
 (function () {
@@ -40,20 +57,24 @@
   const modele = globalThis.SidVaultModeleChamps;
   if (!modele) return;
 
-  /** Durée de vie maximale du tampon de saisie, en millisecondes. */
-  const VIE_DU_TAMPON = 120_000;
-
   /*
    * Vocabulaire partagé avec `../commun/protocole.js`.
    *
    * Recopié, faute de pouvoir être importé : un script de contenu ne peut pas
    * être un module ES, et ce fichier n'a donc pas d'`import`. La recopie est
    * tenue par un test — `tests/vers-la-page.test.js` compare ces littéraux à
-   * `SUJETS_DE_CADRE`, `SUJET_RECLAMATION` et `GENRES`, et échoue si l'un des deux
-   * côtés dérive.
+   * `SUJETS_DE_CADRE`, `SUJET_RECLAMATION`, `SUJETS_DE_PROPOSITION` et `GENRES`, et
+   * échoue si l'un des deux côtés dérive.
    */
   const SUJET_AUTORISER = "autoriserRemplissage";
   const SUJET_RECLAMATION = "reclamerSecret";
+  const SUJET_PROPOSITION = "propositionEnAttente";
+  const SUJET_CAPTURER = "capturerSaisie";
+  const SUJET_CONFIRMER = "confirmerSaisie";
+  const SUJET_RETIRER = "retirerSaisie";
+  const SUJET_RECLAMER_PROPOSITION = "reclamerProposition";
+  const SUJET_ENREGISTRER = "enregistrerProposition";
+  const SUJET_ABANDONNER = "abandonnerProposition";
   const GENRE_IDENTIFIANT = "identifiant";
   const GENRE_CODE_UNIQUE = "code-unique";
 
@@ -61,15 +82,9 @@
   const DELAI_SOUMISSION_MOLLE = 700;
 
   /* ------------------------------------------------------------------ *
-   * État local. Aucun secret venant du coffre n'y entre jamais.
+   * État local. **Aucun mot de passe n'y entre jamais**, ni celui du coffre, ni
+   * celui que l'utilisateur vient de taper.
    * ------------------------------------------------------------------ */
-
-  /**
-   * Dernières valeurs **saisies** par l'utilisateur, en attente d'une éventuelle
-   * proposition d'enregistrement. Voir l'en-tête pour la raison de son existence.
-   */
-  let tampon = null;
-  let minuteurTampon = null;
 
   /**
    * Trace du dernier remplissage : l'identifiant de l'entrée et un drapeau
@@ -80,14 +95,28 @@
   let dernierRemplissage = null;
 
   /**
+   * Minuteur du contrôle de soumission molle, s'il court.
+   *
+   * Non nul veut dire : une saisie a été confiée au service worker à titre
+   * **provisoire**, et ce fichier doit encore dire si la soumission a bien eu
+   * lieu. Ne porte aucune valeur de champ.
+   */
+  let attenteMolle = null;
+
+  /**
    * Vrai pendant qu'un remplissage pose des valeurs.
    *
-   * **Sans ce drapeau, le remplissage se piégeait lui-même.** Poser une valeur
-   * émet un événement `input` bouillonnant — il le faut, sans quoi un formulaire
-   * géré par un cadriciel garde son ancienne valeur. Mais l'écouteur de saisie
-   * de ce fichier voit passer cet événement, relit les champs, et rangeait donc
-   * dans le tampon un mot de passe qui venait du coffre. C'est exactement ce que
-   * l'en-tête interdit : un mot de passe rempli ne survit pas à l'appel.
+   * Poser une valeur émet un événement `input` bouillonnant — il le faut, sans quoi
+   * un formulaire géré par un cadriciel garde son ancienne valeur dans son propre
+   * état et envoie un champ vide malgré ce qui s'affiche. Mais l'écouteur de saisie
+   * de ce fichier voit passer cet événement et prendrait la pose pour une frappe de
+   * l'utilisateur.
+   *
+   * **Ce drapeau existait déjà et n'était lu nulle part**, ce qui se voyait sur un
+   * enchaînement précis : après un remplissage suivi d'un code à usage unique, les
+   * événements du second effaçaient la trace « ce formulaire vient du coffre », et
+   * la soumission proposait d'enregistrer le mot de passe que le coffre venait de
+   * livrer. Il est maintenant lu.
    */
   let poseEnCours = false;
 
@@ -188,11 +217,6 @@
       poseEnCours = false;
     }
 
-    // Ce que les champs contiennent désormais vient du coffre : le tampon de
-    // saisie n'a plus rien à y voir, et le vider est la seule façon de garantir
-    // qu'il ne porte pas un mot de passe rempli.
-    oublierLeTampon();
-
     if (!rempli.identifiant && !rempli.motDePasse) {
       return { ok: false, code: "aucun-champ" };
     }
@@ -292,40 +316,77 @@
    * Observation des saisies
    * ------------------------------------------------------------------ */
 
-  function oublierLeTampon() {
-    tampon = null;
-    if (minuteurTampon !== null) {
-      clearTimeout(minuteurTampon);
-      minuteurTampon = null;
-    }
-  }
-
-  function armerOubli() {
-    if (minuteurTampon !== null) clearTimeout(minuteurTampon);
-    minuteurTampon = setTimeout(oublierLeTampon, VIE_DU_TAMPON);
-  }
-
   /**
-   * Relit les champs pertinents et met le tampon à jour.
+   * Relit les champs pertinents et rend ce qui y est écrit.
    *
-   * Appelée sur saisie, jamais sur un minuteur : rien ne lit les champs d'une
-   * page que l'utilisateur ne remplit pas.
+   * **Rien n'est mémorisé** : la valeur rendue vit dans la portée de l'appelant, et
+   * l'appelant la confie aussitôt au service worker. Appelée sur soumission
+   * seulement, jamais sur un minuteur : rien ne lit les champs d'une page que
+   * l'utilisateur ne soumet pas.
+   *
+   * @returns {{identifiant: string, motDePasse: string} | null}
    */
-  function noterLaSaisie() {
+  function lireLaSaisie() {
     const { elements, cibles } = relever();
-    if (cibles.motDePasse === null) return;
+    if (cibles.motDePasse === null) return null;
 
     const motDePasse = elements[cibles.motDePasse].value || "";
-    if (motDePasse.length === 0) {
-      oublierLeTampon();
-      return;
-    }
+    if (motDePasse.length === 0) return null;
 
     const identifiant =
       cibles.identifiant !== null ? elements[cibles.identifiant].value || "" : "";
 
-    tampon = { identifiant, motDePasse, mode: cibles.mode };
-    armerOubli();
+    return { identifiant, motDePasse };
+  }
+
+  /**
+   * Envoie sans rien attendre en retour.
+   *
+   * Une soumission détruit la page : la promesse d'un `sendMessage` émis à cet
+   * instant ne sera jamais tenue ni rejetée dans un contexte qui existe encore.
+   * Ce qui compte est que l'appel ait **lieu**, et il a lieu ici, dans la portée de
+   * l'événement. Le rejet est absorbé sans motif : il n'y a rien à rattraper, et
+   * rien à écrire dans une console.
+   */
+  function envoyerSansSuite(message) {
+    try {
+      const promesse = chrome.runtime.sendMessage(message);
+      if (promesse !== null && typeof promesse?.catch === "function") promesse.catch(() => {});
+    } catch {
+      /* le service worker n'est pas joignable ; il n'y a pas d'invite, et c'est tout */
+    }
+  }
+
+  /**
+   * Confie une saisie au service worker.
+   *
+   * **Appelée dans la portée de l'événement de soumission, jamais depuis un
+   * minuteur.** C'est toute la correction du défaut : un tour de boucle plus tard,
+   * ce script n'existe plus.
+   *
+   * `provisoire` marque une soumission molle présumée, dont on ne saura qu'après
+   * un délai si elle en était une.
+   *
+   * @returns {boolean} vrai si quelque chose a été confié.
+   */
+  function confierLaSaisie(provisoire) {
+    // Un cadre qui ne partage pas l'origine du document de premier niveau ne
+    // provoque aucune invite (docs/extension.md §9). La garde est ici, avant
+    // l'envoi : une demande qui n'aurait jamais dû être émise est un défaut même
+    // quand elle est refusée.
+    if (!memeOrigineQueLeSommet()) return false;
+
+    const observation = lireLaSaisie();
+    if (observation === null) return false;
+
+    envoyerSansSuite({
+      sujet: SUJET_CAPTURER,
+      identifiant: observation.identifiant,
+      motDePasse: observation.motDePasse,
+      remplissageIntact: dernierRemplissage?.intact === true,
+      provisoire: provisoire === true,
+    });
+    return true;
   }
 
   document.addEventListener(
@@ -336,8 +397,15 @@
       const type = (cible.type || "").toLowerCase();
       if (type !== "password" && type !== "text" && type !== "email" && type !== "tel") return;
 
+      // Les événements qu'un remplissage émet lui-même ne sont pas une frappe de
+      // l'utilisateur, et ne doivent donc pas effacer la trace « ce formulaire vient
+      // du coffre ».
+      if (poseEnCours) return;
+
+      // Le seul état que la saisie modifie ici. Les valeurs, elles, sont relues au
+      // moment de la soumission : les garder d'un événement à l'autre n'apporterait
+      // rien et allongerait la durée pendant laquelle une page en porte.
       if (dernierRemplissage !== null) dernierRemplissage.intact = false;
-      noterLaSaisie();
     },
     true,
   );
@@ -349,12 +417,10 @@
   document.addEventListener(
     "submit",
     () => {
-      // Les champs existent encore pendant l'événement : on les relit plutôt que
-      // de faire confiance au tampon, qui peut avoir manqué un remplissage fait
-      // par le navigateur lui-même.
-      noterLaSaisie();
-      const observation = tampon;
-      setTimeout(() => envisagerUneProposition(observation), 0);
+      // Les champs existent encore pendant l'événement, et le service worker
+      // survivra à la navigation qui suit. Les deux moitiés de la correction sont
+      // dans cette seule ligne.
+      confierLaSaisie(false);
     },
     true,
   );
@@ -365,13 +431,29 @@
    * mot de passe a disparu ou s'est masqué. C'est une heuristique, et elle est
    * assumée comme telle : sans balise `<form>` et sans navigation, il n'existe
    * aucun signal fiable.
+   *
+   * **Elle souffrait du même défaut que la soumission dure, en plus discret.** Une
+   * application monopage qui finit par vraiment naviguer — après son appel réseau,
+   * par un `location.assign` — détruisait ce script avant les sept cents
+   * millisecondes du contrôle, et l'invite disparaissait comme dans le cas dur. La
+   * saisie est donc confiée **d'emblée**, dans la portée de l'événement, marquée
+   * provisoire pour que le service worker ne présente encore rien ; le contrôle
+   * différé se contente ensuite de trancher :
+   *
+   *  - le champ de mot de passe a disparu → c'était une soumission, on confirme ;
+   *  - il est toujours là → ce n'en était pas une, on reprend la saisie.
+   *
+   * Et si la page s'en va avant le contrôle, `pagehide` confirme : un champ de mot
+   * de passe qui disparaît avec son document tout entier est la forme la plus nette
+   * du signal que ce contrôle cherche.
    */
   function guetterUneSoumissionMolle() {
-    if (tampon === null) return;
-    const observation = tampon;
-    setTimeout(() => {
+    if (!confierLaSaisie(true)) return;
+    if (attenteMolle !== null) clearTimeout(attenteMolle);
+    attenteMolle = setTimeout(() => {
+      attenteMolle = null;
       const { cibles } = relever();
-      if (cibles.motDePasse === null) envisagerUneProposition(observation);
+      envoyerSansSuite({ sujet: cibles.motDePasse === null ? SUJET_CONFIRMER : SUJET_RETIRER });
     }, DELAI_SOUMISSION_MOLLE);
   }
 
@@ -397,35 +479,36 @@
     true,
   );
 
-  window.addEventListener("pagehide", oublierLeTampon);
+  window.addEventListener("pagehide", () => {
+    if (attenteMolle === null) return;
+    clearTimeout(attenteMolle);
+    attenteMolle = null;
+    envoyerSansSuite({ sujet: SUJET_CONFIRMER });
+  });
 
   /* ------------------------------------------------------------------ *
    * Proposition d'enregistrement
    * ------------------------------------------------------------------ */
 
-  async function envisagerUneProposition(observation) {
-    if (observation === null || observation === undefined) return;
-    if (!memeOrigineQueLeSommet()) return;
-
-    // Le service worker tranche création, mise à jour ou silence : il est le
-    // seul à connaître les entrées de cette origine. Le script de contenu ne
-    // fait que rapporter.
-    let verdict;
+  /**
+   * Réclame au service worker de quoi afficher l'invite, et l'affiche.
+   *
+   * Le message qui a réveillé ce cadre ne portait rien du tout. Ce qui arrive ici
+   * arrive en **réponse** à la demande de ce cadre, donc à lui seul, et ne comprend
+   * pas le mot de passe : une origine, un nom d'utilisateur, et de quoi savoir si
+   * l'entrée est déjà connue.
+   */
+  async function reclamerPuisProposer() {
+    let proposition;
     try {
-      verdict = await chrome.runtime.sendMessage({
-        sujet: "evaluerSoumission",
-        identifiant: observation.identifiant,
-        motDePasseNonVide: observation.motDePasse.trim().length > 0,
-        remplissageIntact: dernierRemplissage?.intact === true,
-      });
+      proposition = await chrome.runtime.sendMessage({ sujet: SUJET_RECLAMER_PROPOSITION });
     } catch {
       // Le service worker n'a pas répondu : pas d'invite. Une invite qui ne peut
       // rien enregistrer est pire qu'aucune invite.
       return;
     }
-
-    if (!verdict?.proposer) return;
-    afficherInvite(verdict, observation);
+    if (!proposition?.ok) return;
+    afficherInvite(proposition);
   }
 
   /* ------------------------------------------------------------------ *
@@ -493,7 +576,14 @@
     return b;
   }
 
-  function afficherInvite(verdict, observation) {
+  /**
+   * Affiche l'invite.
+   *
+   * `proposition` vient du service worker, en réponse à la réclamation de ce cadre.
+   * Elle porte l'origine **où la saisie a eu lieu** et le nom d'utilisateur relevé
+   * alors ; elle ne porte pas de mot de passe, et l'invite n'en a pas besoin.
+   */
+  function afficherInvite(proposition) {
     fermerInvite();
     const c = palette();
 
@@ -525,14 +615,33 @@
     // ne fait donc pas semblant d'offrir un bouton pour cela : voir la longue
     // explication de `enregistrer` dans `../arriere-plan/service.js`. Elle
     // informe, et referme.
-    const informative = verdict.action === "mise-a-jour";
+    const informative = proposition.action === "mise-a-jour";
 
     const titre = document.createElement("div");
     titre.textContent = informative ? "Entrée déjà connue" : "Enregistrer dans SidVault ?";
     styler(titre, { "font-weight": "600", "font-size": "15px", "margin-bottom": "6px" });
 
+    /*
+     * **L'origine, sur sa propre ligne, et toujours.**
+     *
+     * L'invite ne s'affiche plus forcément sur la page où le mot de passe a été
+     * saisi : une connexion sur `accounts.exemple.fr` arrive couramment sur
+     * `app.exemple.fr`, et c'est le service worker qui rapporte l'invite là. Une
+     * invite qui demanderait « enregistrer ce mot de passe ? » sans dire pour qui,
+     * posée sur une autre page que celle de la connexion, invite à la méprise — et
+     * serait un cadeau fait à qui sait provoquer une redirection.
+     */
+    const ligneOrigine = document.createElement("div");
+    ligneOrigine.textContent = proposition.origine;
+    styler(ligneOrigine, {
+      "font-weight": "600",
+      "font-size": "13px",
+      "word-break": "break-all",
+      "margin-bottom": "6px",
+    });
+
     const detail = document.createElement("div");
-    detail.textContent = texteDeLInvite(verdict, observation);
+    detail.textContent = texteDeLInvite(proposition);
     styler(detail, { color: c.doux, "font-size": "13px", "margin-bottom": "12px" });
 
     const ligneNom = document.createElement("label");
@@ -546,7 +655,7 @@
 
     const champNom = document.createElement("input");
     champNom.type = "text";
-    champNom.value = observation.identifiant || "";
+    champNom.value = proposition.identifiant || "";
     champNom.placeholder = "nom d'utilisateur";
     styler(champNom, {
       font: "inherit",
@@ -571,8 +680,17 @@
     const valider = bouton("Enregistrer", c, true);
     const refuser = bouton(informative ? "Fermer" : "Pas maintenant", c, false);
 
-    // Rien n'est enregistré sans ce clic. Le bouton est le seul chemin vers un
-    // message d'écriture, et il n'y en a pas d'autre dans ce fichier.
+    /*
+     * **Rien n'est enregistré sans ce clic** (docs/design.md §6.3). Le bouton est
+     * le seul chemin vers un message d'écriture, et il n'y en a pas d'autre dans ce
+     * fichier — ce qui reste vrai maintenant que l'invite peut reparaître après une
+     * navigation : elle reparaît en attendant un clic, elle ne s'y substitue pas.
+     *
+     * Le message n'emporte que le nom d'utilisateur, celui que le propriétaire vient
+     * éventuellement de corriger. Le mot de passe et l'origine sont ceux que le
+     * service worker tient déjà, et cette page-ci n'a pas voix au chapitre sur l'un
+     * ni sur l'autre.
+     */
     valider.addEventListener("click", async () => {
       valider.disabled = true;
       refuser.disabled = true;
@@ -581,16 +699,12 @@
       let reponse;
       try {
         reponse = await chrome.runtime.sendMessage({
-          sujet: "enregistrer",
-          action: verdict.action,
-          idExistant: verdict.idExistant ?? null,
+          sujet: SUJET_ENREGISTRER,
           identifiant: champNom.value,
-          motDePasse: observation.motDePasse,
         });
       } catch {
         reponse = { ok: false, texte: "Le service de l'extension n'a pas répondu." };
       }
-      oublierLeTampon();
       if (reponse?.ok) {
         etat.textContent = "Enregistré.";
         setTimeout(fermerInvite, 1400);
@@ -601,8 +715,10 @@
       }
     });
 
+    // Un refus efface sur-le-champ ce que le service worker retenait : il n'a plus
+    // à attendre l'échéance de ce qui vient de se faire dire non.
     refuser.addEventListener("click", () => {
-      oublierLeTampon();
+      envoyerSansSuite({ sujet: SUJET_ABANDONNER });
       fermerInvite();
     });
 
@@ -619,7 +735,7 @@
      * contre la cascade.
      */
     actions.append(...(informative ? [refuser] : [valider, refuser]));
-    boite.append(titre, detail);
+    boite.append(titre, ligneOrigine, detail);
     if (!informative) boite.append(ligneNom, champNom);
     boite.append(actions, etat);
     racine.append(boite);
@@ -627,20 +743,35 @@
     invite = { hote };
   }
 
-  function texteDeLInvite(verdict, observation) {
-    const origine = location.origin;
-    if (verdict.action === "mise-a-jour") {
+  /**
+   * Le texte de l'invite, sous la ligne d'origine.
+   *
+   * L'origine nommée est **celle de la saisie**, celle que le service worker a
+   * relevée de l'expéditeur au moment de la capture. Quand la page affichée n'est
+   * pas celle-là, l'invite le dit explicitement plutôt que de laisser deviner : le
+   * propriétaire doit savoir pour quel site il enregistre, surtout quand ce n'est
+   * pas le site qu'il a sous les yeux.
+   */
+  function texteDeLInvite(proposition) {
+    const origine = proposition.origine;
+    const ailleurs =
+      origine !== location.origin
+        ? ` Ce mot de passe a été saisi sur ${origine} ; cette page-ci est ${location.origin}. ` +
+          "L'entrée est enregistrée pour l'origine de la saisie."
+        : "";
+
+    if (proposition.action === "mise-a-jour") {
       return (
         `Une entrée existe déjà pour ${origine} avec cet identifiant. SidVault ne la ` +
         "modifie pas depuis le navigateur : l'extension n'a pas le droit de lire la note " +
         "ni la graine TOTP de l'entrée, et les réécrire à vide les détruirait. Changez ce " +
-        "mot de passe dans la fenêtre SidVault."
+        `mot de passe dans la fenêtre SidVault.${ailleurs}`
       );
     }
-    if (observation.identifiant.trim().length === 0) {
-      return `Aucun identifiant n'a été saisi sur cette page. Complétez-le avant d'enregistrer pour ${origine}.`;
+    if ((proposition.identifiant || "").trim().length === 0) {
+      return `Aucun identifiant n'a été relevé lors de la connexion. Complétez-le avant d'enregistrer.${ailleurs}`;
     }
-    return `Nouvelle entrée pour ${origine}.`;
+    return `Nouvelle entrée.${ailleurs}`;
   }
 
   /* ------------------------------------------------------------------ *
@@ -681,6 +812,28 @@
    */
   chrome.runtime.onMessage.addListener((message, _expediteur, repondre) => {
     if (!message || typeof message.sujet !== "string") return undefined;
+
+    /*
+     * **Le seul sujet qui ne passe pas par `cadreAutorise`, et il faut dire
+     * pourquoi.** Les trois autres annoncent l'origine du document de premier
+     * niveau et exigent qu'elle soit celle de ce cadre. Celui-ci réveille l'invite
+     * d'enregistrement sur la page qui **suit** une connexion : l'origine de cette
+     * page peut très légitimement différer de celle où le mot de passe a été saisi,
+     * et comparer les deux ici ferait échouer exactement le cas que cette invite
+     * existe pour servir.
+     *
+     * Ce qui remplace la comparaison : le message n'annonce rien — son gabarit n'a
+     * aucun champ (`../arriere-plan/vers-la-page.js`) —, il ne part qu'à
+     * `frameId: 0`, et ce cadre vérifie qu'il est bien celui de premier niveau. Un
+     * cadre imbriqué qui recevrait ce réveil se tait, et n'a de toute façon rien
+     * appris en le recevant.
+     */
+    if (message.sujet === SUJET_PROPOSITION) {
+      if (window !== window.top) return undefined;
+      reclamerPuisProposer();
+      repondre({ ok: true });
+      return true;
+    }
 
     if (message.sujet === "diagnostic") {
       if (cadreAutorise(message.origineAttendue)) return undefined;

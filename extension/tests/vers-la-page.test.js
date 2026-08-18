@@ -28,7 +28,12 @@ import {
   SUJETS_CONSTRUCTIBLES,
   messagePourCadre,
 } from "../src/arriere-plan/vers-la-page.js";
-import { GENRES, SUJETS_DE_CADRE, SUJET_RECLAMATION } from "../src/commun/protocole.js";
+import {
+  GENRES,
+  SUJETS_DE_CADRE,
+  SUJETS_DE_PROPOSITION,
+  SUJET_RECLAMATION,
+} from "../src/commun/protocole.js";
 
 const RACINE = fileURLToPath(new URL("..", import.meta.url));
 const ORIGINE = "https://demo.sidvault.invalid";
@@ -90,8 +95,27 @@ function corpsDeLaFonction(source, declaration) {
 }
 
 describe("constructeur de messages vers un cadre", () => {
-  it("ne connaît que les trois sujets sans secret", () => {
+  it("ne connaît que les quatre sujets sans secret", () => {
     assert.deepEqual([...SUJETS_CONSTRUCTIBLES].sort(), [...Object.values(SUJETS_DE_CADRE)].sort());
+  });
+
+  it("réveille l'invite d'enregistrement sans aucun champ, pas même une origine", () => {
+    // Le gabarit le plus étroit du fichier : il n'a pas de champ, donc il n'a pas
+    // de champ où un secret entrerait. Ce qu'il faut à l'invite — l'origine de la
+    // saisie, le nom d'utilisateur — part en **réponse** à la réclamation du cadre
+    // de premier niveau, jamais dans cet envoi.
+    const message = messagePourCadre(SUJETS_DE_CADRE.proposition, {
+      origineAttendue: ORIGINE,
+      identifiant: "camille",
+      motDePasse: "correct-cheval-batterie-agrafe",
+      origine: ORIGINE,
+    });
+
+    assert.deepEqual(Object.keys(message), ["sujet"]);
+    assert.equal(message.sujet, SUJETS_DE_CADRE.proposition);
+    assert.equal(JSON.stringify(message).includes("correct-cheval-batterie-agrafe"), false);
+    assert.equal(JSON.stringify(message).includes("camille"), false);
+    assert.equal(Object.isFrozen(message), true);
   });
 
   it("refuse tout sujet hors liste, `remplir` en tête", () => {
@@ -321,6 +345,13 @@ describe("le script de contenu et le vocabulaire partagé", () => {
     for (const [nom, valeur] of [
       ["SUJET_AUTORISER", SUJETS_DE_CADRE.autoriser],
       ["SUJET_RECLAMATION", SUJET_RECLAMATION],
+      ["SUJET_PROPOSITION", SUJETS_DE_CADRE.proposition],
+      ["SUJET_CAPTURER", SUJETS_DE_PROPOSITION.capturer],
+      ["SUJET_CONFIRMER", SUJETS_DE_PROPOSITION.confirmer],
+      ["SUJET_RETIRER", SUJETS_DE_PROPOSITION.retirer],
+      ["SUJET_RECLAMER_PROPOSITION", SUJETS_DE_PROPOSITION.reclamer],
+      ["SUJET_ENREGISTRER", SUJETS_DE_PROPOSITION.enregistrer],
+      ["SUJET_ABANDONNER", SUJETS_DE_PROPOSITION.abandonner],
       ["GENRE_IDENTIFIANT", GENRES.identifiant],
       ["GENRE_CODE_UNIQUE", GENRES.codeUnique],
     ]) {
@@ -346,6 +377,40 @@ describe("le script de contenu et le vocabulaire partagé", () => {
     }
     assert.ok(contenu.includes("reponse.motDePasse"), "le secret vient de la réponse");
     assert.ok(contenu.includes("reponse.code"));
+  });
+
+  it("confie la saisie dans la portée de l'événement `submit`, jamais depuis un minuteur", () => {
+    /*
+     * **Le défaut corrigé par ce jalon tient dans un `setTimeout`.** Le relevé des
+     * champs était bon ; ce qui suivait ne l'était pas : un tour de boucle plus
+     * tard, la page avait navigué et le script de contenu n'existait plus. Ce test
+     * lit l'écouteur de `submit` et exige qu'il n'y ait rien entre l'événement et
+     * la remise de l'observation au service worker.
+     */
+    const debut = contenu.indexOf('"submit"');
+    assert.notEqual(debut, -1, "l'écouteur de soumission a disparu");
+    const fin = contenu.indexOf("\n  );", debut);
+    assert.notEqual(fin, -1);
+    const ecouteur = contenu.slice(debut, fin);
+
+    assert.ok(ecouteur.includes("confierLaSaisie(false)"), "la saisie n'est plus confiée");
+    assert.equal(ecouteur.includes("setTimeout"), false, "la saisie repart dans un minuteur");
+  });
+
+  it("ne retient aucune valeur de champ entre deux événements", () => {
+    // L'ancienne forme gardait deux minutes de mot de passe saisi dans une variable
+    // de module. Le tampon vit désormais dans le service worker, seul endroit qui
+    // survive à la page, et il n'y en a plus qu'un.
+    for (const nom of ["let tampon", "minuteurTampon", "VIE_DU_TAMPON"]) {
+      assert.equal(contenu.includes(nom), false, nom);
+    }
+  });
+
+  it("ne lit aucun mot de passe dans ce que le service worker lui répond sur l'invite", () => {
+    // L'invite nomme une origine et propose un nom d'utilisateur. Le mot de passe
+    // reste dans le service worker, et le clic le fait écrire de là.
+    assert.equal(contenu.includes("proposition.motDePasse"), false);
+    assert.ok(contenu.includes("proposition.origine"), "l'invite nomme l'origine de la saisie");
   });
 
   it("garde sa propre vérification d'origine sur chaque sujet qu'il accepte", () => {

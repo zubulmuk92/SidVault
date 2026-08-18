@@ -1,10 +1,12 @@
 /*
- * Service worker. Il fait trois choses, et rien de plus :
+ * Service worker. Il fait quatre choses, et rien de plus :
  *
  *  1. il calcule l'origine depuis l'URL que le navigateur rapporte, et jamais
  *     depuis un contenu de page (docs/design.md §6.2 point 3) ;
  *  2. il parle au relais par `transport.js`, la seule couture du projet ;
- *  3. il sert au cadre autorisé, et à lui seul, ce que le relais renvoie.
+ *  3. il sert au cadre autorisé, et à lui seul, ce que le relais renvoie ;
+ *  4. il garde, brièvement et en mémoire seule, la proposition d'enregistrement
+ *     que la page qui l'a produite n'a pas eu le temps d'afficher.
  *
  * **Faire transiter, pas retenir.** Un mot de passe reçu pour un remplissage
  * traverse `servirLeSecret()` dans une variable locale, repart comme réponse à la
@@ -13,6 +15,14 @@
  * `console.log` de ce fichier ne reçoit d'objet venant du relais ou de la page :
  * une trace de pile qui porte un mot de passe est une fuite, et la console se
  * lit.
+ *
+ * **La quatrième chose est la seule exception, et elle va dans l'autre sens.** Un
+ * mot de passe *saisi* n'est pas encore dans le coffre ; l'oublier avant que son
+ * propriétaire ait pu répondre à l'invite, c'est ne pas offrir la fonction. Il est
+ * donc retenu — en mémoire, une proposition par onglet, quatre-vingt-dix secondes,
+ * jamais sur le disque — et tout ce qui borne ce fait est dans `propositions.js`.
+ * Un mot de passe *rempli* vient du coffre et n'est, lui, jamais retenu : la
+ * distinction est la même que celle du script de contenu, et elle est nette.
  *
  * **Le secret ne part jamais vers la page : il est réclamé.** C'était l'inverse,
  * et c'était un défaut. Le service worker envoyait le mot de passe dans un
@@ -37,6 +47,7 @@ import {
   GENRES,
   REQUETES,
   SUJETS_DE_CADRE,
+  SUJETS_DE_PROPOSITION,
   SUJET_RECLAMATION,
   libelleEtat,
   texteEchec,
@@ -47,6 +58,7 @@ import { ACTIONS, decisionEnregistrement, evaluerSoumission } from "../commun/re
 import { EchecTransport, creerTransportNatif } from "./transport.js";
 import { creerTransportFactice } from "./transport-factice.js";
 import { creerRegistre } from "./autorisations.js";
+import { creerJournalDesPropositions } from "./propositions.js";
 import { messagePourCadre } from "./vers-la-page.js";
 
 /* ------------------------------------------------------------------ *
@@ -125,11 +137,12 @@ function origineOuEchec(url) {
 /* ------------------------------------------------------------------ *
  * Dialogue avec la page
  *
- * Trois sujets sortent d'ici vers un cadre, et aucun ne porte de secret :
- * `sonder`, `diagnostic`, `autoriserRemplissage`. Ce n'est pas une promesse de
- * commentaire : `messagePourCadre` est le seul constructeur de ces messages, il
- * ne connaît que ces trois sujets, et ses gabarits n'ont aucun champ où un
- * secret entrerait (`vers-la-page.js`).
+ * Quatre sujets sortent d'ici vers un cadre, et aucun ne porte de secret :
+ * `sonder`, `diagnostic`, `autoriserRemplissage`, `propositionEnAttente`. Ce n'est
+ * pas une promesse de commentaire : `messagePourCadre` est le seul constructeur de
+ * ces messages, il ne connaît que ces quatre sujets, et ses gabarits n'ont aucun
+ * champ où un secret entrerait — celui de `propositionEnAttente` n'a même aucun
+ * champ du tout (`vers-la-page.js`).
  * ------------------------------------------------------------------ */
 
 /**
@@ -497,67 +510,308 @@ async function poserLeCodeTotp(demande) {
  * ------------------------------------------------------------------ */
 
 /**
- * Répond au script de contenu : faut-il proposer, et quoi ?
+ * Propositions en attente, une par onglet au plus.
  *
- * L'origine vient de `expediteur.url`, l'URL du cadre telle que le navigateur la
- * rapporte. Le script de contenu ne l'envoie pas : il ne pourrait pas être cru
- * sur ce point.
+ * **La variable de module qui porte un mot de passe en clair**, et la seule. Tout
+ * ce qui la borne est dans `propositions.js` : une seule proposition par onglet,
+ * quatre-vingt-dix secondes, effacée dès qu'elle a servi, dès que l'utilisateur
+ * refuse, dès que l'onglet se ferme, et rien n'est jamais écrit sur le disque.
+ *
+ * Elle disparaît avec le service worker, et **c'est voulu** : un service worker de
+ * Manifest V3 est tué dès qu'il est inactif, l'invite ne revient alors pas, et le
+ * propriétaire enregistre son mot de passe à la main. Le rendre résistant à cet
+ * arrêt exigerait de poser le mot de passe sur le disque.
  */
-async function evaluerPourLaPage(message, expediteur) {
+const propositions = creerJournalDesPropositions();
+
+/**
+ * Reçoit la saisie que le script de contenu confie **pendant** l'événement de
+ * soumission.
+ *
+ * C'est la correction du défaut : le script de contenu n'a pas le temps d'afficher
+ * quoi que ce soit, puisque la page navigue et qu'il est détruit avec elle. Il
+ * confie donc son observation ici, dans la portée de l'événement, et le service
+ * worker ramènera l'invite sur la page suivante.
+ *
+ * **L'origine retenue est celle où la saisie a eu lieu**, prise de `expediteur.url`
+ * — l'URL du cadre telle que le navigateur la rapporte, jamais un champ du
+ * message, jamais l'URL de la page qui affichera l'invite. Une connexion sur
+ * `accounts.exemple.fr` mène très souvent sur `app.exemple.fr` : enregistrer
+ * l'entrée pour la seconde produirait une entrée dont l'origine ne correspondra
+ * plus jamais, donc un remplissage qui cesse silencieusement de fonctionner, et
+ * pire, rattacherait un identifiant à une origine contre laquelle le propriétaire
+ * ne s'est jamais authentifié.
+ */
+async function capturerLaSaisie(message, expediteur) {
+  const tabId = expediteur?.tab?.id;
+  if (tabId === undefined || tabId === null) return { ok: false };
+
   const examen = origineDeLOnglet(expediteur?.url);
-  if (!examen.remplissable) return { proposer: false };
+  if (!examen.remplissable) return { ok: false };
 
   const verdict = evaluerSoumission({
-    motDePasse: message.motDePasseNonVide ? "x" : "",
+    motDePasse: message.motDePasse,
     identifiant: message.identifiant,
     remplissageIntact: message.remplissageIntact === true,
   });
-  if (!verdict.proposer) return { proposer: false };
 
+  if (!verdict.proposer) {
+    // Rien à proposer, donc rien à retenir — et ce qui traînait de cet onglet
+    // n'a pas à survivre à ce verdict. C'est notamment le cas quand le
+    // formulaire soumis est celui que SidVault vient de remplir.
+    propositions.oublier(tabId);
+    apresChangement(tabId);
+    return { ok: false };
+  }
+
+  const range = propositions.deposer({
+    tabId,
+    origine: examen.origine,
+    identifiant: message.identifiant,
+    motDePasse: message.motDePasse,
+    provisoire: message.provisoire === true,
+  });
+  if (!range) return { ok: false };
+
+  apresChangement(tabId);
+  // Une saisie provisoire — soumission molle présumée — n'est pas présentée : on
+  // attend de savoir si le champ de mot de passe a disparu.
+  if (message.provisoire !== true) void presenterLaProposition(tabId);
+  return { ok: true };
+}
+
+/** Promeut une saisie provisoire : la soumission molle en était bien une. */
+function confirmerLaSaisie(expediteur) {
+  const tabId = expediteur?.tab?.id;
+  if (!propositions.confirmer(tabId)) return { ok: false };
+  apresChangement(tabId);
+  void presenterLaProposition(tabId);
+  return { ok: true };
+}
+
+/** Reprend une saisie provisoire : rien n'avait été soumis. */
+function retirerLaSaisie(expediteur) {
+  const tabId = expediteur?.tab?.id;
+  const retire = propositions.retirer(tabId);
+  if (retire) apresChangement(tabId);
+  return { ok: retire };
+}
+
+/** Efface la proposition de cet onglet : l'utilisateur a refusé l'invite. */
+function abandonnerLaProposition(expediteur) {
+  const tabId = expediteur?.tab?.id;
+  const oublie = propositions.oublier(tabId);
+  apresChangement(tabId);
+  return { ok: oublie };
+}
+
+/**
+ * Sert le contenu d'une proposition au cadre qui le réclame.
+ *
+ * **Le mot de passe n'en fait pas partie.** L'invite n'a pas besoin de lui : elle
+ * nomme une origine, propose un nom d'utilisateur, et le clic fait écrire le
+ * service worker depuis sa propre copie. Le mot de passe saisi entre donc dans le
+ * service worker et ne repart que vers l'agent — il ne retourne jamais à une page,
+ * même à celle qui l'a saisi.
+ *
+ * Seul le **cadre de premier niveau** est servi. `expediteur.frameId` vient du
+ * navigateur, et vaut zéro pour ce cadre-là : une iframe, y compris d'origine
+ * tierce, n'apprend donc ni sur quelle origine le propriétaire s'est connecté, ni
+ * sous quel nom. C'est aussi le cadre où l'invite doit s'afficher, la page
+ * d'arrivée n'ayant aucune raison d'être une iframe.
+ */
+async function servirLaProposition(expediteur) {
+  if (expediteur?.frameId !== 0) return { ok: false };
+  const apercu = propositions.apercu(expediteur?.tab?.id);
+  if (apercu === null) return { ok: false };
+
+  const decision = await decisionPourLOrigine(apercu.origine, apercu.identifiant);
+  if (decision === null) return { ok: false };
+
+  return { ok: true, origine: apercu.origine, identifiant: apercu.identifiant, ...decision };
+}
+
+/**
+ * Création ou entrée déjà connue, pour l'origine de la **saisie**.
+ *
+ * Rend `null` quand le relais ne répond pas : une invite qui ne pourrait rien
+ * enregistrer est pire qu'aucune invite, et la proposition attend alors la page
+ * suivante ou son échéance.
+ */
+async function decisionPourLOrigine(origine, identifiant) {
   const statut = await demander(REQUETES.statut, {});
-  if (!statut.ok) return { proposer: false };
+  if (!statut.ok) return null;
 
   // Coffre verrouillé : on propose quand même, mais la décision création /
-  // mise à jour ne peut pas être prise sans voir les entrées. Elle sera reprise
+  // entrée connue ne peut pas être prise sans voir les entrées. Elle sera reprise
   // à l'écriture, sur une vue fraîche et déverrouillée — ce qui évite le doublon
   // que docs/design.md §6.5 interdit.
   if (statut.trame.state !== ETATS.deverrouille) {
-    return {
-      proposer: true,
-      action: ACTIONS.creation,
-      idExistant: null,
-      homonymesMultiples: false,
-      verrouille: true,
-    };
+    return { action: ACTIONS.creation, verrouille: true };
   }
 
   const entrees = await demander(REQUETES.listerEntrees, ARGS_LISTE);
-  if (!entrees.ok) return { proposer: false };
+  if (!entrees.ok) return null;
 
-  const { exactes } = classerEntrees(examen.origine, entrees.trame.entries ?? []);
-  const decision = decisionEnregistrement({
-    identifiant: message.identifiant,
-    entreesDeLOrigine: exactes,
-  });
+  const { exactes } = classerEntrees(origine, entrees.trame.entries ?? []);
+  const decision = decisionEnregistrement({ identifiant, entreesDeLOrigine: exactes });
+  return { action: decision.action, verrouille: false };
+}
 
-  return { proposer: true, ...decision, verrouille: false };
+/**
+ * Réveille l'invite dans le cadre de premier niveau d'un onglet.
+ *
+ * Le message envoyé ne porte **aucun** champ : il dit qu'une proposition attend,
+ * et le cadre réclame ensuite ce qu'il faut pour l'afficher. Il part avec
+ * `frameId: 0`, donc aucune iframe ne le voit passer.
+ *
+ * Un cadre qui n'accuse pas réception — script pas encore injecté, page en cours
+ * de navigation, page non https où le script de contenu n'existe pas — n'est pas
+ * un échec définitif : `chrome.tabs.onUpdated` rappellera cette fonction au
+ * prochain chargement terminé de l'onglet, tant que la proposition vit.
+ */
+async function presenterLaProposition(tabId) {
+  if (propositions.apercu(tabId) === null) return false;
+  const accuse = await envoyerAuxCadres(tabId, SUJETS_DE_CADRE.proposition, {}, { frameId: 0 });
+  return accuse?.ok === true;
+}
+
+/**
+ * Signale sur l'icône de l'extension qu'une proposition attend dans cet onglet.
+ *
+ * Un chiffre, jamais un nom d'origine ni quoi que ce soit d'autre : une pastille
+ * se lit par-dessus l'épaule de son propriétaire. Elle existe parce qu'un état
+ * retenu par le service worker et invisible est un mauvais état — le propriétaire
+ * doit pouvoir constater que SidVault tient encore quelque chose, et la voir
+ * disparaître quand ce n'est plus le cas.
+ *
+ * Ce n'est **qu'un signal** : la pastille ne se clique pas pour retrouver
+ * l'invite. Ce qui ramène l'invite est le chargement de page suivant, aussi
+ * souvent qu'il en faut dans la durée de vie de la proposition — ce qui couvre le
+ * cas d'une connexion qui rebondit sur trois pages avant d'arriver.
+ *
+ * **Elle doit être reposée après chaque navigation, et cela a été trouvé en
+ * pilotant.** Chrome remet à zéro l'état par onglet de l'action — pastille, titre,
+ * icône — dès que l'onglet change de document. La pastille posée au moment de la
+ * saisie disparaissait donc précisément à la navigation que cette fonction sert à
+ * signaler : elle était vide sur la page d'arrivée, là où elle a tout son sens.
+ * D'où l'appel dans l'écouteur de `chrome.tabs.onUpdated`, à côté de la
+ * présentation de l'invite.
+ */
+function majBadge(tabId) {
+  if (tabId === undefined || tabId === null) return;
+  const enAttente = propositions.apercu(tabId) !== null;
+  try {
+    sansSuite(chrome.action.setBadgeText({ tabId, text: enAttente ? "1" : "" }));
+    if (enAttente) {
+      sansSuite(chrome.action.setBadgeBackgroundColor({ tabId, color: "#8a6a33" }));
+    }
+  } catch {
+    // L'onglet a pu disparaître entre-temps. Une pastille manquante n'a jamais
+    // empêché personne d'enregistrer un mot de passe.
+  }
+}
+
+/** Ignore le résultat d'une promesse sans laisser traîner un rejet. */
+function sansSuite(resultat) {
+  if (resultat !== null && typeof resultat?.catch === "function") resultat.catch(() => {});
+}
+
+/*
+ * Les deux fils qui rattachent une proposition au sort de son onglet.
+ *
+ * `onUpdated` est ce qui ramène l'invite après la navigation : le service worker
+ * n'a aucun moyen de savoir quand la page d'arrivée est prête, et il n'en cherche
+ * pas d'autre. **Écouter cet événement ne demande aucune permission** — seule la
+ * lecture de `tab.url`, `tab.title` et `tab.favIconUrl` exigerait `tabs`, et
+ * aucune n'est lue ici. Le numéro d'onglet suffit, et c'est heureux : l'origine de
+ * la page d'arrivée n'a de toute façon rien à faire dans cette décision.
+ *
+ * `onRemoved` efface ce qui restait. Un onglet fermé n'a plus d'invite à recevoir,
+ * et garder son mot de passe en mémoire serait une exposition sans usage.
+ *
+ * **Les deux ne sont posés que pendant qu'une proposition attend**, et retirés dès
+ * qu'il n'y en a plus. Deux raisons, et la seconde vaut mieux que la première :
+ *
+ *  1. un écouteur posé en permanence réveillerait le service worker à **chaque**
+ *    chargement de page de **chaque** onglet, pour lui faire constater qu'il n'a
+ *    rien à faire. Ce serait une empreinte permanente au service d'un état qui
+ *    n'existe que quelques dizaines de secondes par jour ;
+ *  2. Manifest V3 ne ressuscite un service worker arrêté que pour les écouteurs
+ *    déclarés **au premier niveau du module**. Posés ainsi, à l'exécution, ils ne
+ *    le ressuscitent pas — et c'est exactement ce qu'il faut : un service worker
+ *    arrêté a perdu la proposition, et le réveiller pour une invite qu'il ne peut
+ *    plus remplir serait absurde. La perte est le bon échec (`propositions.js`).
+ */
+function surChargementTermine(tabId, infos) {
+  if (infos?.status !== "complete") return;
+  // La pastille d'abord : Chrome vient de la retirer avec le document précédent.
+  majBadge(tabId);
+  void presenterLaProposition(tabId);
+}
+
+function surFermetureDOnglet(tabId) {
+  propositions.oublier(tabId);
+  ajusterLEcouteDesOnglets();
+}
+
+function ajusterLEcouteDesOnglets() {
+  const attend = propositions.taille() > 0;
+  for (const [evenement, ecouteur] of [
+    [chrome.tabs.onUpdated, surChargementTermine],
+    [chrome.tabs.onRemoved, surFermetureDOnglet],
+  ]) {
+    const pose = evenement.hasListener(ecouteur);
+    if (attend && !pose) evenement.addListener(ecouteur);
+    else if (!attend && pose) evenement.removeListener(ecouteur);
+  }
+}
+
+/** Ce qu'il faut faire après tout changement du journal : la pastille, et l'écoute. */
+function apresChangement(tabId) {
+  majBadge(tabId);
+  ajusterLEcouteDesOnglets();
 }
 
 /**
  * Écrit dans le coffre, sur clic explicite et jamais autrement.
  *
- * La décision création / mise à jour est **reprise ici**, sur les entrées telles
+ * **Rien de ce qui précède n'écrit.** La capture retient, la présentation affiche,
+ * la réclamation renseigne l'invite ; seule cette fonction parle d'écriture à
+ * l'agent, et elle n'est atteinte que par le clic sur « Enregistrer »
+ * (docs/design.md §6.3). Que l'invite reparaisse après une navigation ne change
+ * rien à cette règle : elle reparaît en attendant un clic, pas en s'y substituant.
+ *
+ * **L'origine écrite est celle de la saisie**, tenue par le journal, jamais celle
+ * de la page qui affiche l'invite. Le nom d'utilisateur, lui, vient de l'invite :
+ * c'est un champ que le propriétaire peut corriger, et c'est le seul.
+ *
+ * La décision création / entrée connue est **reprise ici**, sur les entrées telles
  * qu'elles sont au moment de l'écriture. Se fier à la décision calculée au
  * moment de l'invite laisserait une fenêtre pendant laquelle un enregistrement
  * fait ailleurs produirait le doublon que docs/design.md §6.5 interdit.
  */
 async function enregistrer(message, expediteur) {
-  const examen = origineDeLOnglet(expediteur?.url);
+  const tabId = expediteur?.tab?.id;
+  if (expediteur?.frameId !== 0) return { ok: false, texte: texteEchec(ECHECS.messageInconnu) };
+
+  const attente = propositions.pourEcriture(tabId);
+  if (attente === null) {
+    return {
+      ok: false,
+      texte:
+        "Cette proposition n'est plus en attente : elle a expiré, ou le service de " +
+        "l'extension a été arrêté entre-temps. Enregistrez ce mot de passe depuis la " +
+        "fenêtre SidVault.",
+    };
+  }
+
+  const examen = origineDeLOnglet(attente.origine);
   if (!examen.remplissable) {
     return { ok: false, texte: texteMotif(examen.motif) };
   }
 
-  const motDePasse = typeof message.motDePasse === "string" ? message.motDePasse : "";
+  const motDePasse = attente.motDePasse;
   if (motDePasse.trim().length === 0) {
     return { ok: false, texte: "Aucun mot de passe à enregistrer." };
   }
@@ -578,13 +832,18 @@ async function enregistrer(message, expediteur) {
   const entrees = await demander(REQUETES.listerEntrees, ARGS_LISTE);
   if (!entrees.ok) return { ok: false, texte: texteEchec(entrees.code) };
 
+  // Le nom d'utilisateur vient de l'invite, où le propriétaire a pu le corriger —
+  // une connexion en deux étapes laisse souvent le nom sur la page précédente. À
+  // défaut, celui qui a été relevé au moment de la saisie.
+  const identifiant = (
+    typeof message.identifiant === "string" ? message.identifiant : attente.identifiant
+  ).trim();
+
   const { exactes } = classerEntrees(examen.origine, entrees.trame.entries ?? []);
   const decision = decisionEnregistrement({
-    identifiant: message.identifiant,
+    identifiant,
     entreesDeLOrigine: exactes,
   });
-
-  const identifiant = typeof message.identifiant === "string" ? message.identifiant.trim() : "";
 
   /*
    * **L'extension ne modifie pas une entrée existante, et ce refus protège des
@@ -634,6 +893,11 @@ async function enregistrer(message, expediteur) {
   });
   if (!ecriture.ok) return { ok: false, texte: texteEchec(ecriture.code) };
 
+  // Servie : effacée. Ce mot de passe est dans le coffre, le retenir une seconde
+  // de plus n'apporterait rien à personne.
+  propositions.oublier(tabId);
+  apresChangement(tabId);
+
   return { ok: true, action: decision.action, texte: "Entrée créée." };
 }
 
@@ -650,7 +914,7 @@ async function enregistrer(message, expediteur) {
  * la réponse est le registre d'autorisations, et lui ne regarde que ce que le
  * navigateur dit de l'expéditeur.
  */
-const SUJETS_DE_PAGE = new Set(["evaluerSoumission", "enregistrer", SUJET_RECLAMATION]);
+const SUJETS_DE_PAGE = new Set([...Object.values(SUJETS_DE_PROPOSITION), SUJET_RECLAMATION]);
 
 /** Préfixe des URLs de cette extension, calculé une fois. */
 const PREFIXE_EXTENSION = chrome.runtime.getURL("");
@@ -709,11 +973,23 @@ async function router(message, expediteur) {
     case SUJET_RECLAMATION:
       return servirLeSecret(message, expediteur);
 
-    case "evaluerSoumission":
-      return evaluerPourLaPage(message, expediteur);
+    case SUJETS_DE_PROPOSITION.capturer:
+      return capturerLaSaisie(message, expediteur);
 
-    case "enregistrer":
+    case SUJETS_DE_PROPOSITION.confirmer:
+      return confirmerLaSaisie(expediteur);
+
+    case SUJETS_DE_PROPOSITION.retirer:
+      return retirerLaSaisie(expediteur);
+
+    case SUJETS_DE_PROPOSITION.reclamer:
+      return servirLaProposition(expediteur);
+
+    case SUJETS_DE_PROPOSITION.enregistrer:
       return enregistrer(message, expediteur);
+
+    case SUJETS_DE_PROPOSITION.abandonner:
+      return abandonnerLaProposition(expediteur);
 
     default:
       return { ok: false, texte: texteEchec(ECHECS.messageInconnu) };

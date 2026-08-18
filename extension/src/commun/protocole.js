@@ -105,7 +105,7 @@ export const COUTURE_A_VALIDER = Object.freeze([REQUETES.fenetreBureau]);
 /**
  * Sujets que le service worker adresse aux **cadres** d'une page.
  *
- * Aucun ne porte de secret, et ce n'est pas une promesse verbale : ces trois
+ * Aucun ne porte de secret, et ce n'est pas une promesse verbale : ces quatre
  * sujets sont les seuls que `../arriere-plan/vers-la-page.js` sait construire, et
  * il est le seul chemin vers `chrome.tabs.sendMessage`. Un mot de passe ne peut
  * donc pas partir vers une page, ni vers un cadre nommé, ni vers tous.
@@ -114,15 +114,55 @@ export const COUTURE_A_VALIDER = Object.freeze([REQUETES.fenetreBureau]);
  * (`SUJETS_DE_CADRE.autoriser` lui dit qu'il peut le faire), et il lui parvient
  * comme réponse à sa propre demande — donc à lui seul, Chrome ne routant une
  * réponse que vers l'expéditeur.
+ *
+ * `proposition` suit exactement la même logique, pour la même raison. C'est le
+ * réveil de l'invite d'enregistrement sur la page qui suit une connexion, et son
+ * gabarit **n'a aucun champ du tout** : il ne dit que « une proposition attend
+ * dans cet onglet ». Ce qu'elle contient — l'origine de la saisie, le nom
+ * d'utilisateur — ne part qu'en **réponse** à la réclamation du cadre de premier
+ * niveau, et le mot de passe ne part jamais nulle part.
  */
 export const SUJETS_DE_CADRE = Object.freeze({
   sonder: "sonder",
   diagnostic: "diagnostic",
   autoriser: "autoriserRemplissage",
+  proposition: "propositionEnAttente",
 });
 
 /** Sujet par lequel un cadre autorisé réclame le secret qu'il va poser. */
 export const SUJET_RECLAMATION = "reclamerSecret";
+
+/**
+ * Sujets par lesquels un script de contenu parle de la proposition
+ * d'enregistrement (docs/design.md §6.5).
+ *
+ * **Pourquoi ils existent tous les six, plutôt qu'un seul.** La saisie doit être
+ * confiée au service worker **pendant** l'événement de soumission, parce que la
+ * page ne sera plus là un tour de boucle plus tard : c'est `capturer`, et c'est
+ * la correction du défaut qui faisait disparaître l'invite dès que la connexion
+ * menait à une autre page. Le reste découle de cette contrainte :
+ *
+ *  - `confirmer` et `retirer` tranchent une soumission « molle », dont on ne sait
+ *    qu'après un délai si elle en était une. La saisie est confiée d'emblée,
+ *    marquée provisoire, puis promue ou reprise ;
+ *  - `reclamer` est la façon dont le cadre de premier niveau obtient de quoi
+ *    afficher l'invite — en réponse à sa propre demande, jamais par un envoi ;
+ *  - `enregistrer` est le clic, et le **seul** chemin vers une écriture ;
+ *  - `abandonner` est le refus de l'utilisateur, qui doit effacer sur-le-champ ce
+ *    que le service worker retient.
+ *
+ * Aucun de ces messages ne fait sortir de secret du service worker : `reclamer`
+ * rend une origine et un nom d'utilisateur, `enregistrer` rend un compte rendu.
+ * Le mot de passe saisi entre par `capturer` et ne ressort que vers l'agent.
+ */
+export const SUJETS_DE_PROPOSITION = Object.freeze({
+  capturer: "capturerSaisie",
+  confirmer: "confirmerSaisie",
+  retirer: "retirerSaisie",
+  reclamer: "reclamerProposition",
+  enregistrer: "enregistrerProposition",
+  abandonner: "abandonnerProposition",
+});
 
 /**
  * Ce qu'une autorisation permet de réclamer — et rien d'autre.

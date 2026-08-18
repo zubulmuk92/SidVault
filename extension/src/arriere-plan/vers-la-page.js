@@ -27,7 +27,7 @@
  *
  * Trois choses le garantissent :
  *
- *  1. **une liste blanche de sujets.** `SUJETS_DE_CADRE` en compte trois, et
+ *  1. **une liste blanche de sujets.** `SUJETS_DE_CADRE` en compte quatre, et
  *     `remplir` n'en fait pas partie. Un sujet inconnu lève ;
  *  2. **des gabarits fermés.** Le message rendu est construit champ par champ,
  *     depuis un gabarit figé. Un champ que l'appelant ajoute — `charge`,
@@ -138,12 +138,31 @@ const GABARITS = Object.freeze({
     idEntree: identifiantEntree(details.idEntree),
     jeton: jeton(details.jeton),
   }),
+
+  /*
+   * « Une proposition d'enregistrement attend dans cet onglet », et **rien
+   * d'autre** : ce gabarit n'a aucun champ, et c'est délibéré.
+   *
+   * Le cadre de premier niveau, réveillé par ce message sur la page qui suit une
+   * connexion, réclame ensuite le contenu de la proposition et le reçoit en
+   * réponse à sa propre demande. Ce détour n'est pas une politesse envers ce
+   * fichier : le contenu comprend le nom d'utilisateur saisi, et un champ où
+   * écrire une chaîne libre serait précisément le champ par lequel un mot de
+   * passe pourrait un jour repartir vers une page. Ici il n'y a pas de champ, donc
+   * pas de question.
+   *
+   * `details` n'est pas lu. La ligne l'ignore explicitement plutôt que d'omettre
+   * le paramètre, pour que les quatre gabarits gardent la même signature.
+   */
+  [SUJETS_DE_CADRE.proposition]: () => ({
+    sujet: SUJETS_DE_CADRE.proposition,
+  }),
 });
 
 /**
  * Construit un message destiné aux cadres d'une page.
  *
- * @param {string} sujet un des trois de `SUJETS_DE_CADRE`.
+ * @param {string} sujet un des quatre de `SUJETS_DE_CADRE`.
  * @param {object} details valeurs des champs du gabarit.
  * @returns {object} message figé, sans aucun champ hors gabarit.
  * @throws {MessageInterdit} sujet hors liste, ou valeur hors forme.

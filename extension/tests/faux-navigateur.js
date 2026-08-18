@@ -23,11 +23,25 @@
  *  - `expediteur` est rempli par le navigateur : `tab.id`, `frameId`, `url`,
  *    `origin`. Aucun cadre ne choisit ce qu'il contient.
  *
+ * Ce qu'il imite aussi, depuis que l'invite d'enregistrement survit à une
+ * navigation :
+ *
+ *  - `chrome.tabs.onUpdated` et `chrome.tabs.onRemoved`, les deux événements par
+ *    lesquels le service worker apprend qu'une page est prête et qu'un onglet a
+ *    disparu. Aucun ne porte d'URL, exactement comme sans la permission `tabs` ;
+ *  - une **navigation** : les cadres de l'onglet disparaissent, un cadre neuf les
+ *    remplace — éventuellement sur une autre origine — et le chargement se
+ *    termine. C'est la seule façon de vérifier qu'une observation faite avant la
+ *    navigation est encore là après ;
+ *  - assez d'arbre de rendu pour que l'invite se construise, se lise et se
+ *    clique : des nœuds qui retiennent leur texte, leurs enfants, leurs écouteurs,
+ *    et une racine fantôme dont le mode est noté.
+ *
  * Ce qu'il n'imite pas, et qui est dit plutôt que caché : le DOM y est réduit à
- * ce que `modele-champs.js` lit d'un champ, il n'y a ni mise en page ni cascade,
- * `HTMLInputElement.prototype` n'a pas de mutateur `value` (le remplissage passe
- * donc par l'affectation de repli), et une racine fantôme n'y est pas simulée. Ce
- * qui se vérifie ici est le **protocole**, pas le rendu ; le rendu se vérifie en
+ * ce que `modele-champs.js` lit d'un champ, il n'y a ni mise en page ni cascade ni
+ * véritable encapsulation de racine fantôme, et `HTMLInputElement.prototype` n'a
+ * pas de mutateur `value` (le remplissage passe donc par l'affectation de repli).
+ * Ce qui se vérifie ici est le **protocole**, pas le rendu ; le rendu se vérifie en
  * pilotant un vrai navigateur, et docs/extension.md §11 dit lequel des deux prouve
  * quoi.
  */
@@ -79,6 +93,74 @@ function creerChamp(attributs, document, formulaire) {
   return champ;
 }
 
+/**
+ * Un nœud de rendu, juste assez réel pour que l'invite d'enregistrement se
+ * construise, se lise et se clique.
+ *
+ * Il retient son texte, ses enfants, ses écouteurs et le mode de sa racine
+ * fantôme. Il n'encapsule rien : un test peut lire ce qu'un vrai navigateur
+ * cacherait derrière une racine fermée, ce qui est indispensable pour vérifier le
+ * texte de l'invite et ne prouve évidemment rien sur l'encapsulation elle-même —
+ * celle-là ne se vérifie que dans un vrai navigateur.
+ */
+function creerNoeud(nom) {
+  const ecouteurs = new Map();
+  const noeud = {
+    tagName: String(nom).toUpperCase(),
+    type: "",
+    value: "",
+    placeholder: "",
+    textContent: "",
+    hidden: false,
+    disabled: false,
+    enfants: [],
+    ombre: null,
+    modeDOmbre: null,
+    parent: null,
+    style: { setProperty() {} },
+    setAttribute() {},
+    append(...ajouts) {
+      for (const ajout of ajouts) {
+        ajout.parent = noeud;
+        noeud.enfants.push(ajout);
+      }
+    },
+    remove() {
+      const place = noeud.parent?.enfants.indexOf(noeud) ?? -1;
+      if (place !== -1) noeud.parent.enfants.splice(place, 1);
+      noeud.parent = null;
+    },
+    addEventListener(type, rappel) {
+      if (!ecouteurs.has(type)) ecouteurs.set(type, []);
+      ecouteurs.get(type).push(rappel);
+    },
+    async declencher(type) {
+      for (const rappel of [...(ecouteurs.get(type) ?? [])]) await rappel({ type, target: noeud });
+    },
+    attachShadow(options) {
+      noeud.modeDOmbre = options?.mode ?? null;
+      noeud.ombre = creerNoeud("racine-fantome");
+      noeud.ombre.parent = noeud;
+      return noeud.ombre;
+    },
+  };
+  return noeud;
+}
+
+/** Tout le texte d'un arbre de nœuds, racine fantôme comprise. */
+export function texteDe(noeud) {
+  if (noeud === null || noeud === undefined) return "";
+  const propre = typeof noeud.textContent === "string" ? noeud.textContent : "";
+  const dessous = [noeud.ombre, ...(noeud.enfants ?? [])].map(texteDe).join(" ");
+  return `${propre} ${dessous}`.trim();
+}
+
+/** Tous les nœuds d'un arbre, racine fantôme comprise. */
+function tousLesNoeuds(noeud) {
+  if (noeud === null || noeud === undefined) return [];
+  return [noeud, ...[noeud.ombre, ...(noeud.enfants ?? [])].flatMap(tousLesNoeuds)];
+}
+
 function creerDocument(champsVoulus) {
   const ecouteurs = new Map();
   const formulaire = { getAttribute: (nom) => (nom === "id" ? "formulaire-essai" : null) };
@@ -86,29 +168,25 @@ function creerDocument(champsVoulus) {
   const document = {
     forms: [formulaire],
     defaultView: null,
-    body: { append() {} },
-    documentElement: { append() {} },
+    body: creerNoeud("body"),
+    documentElement: creerNoeud("html"),
     addEventListener(type, rappel) {
       if (!ecouteurs.has(type)) ecouteurs.set(type, []);
       ecouteurs.get(type).push(rappel);
     },
-    declencher(type, cible) {
-      for (const rappel of ecouteurs.get(type) ?? []) rappel({ type, target: cible });
+    /**
+     * Déclenche un événement sur le document, à la façon d'un événement
+     * bouillonnant capté par un écouteur posé sur `document`.
+     *
+     * `supplement` porte ce que l'écouteur lit en plus du type et de la cible —
+     * `key` pour un `keydown`, par exemple.
+     */
+    declencher(type, cible, supplement = {}) {
+      for (const rappel of [...(ecouteurs.get(type) ?? [])]) {
+        rappel({ type, target: cible, ...supplement });
+      }
     },
-    createElement() {
-      // L'invite d'enregistrement n'est pas l'objet de ces tests ; ce nœud existe
-      // pour que rien ne lève si un chemin y passe.
-      const noeud = {
-        style: { setProperty() {} },
-        textContent: "",
-        hidden: false,
-        append() {},
-        addEventListener() {},
-        setAttribute() {},
-        attachShadow: () => ({ append() {} }),
-      };
-      return noeud;
-    },
+    createElement: (nom) => creerNoeud(nom),
     querySelectorAll: () => document.champs,
   };
 
@@ -117,9 +195,18 @@ function creerDocument(champsVoulus) {
 }
 
 function creerFenetre(document, origine, origineDuSommet) {
+  const ecouteurs = new Map();
   const fenetre = {
     matchMedia: () => ({ matches: false }),
-    addEventListener() {},
+    addEventListener(type, rappel) {
+      if (!ecouteurs.has(type)) ecouteurs.set(type, []);
+      ecouteurs.get(type).push(rappel);
+    },
+    // `pagehide` compte : c'est par lui que le script de contenu tranche une
+    // soumission molle dont la page s'en va avant le contrôle différé.
+    declencher(type) {
+      for (const rappel of [...(ecouteurs.get(type) ?? [])]) rappel({ type });
+    },
     getComputedStyle: () => ({ visibility: "visible", display: "block", opacity: "1" }),
     location: { origin: origine },
   };
@@ -157,6 +244,11 @@ export async function creerFauxNavigateur() {
   const versLesCadres = [];
   /** Tout ce qui est arrivé au service worker, et de qui. */
   const versLeWorker = [];
+  /** Écouteurs des deux événements d'onglet auxquels le service worker s'abonne. */
+  const surChargement = [];
+  const surFermeture = [];
+  /** Texte de la pastille de l'icône, par onglet. */
+  const pastilles = new Map();
 
   /** Livre un message aux écouteurs d'un destinataire, à la façon de Chrome. */
   function livrer(ecouteurs, message, expediteur) {
@@ -215,6 +307,47 @@ export async function creerFauxNavigateur() {
     return await livrer(ecouteursWorker, message, expediteur);
   }
 
+  /**
+   * Détruit les cadres d'un onglet, comme une navigation ou une fermeture le fait.
+   *
+   * **Ce qui est imité ici est décisif pour tout ce jalon.** Un cadre détruit ne
+   * reçoit plus rien, n'envoie plus rien, et — le point que le premier essai de ce
+   * fichier manquait — la réponse à un message qu'il avait déjà envoyé ne lui
+   * parvient jamais : son contexte JavaScript n'existe plus, donc rien n'y
+   * s'exécute. Sans cela, la page qui vient de disparaître continuait d'afficher
+   * l'invite dans le faux navigateur, et un test qui prétend vérifier qu'elle
+   * survit à la navigation ne vérifiait rien du tout.
+   *
+   * Ce qui n'est pas imité, parce que c'est ainsi que Chrome se comporte : un
+   * message **déjà parti** vers le service worker lui parvient bien. C'est
+   * exactement ce sur quoi la correction repose.
+   */
+  function detruireLesCadres(tabId) {
+    for (let i = cadres.length - 1; i >= 0; i -= 1) {
+      if (cadres[i].tabId !== tabId) continue;
+      cadres[i].detruit = true;
+      cadres[i].ecouteurs.length = 0;
+      cadres.splice(i, 1);
+    }
+  }
+
+  /** Une promesse qui ne sera ni tenue ni rejetée : la page n'est plus là pour la voir. */
+  function jamais() {
+    return new Promise(() => {});
+  }
+
+  /** Un événement de `chrome.tabs`, avec les trois méthodes que Chrome expose. */
+  function registreDEcouteurs(liste) {
+    return {
+      addListener: (rappel) => liste.push(rappel),
+      removeListener: (rappel) => {
+        const place = liste.indexOf(rappel);
+        if (place !== -1) liste.splice(place, 1);
+      },
+      hasListener: (rappel) => liste.includes(rappel),
+    };
+  }
+
   globalThis.chrome = {
     runtime: {
       lastError: undefined,
@@ -236,6 +369,25 @@ export async function creerFauxNavigateur() {
             c.ecouteurs.length > 0,
         );
         return await premiereReponse(cibles.map((c) => livrer(c.ecouteurs, message, { id: "faux" })));
+      },
+      // Le service worker s'y abonne pour savoir qu'une page est prête et qu'un
+      // onglet a disparu. Ni l'un ni l'autre ne livre d'URL : c'est ce que Chrome
+      // fait sans la permission `tabs`, et le service worker n'en lit aucune.
+      //
+      // `removeListener` et `hasListener` comptent : le service worker ne pose ces
+      // écouteurs que pendant qu'une proposition attend, et les retire ensuite. Un
+      // faux navigateur qui accepterait `addListener` en ignorant le reste cacherait
+      // le fait qu'il ne les retire jamais.
+      onUpdated: registreDEcouteurs(surChargement),
+      onRemoved: registreDEcouteurs(surFermeture),
+    },
+    action: {
+      setBadgeText({ tabId, text }) {
+        pastilles.set(tabId, text);
+        return Promise.resolve();
+      },
+      setBadgeBackgroundColor() {
+        return Promise.resolve();
       },
     },
   };
@@ -267,7 +419,16 @@ export async function creerFauxNavigateur() {
       script = true,
       muet = false,
     }) {
-      const cadre = { tabId, frameId, origine, origineDuSommet, ecouteurs: [], document: null };
+      const cadre = {
+        tabId,
+        frameId,
+        origine,
+        origineDuSommet,
+        ecouteurs: [],
+        document: null,
+        fenetre: null,
+        detruit: false,
+      };
 
       if (muet) {
         cadre.ecouteurs.push(() => true);
@@ -275,6 +436,7 @@ export async function creerFauxNavigateur() {
         const document = creerDocument(champs);
         const fenetre = creerFenetre(document, origine, origineDuSommet);
         cadre.document = document;
+        cadre.fenetre = fenetre;
 
         const bac = {
           window: fenetre,
@@ -292,7 +454,20 @@ export async function creerFauxNavigateur() {
           chrome: {
             runtime: {
               onMessage: { addListener: (rappel) => cadre.ecouteurs.push(rappel) },
-              sendMessage: (message) => auWorker(message, expediteurDeCadre(cadre)),
+              sendMessage: (message) => {
+                if (cadre.detruit) return jamais();
+                const promesse = auWorker(message, expediteurDeCadre(cadre));
+                return new Promise((resoudre, rejeter) => {
+                  promesse.then(
+                    (valeur) => {
+                      if (!cadre.detruit) resoudre(valeur);
+                    },
+                    (echec) => {
+                      if (!cadre.detruit) rejeter(echec);
+                    },
+                  );
+                });
+              },
             },
           },
         };
@@ -365,6 +540,165 @@ export async function creerFauxNavigateur() {
     /** Sujets envoyés aux cadres, dans l'ordre. */
     sujetsEnvoyes() {
       return versLesCadres.map((e) => e.message?.sujet);
+    },
+
+    /* ---------------------------------------------------------------- *
+     * Piloter la page
+     * ---------------------------------------------------------------- */
+
+    /** Tape une valeur dans un champ, événement `input` compris. */
+    async taper(cadre, indice, valeur) {
+      const champ = cadre.document.champs[indice];
+      champ.value = valeur;
+      cadre.document.declencher("input", champ);
+      await souffler();
+    },
+
+    /** Soumet le formulaire : l'événement `submit` que le navigateur émet. */
+    async soumettre(cadre) {
+      cadre.document.declencher("submit", cadre.document.champs[0] ?? null);
+      await souffler();
+    },
+
+    /** Appuie sur Entrée dans un champ — début d'une soumission molle présumée. */
+    async entrer(cadre, indice = 0) {
+      cadre.document.declencher("keydown", cadre.document.champs[indice] ?? null, { key: "Enter" });
+      await souffler();
+    },
+
+    /** Clique sur un bouton de soumission — l'autre début d'une soumission molle. */
+    async cliquerSurUnBouton(cadre) {
+      cadre.document.declencher("click", { closest: () => ({ tagName: "BUTTON" }) });
+      await souffler();
+    },
+
+    /** Retire les champs de la page : ce que voit le contrôle de soumission molle. */
+    async retirerLesChamps(cadre) {
+      cadre.document.champs = [];
+      await souffler();
+    },
+
+    /** Émet `pagehide`, comme le navigateur au départ d'une page. */
+    async quitterLaPage(cadre) {
+      cadre.fenetre?.declencher("pagehide");
+      await souffler();
+    },
+
+    /* ---------------------------------------------------------------- *
+     * Piloter l'onglet
+     * ---------------------------------------------------------------- */
+
+    /**
+     * Rejoue une navigation.
+     *
+     * Les cadres de l'onglet disparaissent — c'est ce qui arrive au script de
+     * contenu, et c'est tout le défaut que ce jalon corrige — puis un cadre neuf
+     * les remplace, éventuellement sur une autre origine, et le chargement se
+     * termine. `origine: null` joue une page où le script de contenu n'existe pas,
+     * une page http par exemple.
+     */
+    async naviguer({ tabId = 1, origine = "https://demo.sidvault.invalid", champs = [] } = {}) {
+      detruireLesCadres(tabId);
+      // Chrome remet à zéro l'état par onglet de l'action — pastille, titre, icône —
+      // dès que l'onglet change de document. Constaté en pilotant : la pastille
+      // posée au moment de la saisie était vide sur la page d'arrivée, là où elle a
+      // tout son sens. Le faux navigateur l'imite pour que la régression échoue ici
+      // plutôt qu'à l'écran.
+      pastilles.delete(tabId);
+      const cadre =
+        origine === null ? null : navigateur.ajouterCadre({ tabId, frameId: 0, origine, champs });
+      await navigateur.chargementTermine(tabId);
+      return cadre;
+    },
+
+    /** `chrome.tabs.onUpdated` avec `status: "complete"`, et rien d'autre. */
+    async chargementTermine(tabId = 1) {
+      for (const rappel of [...surChargement]) rappel(tabId, { status: "complete" }, { id: tabId });
+      await souffler();
+    },
+
+    /** Ferme l'onglet : ses cadres disparaissent, `chrome.tabs.onRemoved` part. */
+    async fermerLOnglet(tabId = 1) {
+      detruireLesCadres(tabId);
+      for (const rappel of [...surFermeture]) {
+        rappel(tabId, { windowId: 1, isWindowClosing: false });
+      }
+      await souffler();
+    },
+
+    /** Texte de la pastille posée sur l'icône pour cet onglet. */
+    pastille(tabId = 1) {
+      return pastilles.get(tabId) ?? "";
+    },
+
+    /**
+     * Combien d'écouteurs d'événements d'onglet le service worker tient posés.
+     *
+     * Doit être nul quand rien n'attend : un écouteur posé en permanence
+     * réveillerait le service worker à chaque chargement de page de chaque onglet,
+     * et — plus important — Manifest V3 ressusciterait un service worker arrêté pour
+     * une proposition qu'il a justement perdue.
+     */
+    ecouteursDOnglet() {
+      return surChargement.length + surFermeture.length;
+    },
+
+    /* ---------------------------------------------------------------- *
+     * Lire l'invite
+     * ---------------------------------------------------------------- */
+
+    /**
+     * L'invite d'enregistrement affichée dans ce cadre, ou `null`.
+     *
+     * L'hôte est le dernier nœud ajouté au corps du document, et son contenu vit
+     * dans sa racine fantôme.
+     */
+    invite(cadre) {
+      const hote = (cadre?.document?.body.enfants ?? []).at(-1) ?? null;
+      if (hote === null || hote.ombre === null) return null;
+      const noeuds = tousLesNoeuds(hote);
+      return {
+        hote,
+        modeDOmbre: hote.modeDOmbre,
+        texte: texteDe(hote),
+        champNom: noeuds.find((n) => n.tagName === "INPUT") ?? null,
+        boutons: noeuds.filter((n) => n.tagName === "BUTTON"),
+        bouton(libelle) {
+          return noeuds.find((n) => n.tagName === "BUTTON" && n.textContent === libelle) ?? null;
+        },
+      };
+    },
+
+    /**
+     * Attend que l'invite paraisse dans ce cadre, et la rend.
+     *
+     * L'attente est en vraies millisecondes, jusqu'à deux secondes : le contrôle de
+     * soumission molle du script de contenu est un minuteur de sept cents
+     * millisecondes, et une boucle de tours de boucle ne l'atteindrait pas.
+     */
+    async attendreLInvite(cadre) {
+      for (let essai = 0; essai < 400; essai += 1) {
+        const invite = navigateur.invite(cadre);
+        if (invite !== null) return invite;
+        await navigateur.patienter(5);
+      }
+      throw new Error("aucune invite affichée");
+    },
+
+    /** Laisse passer les tours de boucle, pour qu'une absence veuille dire quelque chose. */
+    async reposer(tours = 40) {
+      for (let i = 0; i < tours; i += 1) await souffler();
+    },
+
+    /**
+     * Attend un vrai délai.
+     *
+     * À employer avant d'affirmer qu'une soumission molle **n'a pas** produit
+     * d'invite : le contrôle qui tranche court sur un minuteur de sept cents
+     * millisecondes, et conclure avant qu'il ait couru serait conclure trop tôt.
+     */
+    async patienter(millisecondes) {
+      await new Promise((r) => setTimeout(r, millisecondes));
     },
   };
 

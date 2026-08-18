@@ -252,6 +252,34 @@ describe("aucun secret dans une console", () => {
     }
   });
 
+  it("rien n'est écrit sur le disque, par aucun moyen", () => {
+    /*
+     * **Le test qui garde la proposition d'enregistrement en mémoire.** Le service
+     * worker retient brièvement un mot de passe **saisi**, en clair, le temps que
+     * son propriétaire réponde à l'invite (`propositions.js`). Le poser dans
+     * `chrome.storage.local` — la façon la plus naturelle de le faire survivre à
+     * l'arrêt du service worker — l'écrirait en clair dans le profil de
+     * l'extension, sur le disque, ce que ce projet refuse tout entier.
+     *
+     * Ce n'est donc pas seulement la permission `storage` qui n'est pas demandée
+     * (ci-dessus) : aucun moyen de persister n'est nommé nulle part.
+     */
+    const interdits = [
+      /\bchrome\s*\.\s*storage\b/,
+      /\blocalStorage\b/,
+      /\bsessionStorage\b/,
+      /\bindexedDB\b/,
+      /\bcaches\b/,
+      /\bshowSaveFilePicker\b/,
+    ];
+    for (const fichier of fichiers([".js"])) {
+      const contenu = sansCommentaires(readFileSync(fichier, "utf8"));
+      for (const motif of interdits) {
+        assert.ok(!motif.test(contenu), `${path.relative(RACINE, fichier)} : ${motif}`);
+      }
+    }
+  });
+
   it("aucun mot du vocabulaire des secrets n'apparaît dans un texte d'échec", async () => {
     const { ECHECS, texteEchec } = await import("../src/commun/protocole.js");
     for (const code of Object.values(ECHECS)) {

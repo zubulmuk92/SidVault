@@ -365,10 +365,10 @@ un accès permanent aux pages au lieu d'un accès lié à un geste.
 |---|---|
 | `<all_urls>` | Le remplissage exige https (`docs/design.md` §6.2 point 2). `http:`, `file:`, `ftp:` n'ont rien à y faire. |
 | `host_permissions` | Le seul accès aux pages est celui du script de contenu déclaré, plus `activeTab` sur geste. |
-| `tabs` | `activeTab` couvre le seul onglet utile, au seul moment utile. |
+| `tabs` | `activeTab` couvre le seul onglet utile, au seul moment utile. **S'abonner à `chrome.tabs.onUpdated` et `chrome.tabs.onRemoved` n'exige pas cette permission** : sans elle, l'événement arrive privé de `url`, `title` et `favIconUrl`, et c'est tout ce qu'elle changerait ici — le service worker ne lit que le numéro d'onglet et l'état du chargement (§9). Vérifié en pilotant : avec `["nativeMessaging", "activeTab"]` pour tout manifeste, les deux abonnements existent et se déclenchent, et l'objet reçu ne porte que `{ status }`. |
 | `scripting` | Le script de contenu est déclaré statiquement : rien n'a besoin d'injecter du code à l'exécution. La demander ouvrirait la capacité d'exécuter du code arbitraire dans une page depuis le service worker, sans qu'aucune fonction l'exige. |
 | `webNavigation` | Aurait servi à énumérer les cadres d'un onglet. Le cadre principal est toujours `frameId: 0`, et le §6 explique comment les cadres de même origine sont atteints sans énumération. |
-| `storage` | Rien n'est persisté. Le transport de démonstration (§7) vit dans une variable du service worker et disparaît avec lui, ce qui garantit qu'il ne peut pas rester allumé sans qu'on l'ait rallumé à la main. |
+| `storage` | Rien n'est persisté. Le transport de démonstration (§7) vit dans une variable du service worker et disparaît avec lui, ce qui garantit qu'il ne peut pas rester allumé sans qu'on l'ait rallumé à la main. La proposition d'enregistrement en attente (§9) vit au même endroit et pour la même raison, en plus forte : elle porte un mot de passe en clair, et `chrome.storage.local` l'écrirait sur le disque. Un test échoue si `chrome.storage`, `localStorage`, `sessionStorage` ou `indexedDB` apparaît dans un fichier de l'extension. |
 | `clipboardWrite` | Le presse-papiers d'un gestionnaire de mots de passe exige les marqueurs Win32 d'exclusion de l'historique (`docs/design.md` §7.4), qu'aucune API web ne sait poser. La copie reste l'affaire de l'agent et de la fenêtre de bureau. |
 | `alarms`, `cookies`, `downloads`, `management`, `debugger`, `webRequest` | Aucun usage. |
 
@@ -386,7 +386,11 @@ portée et l'abandon d'une exigence explicite du propriétaire du projet.
 
 Ce que le script fait au chargement d'une page : il pose des écouteurs, et
 s'arrête là. Aucun balayage, aucun calcul d'origine, aucun message spontané, et
-**jamais** de remplissage.
+**jamais** de remplissage. Il n'interroge notamment pas le service worker pour
+savoir s'il y a une invite à afficher : ce serait un message par page https
+chargée, donc un réveil du service worker sur chaque page visitée. C'est le
+service worker qui parle le premier, et seulement quand il a quelque chose à dire
+(§9).
 
 ### Politique de sécurité de contenu
 
@@ -566,16 +570,26 @@ sautée.
 
 **Ce qui rend le retour du défaut structurellement impossible**, plutôt que
 seulement déconseillé : tous les messages vers la page sont construits par un seul
-module (`extension/src/arriere-plan/vers-la-page.js`), qui ne connaît que les trois
-sujets sans secret et n'a, pour chacun, que des champs nommés et contraints — une
-origine https canonique, un identifiant d'entrée de 32 chiffres hexadécimaux, un
-jeton, un genre. Un champ surnuméraire glissé par un appelant n'est pas recopié :
-il n'existe nulle part dans le gabarit. Et `chrome.tabs.sendMessage` n'est nommé
-qu'à un seul endroit de toute l'extension, dans la fonction qui passe par ce
-module. `extension/tests/vers-la-page.test.js` lit la source et échoue si l'une de
-ces deux propriétés cesse d'être vraie ; `extension/tests/remplissage.test.js`
-fouille, à chaque test, tout ce qui a été passé à `chrome.tabs.sendMessage` à la
-recherche du mot de passe de démonstration.
+module (`extension/src/arriere-plan/vers-la-page.js`), qui ne connaît que les
+**quatre** sujets sans secret et n'a, pour chacun, que des champs nommés et
+contraints — une origine https canonique, un identifiant d'entrée de 32 chiffres
+hexadécimaux, un jeton, un genre. Un champ surnuméraire glissé par un appelant
+n'est pas recopié : il n'existe nulle part dans le gabarit. Et
+`chrome.tabs.sendMessage` n'est nommé qu'à un seul endroit de toute l'extension,
+dans la fonction qui passe par ce module.
+`extension/tests/vers-la-page.test.js` lit la source et échoue si l'une de ces
+deux propriétés cesse d'être vraie ; `extension/tests/remplissage.test.js` et
+`extension/tests/proposition.test.js` fouillent, à chaque test, tout ce qui a été
+passé à `chrome.tabs.sendMessage` à la recherche du mot de passe.
+
+Le quatrième sujet est `propositionEnAttente`, le réveil de l'invite
+d'enregistrement sur la page qui suit une connexion (§9). **Son gabarit n'a aucun
+champ**, ce qui en fait le plus étroit des quatre : il dit qu'une proposition
+attend dans cet onglet, et rien de plus. Ce qu'il faut à l'invite — l'origine où le
+mot de passe a été saisi, le nom d'utilisateur relevé alors — part en **réponse** à
+la réclamation du cadre de premier niveau, exactement comme un secret de
+remplissage, et pour la même raison : une réponse ne va qu'à l'expéditeur. Le mot
+de passe, lui, ne part nulle part.
 
 **Le sous-cadre de même origine continue de se remplir.** C'était le cas que la
 diffusion servait, et le perdre aurait été une régression : quand le cadre
@@ -733,14 +747,14 @@ appliquaient déjà. Il n'y a plus rien à demander de ce côté.
 
 Exigence explicite du propriétaire du projet, spécifiée par `docs/design.md` §6.5.
 
-Le script de contenu retient **transitoirement** les valeurs saisies, détecte la
-soumission — l'événement `submit`, et les soumissions « molles » des applications
-monopage, par disparition du champ de mot de passe après un Entrée ou un clic sur
-un bouton — puis affiche une invite.
+Le script de contenu détecte la soumission — l'événement `submit`, et les
+soumissions « molles » des applications monopage, par disparition du champ de mot
+de passe après un Entrée ou un clic sur un bouton —, relit les champs, et **confie
+aussitôt son observation au service worker**. C'est le service worker qui affiche
+l'invite, sur la page où l'utilisateur se trouve alors.
 
 **Rien n'est enregistré sans un clic.** L'invite est renvoyable (« Pas
-maintenant »), disparaît avec la page, et le tampon de saisie est vidé à la
-réponse, au départ de la page, et au bout de deux minutes sans soumission.
+maintenant »), et ce refus efface sur-le-champ ce que le service worker retenait.
 
 L'invite est rendue dans une racine fantôme **fermée** : la page ne peut pas la
 restyler pour la faire ressembler à autre chose, et ses styles ne peuvent pas
@@ -748,17 +762,177 @@ déborder sur la page. Les styles sont posés par la propriété `style` des él
 (CSSOM), jamais par une balise `<style>` ni un attribut `style`, de sorte que la
 politique de sécurité de contenu de la page ne peut pas la faire disparaître.
 
-### Deux tampons, deux règles différentes
+### L'invite mourait avec la page, et c'est ce que ce jalon corrige
 
-Un mot de passe **rempli** vient du coffre et n'est jamais retenu. Un mot de
-passe **saisi** n'est pas encore dans le coffre, et l'oublier avant que
-l'utilisateur ait pu répondre à l'invite reviendrait à ne pas offrir la fonction.
-La distinction est nette et assumée.
+**Le défaut, rapporté par le propriétaire du coffre après sa première connexion
+réelle** : « quand je me login ça me met direct sur la page suivante donc j'ai pas
+le temps d'enregistrer le mot de passe ». L'invite n'apparaissait jamais sur une
+connexion ordinaire.
 
-Corollaire : pour savoir si les valeurs soumises viennent du coffre — auquel cas
-il n'y a rien à proposer — l'extension consulte un **drapeau** disant si
+La cause n'était pas la capture, qui était juste : les champs existent encore
+pendant l'événement `submit`, et ils étaient bien relus là. C'était ce qui suivait.
+Le script de contenu remettait l'invite à un tour de boucle plus tard
+(`setTimeout(…, 0)`), puis interrogeait le service worker pour savoir s'il fallait
+proposer. À cet instant la page a déjà navigué : le script de contenu est détruit,
+et l'invite meurt avec lui. Elle ne pouvait paraître que sur les rares connexions
+qui ne changent pas de page.
+
+**Cela ne se corrige pas en allant plus vite.** Une navigation ne se bloque pas de
+façon fiable — `beforeunload` ne permet qu'un dialogue du navigateur, l'utilisateur
+peut l'ignorer, et retarder la connexion de quelqu'un pour lui poser une question
+serait un remède pire que le mal. Ce qui doit survivre à la page, c'est
+l'observation.
+
+Donc : le script de contenu la confie au service worker **dans la portée de
+l'événement**, jamais depuis un minuteur, et le service worker — qui ne navigue pas
+— ramène l'invite sur la page qui suit, à son chargement terminé
+(`chrome.tabs.onUpdated`, qui n'exige aucune permission, §4). Un test lit la source
+de l'écouteur de `submit` et échoue s'il y réapparaît un `setTimeout`.
+
+### L'origine enregistrée est celle de la saisie, jamais celle de la page d'arrivée
+
+C'est le point le plus important de cette correction, et le seul qui pourrait
+faire des dégâts s'il était pris à l'envers. Une connexion sur
+`accounts.exemple.fr` arrive couramment sur `app.exemple.fr` — ce n'est pas un cas
+tordu, c'est le cas courant, souvent avec un fournisseur d'identité au milieu.
+
+L'entrée est donc écrite pour l'origine **où le mot de passe a été tapé**, prise de
+`sender.url` au moment de la capture — l'URL du cadre telle que le navigateur la
+rapporte, jamais un champ de message, jamais l'URL de la page qui affiche l'invite.
+Prendre l'autre produirait une entrée dont l'origine ne correspondra plus jamais,
+donc un remplissage qui cesse silencieusement de fonctionner ; et, plus grave, cela
+rattacherait un identifiant à une origine contre laquelle le propriétaire ne s'est
+jamais authentifié.
+
+Corollaire d'affichage : **l'invite nomme cette origine sur sa propre ligne**, et
+dit explicitement, quand la page affichée n'est pas celle-là, où la saisie a eu
+lieu et où l'on se trouve. Une invite qui demanderait « enregistrer ce mot de
+passe ? » sans dire pour qui, posée sur une autre page que celle de la connexion,
+invite à la méprise — et serait un cadeau fait à qui sait provoquer une
+redirection.
+
+### Ce que le service worker retient, et pour combien de temps
+
+`extension/src/arriere-plan/propositions.js`. C'est le seul endroit de l'extension
+qui retienne un mot de passe plus longtemps qu'un appel de fonction, et tout ce
+fichier consiste à borner ce fait.
+
+| Borne | Valeur | Pourquoi |
+|---|---|---|
+| Support | **mémoire seule** | `chrome.storage.local` écrirait ce mot de passe en clair dans le profil de l'extension, sur le disque. La permission `storage` n'est pas demandée, et un test interdit de nommer un moyen de persister (§4). |
+| Nombre | **une par onglet** | Le registre est indexé par onglet : une nouvelle saisie remplace la précédente. Rien ne peut s'accumuler. |
+| Durée | **90 secondes**, échéance ferme | Voir ci-dessous. |
+| Effacement | à l'écriture, au refus, à la fermeture de l'onglet, à l'échéance | Un minuteur efface même si personne ne relit, et chaque lecture revérifie l'échéance. |
+| Diffusion | **jamais vers une page** | L'invite reçoit une origine et un nom d'utilisateur, en réponse à sa propre réclamation, et seulement dans le cadre de premier niveau. |
+
+**Le choix de 90 secondes.** Ce qu'il faut couvrir : la soumission, la chaîne de
+redirections, le chargement de la page d'arrivée, puis le temps que le propriétaire
+lise l'invite, corrige éventuellement le nom d'utilisateur, et clique. Les
+premières étapes se comptent en secondes ; la dernière est humaine, et une invite
+qui expire sous les yeux de celui qui la lit ne vaut pas mieux qu'une invite
+absente. Ce qui l'empêche d'être plus long : ce mot de passe est en clair, et il
+est retenu dans un contexte qui **survit à la page**.
+
+La comparaison avec l'ancien tampon du script de contenu mérite d'être faite
+exactement. Celui-ci était borné à deux minutes, mais sa borne réelle était bien
+plus courte : il mourait avec son document, à chaque `pagehide`. La borne d'ici est
+la seule qui existe, et elle doit donc être plus stricte — elle l'est. Et
+l'échéance ne se repousse jamais : ni par la confirmation d'une soumission molle,
+ni par une navigation, ni par l'affichage de l'invite. Une échéance qu'un événement
+répété prolongerait ne serait pas une borne.
+
+**Un service worker arrêté perd la proposition, et c'est le bon échec.** Manifest
+V3 tue le service worker dès qu'il est inactif. L'invite ne revient alors pas, et
+le propriétaire enregistre son mot de passe à la main dans la fenêtre SidVault, ce
+qui lui coûte une minute. Aucune persistance n'a été ajoutée pour survivre à cet
+arrêt, et c'est écrit noir sur blanc dans le fichier : la rendre résistante
+exigerait d'écrire le mot de passe quelque part, donc sur le disque, et aucune
+commodité ne vaut ce prix.
+
+Enfin, ce qui est dit plutôt que passé sous silence : JavaScript n'offre aucun
+moyen d'effacer le contenu d'une chaîne de caractères. Ce qui est borné est la
+durée pendant laquelle une **référence** est tenue, jamais la présence des octets
+dans le tas du processus. C'est une raison de plus pour que la durée soit courte, et
+une raison de plus pour que rien ne soit écrit ailleurs.
+
+### Un seul tampon, et deux règles qui n'ont pas changé
+
+Le script de contenu **ne retient plus aucune valeur de champ** entre deux
+événements : il relit les champs au moment de la soumission et transmet. Il n'y a
+donc plus qu'un tampon dans toute l'extension, celui du service worker, décrit
+ci-dessus. L'invite qu'il affiche ne porte pas le mot de passe : elle nomme une
+origine, propose un nom d'utilisateur, et le clic fait écrire le service worker
+depuis sa propre copie. Un mot de passe saisi ne repasse donc jamais par une page,
+pas même par celle qui l'a saisi.
+
+Les deux règles antérieures tiennent toujours, et ce sont elles qui gouvernent la
+distinction. Un mot de passe **rempli** vient du coffre et n'est jamais retenu, ni
+par la page ni par le service worker. Un mot de passe **saisi** n'est pas encore
+dans le coffre, et l'oublier avant que son propriétaire ait pu répondre à l'invite
+reviendrait à ne pas offrir la fonction.
+
+Corollaire inchangé : pour savoir si les valeurs soumises viennent du coffre —
+auquel cas il n'y a rien à proposer — l'extension consulte un **drapeau** disant si
 l'utilisateur a modifié un champ depuis le remplissage, jamais une comparaison de
 mots de passe. Comparer exigerait de garder le mot de passe rempli en mémoire.
+
+Un défaut voisin a été corrigé au passage, parce qu'il aurait été aggravé sinon.
+Poser une valeur dans un champ émet un événement `input` — il le faut, sans quoi un
+formulaire géré par un cadriciel garde son ancienne valeur —, et le script de
+contenu avait bien un drapeau pour distinguer ces événements d'une frappe. **Ce
+drapeau n'était lu nulle part.** Cela se voyait sur un enchaînement précis :
+remplissage, puis code à usage unique, puis soumission — les événements du second
+effaçaient la trace « ce formulaire vient du coffre », et l'invite proposait
+d'enregistrer le mot de passe que le coffre venait de livrer. Il est maintenant lu,
+et un test échoue si la ligne disparaît.
+
+### La soumission molle des applications monopage
+
+Elle souffrait du même défaut, en plus discret, et il a été corrigé de la même
+façon. L'heuristique reste celle du §6.5 de `docs/design.md` : après un Entrée dans
+un champ ou un clic sur un bouton, on regarde sept cents millisecondes plus tard si
+le champ de mot de passe a disparu. Mais une application monopage qui finit par
+vraiment naviguer — après son appel réseau, par un `location.assign` — détruisait le
+script de contenu avant ce contrôle, et l'invite se perdait comme dans le cas dur.
+
+La saisie est donc confiée **d'emblée**, dans la portée de l'événement, marquée
+*provisoire* : le service worker la retient sans rien présenter. Le contrôle différé
+ne fait plus que trancher — le champ a disparu, on confirme ; il est toujours là, ce
+n'était pas une soumission, on reprend. Et si la page s'en va avant le contrôle,
+`pagehide` confirme : un champ de mot de passe qui disparaît avec son document tout
+entier est la forme la plus nette du signal que ce contrôle cherche.
+
+Ce que cela coûte, dit franchement : un mot de passe saisi atteint le service worker
+sur un simple Entrée, plus souvent qu'une vraie soumission. Il y reste sept cents
+millisecondes quand rien n'a été soumis, contre deux minutes dans la page avec
+l'ancienne forme. Et la reprise ne touche **que** les saisies provisoires : sans
+cette condition, le contrôle différé d'un clic sur le bouton de soumission
+effacerait la proposition que le `submit` bien réel, arrivé entre-temps, vient de
+déposer.
+
+### La pastille sur l'icône, et ce qu'elle n'est pas
+
+Une pastille — un chiffre, jamais un nom d'origine : cela se lit par-dessus
+l'épaule — marque l'onglet où une proposition attend, et disparaît dès qu'elle a
+servi ou qu'elle est refusée. Elle existe parce qu'un état retenu par le service
+worker et invisible est un mauvais état : le propriétaire doit pouvoir constater
+que SidVault tient encore quelque chose.
+
+Ce n'est **qu'un signal**, et il faut le dire : la pastille ne se clique pas pour
+retrouver l'invite. Ce qui ramène l'invite est le chargement de page suivant, aussi
+souvent qu'il en faut dans les quatre-vingt-dix secondes — ce qui couvre la
+connexion qui rebondit sur trois pages avant d'arriver, et rend l'invite manquée
+rare. La rendre cliquable demanderait de porter la proposition dans la fenêtre de
+l'extension, ce qui est une fonction de plus, non une correction de défaut ; c'est
+au §12.
+
+`chrome.action` n'exige aucune permission au-delà de la clé `action` du manifeste.
+En revanche — **et cela n'a été trouvé qu'en pilotant** — Chrome remet à zéro
+l'état par onglet de l'action à chaque changement de document : la pastille posée au
+moment de la saisie était vide sur la page d'arrivée, précisément là où elle a du
+sens. Elle est donc reposée à chaque chargement terminé, et le faux navigateur des
+tests imite maintenant cette remise à zéro pour que la régression échoue en test
+plutôt qu'à l'écran.
 
 ### Création, entrée déjà connue, et le cas qui n'est pas décidable ici
 
@@ -803,7 +977,17 @@ Une soumission faite dans un cadre qui ne partage pas l'origine du document de
 premier niveau ne donne pas d'invite. La raison est mécanique : au moment d'une
 soumission il n'y a aucun geste utilisateur, donc pas d'`activeTab`, donc le
 service worker ne peut pas interroger le cadre principal pour comparer les
-origines. Refuser est la direction sûre, et c'est dit ici plutôt que découvert.
+origines. Refuser est la direction sûre, et c'est dit ici plutôt que découvert. La
+garde est dans le script de contenu, avant l'envoi : un cadre qui ne partage pas
+l'origine du sommet ne confie rien.
+
+Une page d'arrivée où le script de contenu n'existe pas — une page `http`, une page
+interne du navigateur — n'affiche pas l'invite. La proposition n'est pas perdue pour
+autant : elle reparaîtra au prochain chargement d'une page https dans cet onglet, si
+son échéance n'est pas passée.
+
+Et si le service worker a été arrêté entre la connexion et la page d'arrivée,
+l'invite ne revient pas du tout. C'est délibéré, et c'est dit plus haut.
 
 ---
 
@@ -877,6 +1061,22 @@ Ce qui est couvert :
 - **proposition d'enregistrement** — déclenchement, création contre entrée déjà
   connue, homonymes, normalisation des identifiants, et le cas non décidable du
   §9 ;
+- **la proposition qui survit à la navigation** (`tests/proposition.test.js`), jouée
+  de bout en bout dans le faux navigateur : la page de connexion est **détruite**
+  aussitôt après la soumission — un cadre détruit ne reçoit plus rien, n'envoie plus
+  rien, et la réponse à un message déjà parti ne lui parvient jamais —, puis l'invite
+  paraît sur la page d'arrivée. Sont couverts : l'origine enregistrée, qui est celle
+  de la saisie et non celle de l'arrivée ; **le mot de passe écrit, vérifié en le
+  faisant ressortir du faux coffre par un remplissage** ; l'invite qui reparaît après
+  plusieurs rebonds ; la page sans script de contenu qui ne perd pas la proposition ;
+  la racine fantôme fermée ; l'absence de toute écriture avant le clic ; le refus qui
+  efface ; l'entrée déjà connue qui n'offre que « Fermer » ; le silence sur un
+  formulaire que SidVault vient de remplir ; la pastille posée, **reposée après la
+  navigation** et retirée ; l'effacement à la fermeture de l'onglet ; une proposition
+  par onglet et pas deux ; un onglet qui ne voit pas celle d'un autre ; la soumission
+  molle dans ses trois issues — champ disparu, page partie, rien de soumis ; et
+  l'échéance, éprouvée sur le registre lui-même avec une horloge injectée, comme les
+  dix secondes d'une autorisation de remplissage ;
 - **transport** — l'échec honnête quand le relais manque, le muet, l'interrompu,
   la corrélation, les événements, la forme de réponse que l'agent emploie
   réellement, le refus d'origine indistinguable, et **la preuve que
@@ -931,12 +1131,54 @@ vérifiés ; le rapport de ce jalon dit lesquels, dans quel navigateur, et ce qu
 n'a pas pu l'être.
 
 Le faux navigateur des tests de remplissage réduit le DOM à ce que le détecteur
-lit d'un champ : pas de mise en page, pas de cascade, pas de racine fantôme, et
-`HTMLInputElement.prototype` sans mutateur `value` — la pose y passe donc par
-l'affectation de repli, et non par le mutateur natif qu'un vrai navigateur
-emploie. Ce qu'il prouve est le **protocole** : qui reçoit quoi, qui est refusé,
-et ce qui ne circule pas. Le renversement du §6 a par ailleurs été exercé dans un
-vrai Edge, et le tableau du §6 dit exactement ce qui y a été observé.
+lit d'un champ : pas de mise en page, pas de cascade, pas de véritable
+encapsulation de racine fantôme, et `HTMLInputElement.prototype` sans mutateur
+`value` — la pose y passe donc par l'affectation de repli, et non par le mutateur
+natif qu'un vrai navigateur emploie. Ce qu'il prouve est le **protocole** : qui
+reçoit quoi, qui est refusé, et ce qui ne circule pas. Le renversement du §6 a par
+ailleurs été exercé dans un vrai Edge, et le tableau du §6 dit exactement ce qui y
+a été observé.
+
+Ses nœuds de rendu retiennent leur texte et leurs écouteurs, ce qui suffit à lire et
+à cliquer l'invite — mais un test y voit à travers la racine fantôme, ce qu'un vrai
+navigateur interdit. L'encapsulation, elle, ne se vérifie donc que dans un
+navigateur, et elle y a été vérifiée : voir le tableau ci-dessous.
+
+### Le retour de l'invite après une navigation, dans un vrai navigateur
+
+Piloté dans **Edge 151** (`Edg/151.0.4129.86`) par CDP, extension chargée non
+empaquetée dans un **profil jetable** — jamais celui du propriétaire, ce qui a été
+recontrôlé sur la ligne de commande des processus vivants —, transport de
+démonstration, **sans agent SidVault de test** : le chemin de l'enregistrement n'en
+a pas besoin. Deux origines https locales, `https://127.0.0.1:8443` portant le
+formulaire de connexion et `https://127.0.0.1:8444` où une redirection 302 dépose
+l'utilisateur après la soumission — deux origines différentes, comme
+`accounts.exemple.fr` et `app.exemple.fr`. Vrais clics de souris, vraie frappe,
+vraie navigation. `chrome.tabs.sendMessage` a été enveloppé dans le service worker
+pour journaliser tout ce qui part vers une page.
+
+| Ce qui a été fait | Ce qui a été observé |
+|---|---|
+| Connexion sur 8443, redirection vers 8444 | L'invite paraît **sur 8444**, avec `https://127.0.0.1:8443` sur sa propre ligne et la phrase « Ce mot de passe a été saisi sur https://127.0.0.1:8443 ; cette page-ci est https://127.0.0.1:8444 ». Le nom d'utilisateur saisi y est prérempli. |
+| Ce que la page peut voir de l'invite | Son élément hôte, et rien de plus : `hote.shadowRoot` vaut `null`, son `textContent` est vide, et le mot de passe n'apparaît pas dans le DOM. La racine fermée tient. |
+| Ce qui est parti vers une page | Trois messages `propositionEnAttente`, tous avec `{ frameId: 0 }`, chacun ne portant que `{ sujet }`. Aucun mot de passe dans le journal complet de la séance. Console du service worker vide. |
+| `chrome.tabs.onUpdated` avec `["nativeMessaging", "activeTab"]` pour tout manifeste | S'abonne et se déclenche. L'objet reçu ne porte que `{ status }` — aucune URL, aucun titre. |
+| Avant tout clic | Aucune entrée créée, ni pour 8443 ni pour 8444. |
+| Clic réel sur « Enregistrer », dans la racine fermée | « Enregistré. » L'entrée existe **pour 8443**, avec le bon nom d'utilisateur ; **aucune pour 8444**. |
+| Retour sur 8443, remplissage de l'entrée créée | Les champs reçoivent exactement le nom et le mot de passe tapés. C'est le contrôle qui ne se triche pas : le bon mot de passe a été écrit sous la bonne origine. |
+| Pastille | `"1"` sur la page d'arrivée, `""` après l'enregistrement. |
+| Clic réel sur « Pas maintenant » | Pastille vidée, aucune entrée créée, et un rechargement de la page ne fait pas revenir l'invite. |
+
+**Un défaut a été trouvé là et nulle part ailleurs** : Chrome remet à zéro l'état
+par onglet de l'action à chaque changement de document, de sorte que la pastille
+posée au moment de la saisie était vide sur la page d'arrivée. Elle est désormais
+reposée au chargement terminé, et le faux navigateur imite cette remise à zéro.
+
+Ce qui n'a **pas** été exercé dans un navigateur, de ce jalon : l'arrêt du service
+worker entre la connexion et la page d'arrivée. Un débogueur attaché empêche
+justement Manifest V3 de l'arrêter. Le comportement attendu est de perdre l'invite,
+c'est écrit dans le code comme un choix, et rien n'a été ajouté qui pourrait la
+faire revenir.
 
 Ce qui n'a **pas** été exercé dans un navigateur : le chemin du **code TOTP**.
 Le faux agent n'accorde un code qu'à une entrée qui porte une graine, et les
@@ -987,6 +1229,12 @@ addition au protocole ou un composant qui n'existe pas.
 - **L'exception https par entrée** que `docs/design.md` §6.2 point 2 autorise :
   aucune n'est implémentée, et une page http est refusée sans recours.
 - **L'icône dans le champ** du §10, si l'usage la réclame.
+- **La proposition en attente, offerte dans la fenêtre de l'extension.** La pastille
+  du §9 signale qu'une proposition attend, mais ne se clique pas pour la retrouver :
+  seul le chargement de page suivant ramène l'invite. Porter la proposition dans la
+  fenêtre en ferait un chemin de rattrapage complet, et un geste plus canonique
+  encore que l'invite au regard de `docs/design.md` §6.3. C'est une fonction de plus,
+  pas la correction d'un défaut, d'où sa place ici.
 - **Le portage Firefox**, cible secondaire de `docs/design.md` §10.
 
 ---
