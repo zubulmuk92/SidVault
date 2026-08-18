@@ -670,7 +670,7 @@ mod tests {
         use crate::clock::TestClock;
         use crate::idle::TestIdleSource;
         use crate::store::VaultPaths;
-        use crate::throttle::ATTENTE_INITIALE_MS;
+        use crate::throttle::{ATTENTE_INITIALE_MS, TENTATIVES_LIBRES};
 
         let dir = tempfile::tempdir().unwrap();
         let paths = VaultPaths::at_root(dir.path().to_path_buf());
@@ -689,9 +689,17 @@ mod tests {
         );
 
         let issues = Arc::new(Mutex::new(Vec::new()));
+        // Il faut un échec de plus que les essais libres pour armer l'attente.
+        // Les deux premiers ont lieu dans la session 1, les suivants dans la
+        // session 2 : c'est la traversée de la fermeture qui est mesurée ici, et
+        // le compte se déduit de la politique plutôt que d'être écrit en dur.
+        let echecs_necessaires = usize::try_from(TENTATIVES_LIBRES).unwrap() + 1;
+        let faux: Vec<String> = (1..=echecs_necessaires)
+            .map(|n| format!("faux-{n}"))
+            .collect();
         let mut scenarios = std::collections::VecDeque::new();
-        scenarios.push_back(vec!["faux-1".to_owned(), "faux-2".to_owned()]);
-        scenarios.push_back(vec!["faux-3".to_owned(), "faux-4".to_owned()]);
+        scenarios.push_back(faux[..2].to_vec());
+        scenarios.push_back(faux[2..].to_vec());
         scenarios.push_back(vec![MDP_DE_TEST.to_owned()]);
         scenarios.push_back(vec![MDP_DE_TEST.to_owned()]);
 
@@ -724,27 +732,24 @@ mod tests {
         );
 
         let issues = verrou(&issues).clone();
-        assert_eq!(
-            issues,
-            vec![
-                // Session 1 : deux échecs francs, aucune attente.
-                AttemptOutcome::Refused { retry_after_ms: 0 },
-                AttemptOutcome::Refused { retry_after_ms: 0 },
-                // Session 2 : le troisième échec est encore libre, le quatrième
-                // arme l'attente — le compteur a bien traversé la fermeture.
-                AttemptOutcome::Refused { retry_after_ms: 0 },
-                AttemptOutcome::Refused {
-                    retry_after_ms: ATTENTE_INITIALE_MS
-                },
-                // Session 3 : le bon mot de passe, non évalué.
-                AttemptOutcome::Throttled {
-                    retry_after_ms: ATTENTE_INITIALE_MS
-                },
-                // Session 4 : l'attente est écoulée, le coffre s'ouvre.
-                AttemptOutcome::Unlocked,
-            ],
-            "issues observées : {issues:?}"
-        );
+
+        // Sessions 1 et 2 : tous les échecs libres sans attente, puis celui qui
+        // arme l'attente — le compteur a bien traversé les fermetures.
+        let mut attendues: Vec<AttemptOutcome> = vec![
+            AttemptOutcome::Refused { retry_after_ms: 0 };
+            usize::try_from(TENTATIVES_LIBRES).unwrap()
+        ];
+        attendues.push(AttemptOutcome::Refused {
+            retry_after_ms: ATTENTE_INITIALE_MS,
+        });
+        // Session 3 : le bon mot de passe, non évalué.
+        attendues.push(AttemptOutcome::Throttled {
+            retry_after_ms: ATTENTE_INITIALE_MS,
+        });
+        // Session 4 : l'attente est écoulée, le coffre s'ouvre.
+        attendues.push(AttemptOutcome::Unlocked);
+
+        assert_eq!(issues, attendues, "issues observées : {issues:?}");
     }
 
     #[tokio::test]

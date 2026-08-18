@@ -54,13 +54,34 @@
 
 /// Nombre de tentatives consécutives infructueuses tolérées sans aucune
 /// attente.
-pub const TENTATIVES_LIBRES: u32 = 3;
+///
+/// **Cinq, et non trois comme au premier jet.** Trois a été mesuré sur un vrai
+/// propriétaire : quelques refus authentiques — un champ de fichier-clé resté
+/// vide — puis la temporisation prend le relais, et à partir de là tout essai
+/// est refusé, mot de passe correct compris. Le diagnostic a coûté une heure à
+/// quelqu'un dont le mot de passe n'avait jamais été en cause.
+///
+/// Ce que cet assouplissement concède, chiffré plutôt qu'estimé : Argon2id est
+/// calibré à environ une seconde et demie par tentative, ce qui borne déjà un
+/// devineur au clavier à une quarantaine d'essais par minute. Passer de trois à
+/// cinq essais libres lui offre deux tentatives de plus **une seule fois**,
+/// après quoi les attentes s'enchaînent comme avant. Le rôle de cette limite
+/// n'est pas de fixer le coût d'une tentative — la fonction de dérivation s'en
+/// charge — mais d'empêcher qu'on martèle la fenêtre indéfiniment.
+pub const TENTATIVES_LIBRES: u32 = 5;
 
 /// Première attente imposée, en millisecondes.
 pub const ATTENTE_INITIALE_MS: i64 = 5_000;
 
-/// Plafond de l'attente, en millisecondes : cinq minutes.
-pub const ATTENTE_MAXIMALE_MS: i64 = 300_000;
+/// Plafond de l'attente, en millisecondes : une minute.
+///
+/// **Une minute, et non cinq.** Un plafond de cinq minutes punit le
+/// propriétaire bien plus qu'il ne ralentit un attaquant : celui-ci est déjà
+/// borné par le coût d'Argon2id, tandis que l'utilisateur légitime qui vient de
+/// se tromper cinq fois sur une phrase de passe longue se retrouvait enfermé
+/// dehors pour un quart d'heure cumulé. Une minute suffit à rendre le
+/// martèlement inutile, et reste supportable pour qui a simplement mal tapé.
+pub const ATTENTE_MAXIMALE_MS: i64 = 60_000;
 
 /// Verdict rendu avant toute dérivation de clé.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,6 +217,12 @@ mod tests {
     /// Le barème, valeur par valeur. NE PAS ajuster ces constantes pour faire
     /// passer un test : elles *sont* la politique, et la changer est une
     /// décision à prendre, pas un ajustement.
+    ///
+    /// Cette table a été révisée une fois, et délibérément : cinq essais libres
+    /// au lieu de trois, plafond d'une minute au lieu de cinq. La raison est
+    /// documentée sur les constantes — un propriétaire réel s'est retrouvé
+    /// enfermé dehors avec le bon mot de passe. Ce n'était pas un ajustement de
+    /// confort mais une décision, et c'est pourquoi elle est écrite.
     #[test]
     fn le_bareme_des_attentes() {
         for (echecs, attendu_ms) in [
@@ -203,17 +230,17 @@ mod tests {
             (1, 0),
             (2, 0),
             (3, 0),
-            (4, 5_000),
-            (5, 10_000),
-            (6, 20_000),
-            (7, 40_000),
-            (8, 80_000),
-            (9, 160_000),
-            // Plafonné : 320 000 ms serait la suite géométrique.
-            (10, 300_000),
-            (11, 300_000),
-            (100, 300_000),
-            (u32::MAX, 300_000),
+            (4, 0),
+            (5, 0),
+            (6, 5_000),
+            (7, 10_000),
+            (8, 20_000),
+            (9, 40_000),
+            // Plafonné : 80 000 ms serait la suite géométrique.
+            (10, 60_000),
+            (11, 60_000),
+            (100, 60_000),
+            (u32::MAX, 60_000),
         ] {
             assert_eq!(attente_pour(echecs), attendu_ms, "après {echecs} échecs");
         }
@@ -224,7 +251,7 @@ mod tests {
     /// verrou définitif aurait ici une attente qui grandit sans borne.
     #[test]
     fn aucune_attente_n_est_jamais_definitive() {
-        for echecs in [4u32, 12, 64, 1_000, u32::MAX] {
+        for echecs in [TENTATIVES_LIBRES + 1, 12, 64, 1_000, u32::MAX] {
             let attente = attente_pour(echecs);
             assert!(attente > 0, "{echecs}");
             assert!(
@@ -235,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn les_trois_premiers_echecs_ne_font_pas_attendre() {
+    fn les_premiers_echecs_libres_ne_font_pas_attendre() {
         let mut limite = UnlockThrottle::new();
         for tour in 1..=TENTATIVES_LIBRES {
             // Chaque tour à un instant distinct : une temporisation qui
@@ -251,11 +278,12 @@ mod tests {
         }
     }
 
-    /// Le quatrième échec arme l'attente, l'horloge la consume, et rien ne dort.
+    /// Le premier échec au-delà des essais libres arme l'attente, l'horloge la
+    /// consume, et rien ne dort.
     #[test]
-    fn le_quatrieme_echec_temporise_jusqu_a_l_expiration() {
+    fn le_premier_echec_non_libre_temporise_jusqu_a_l_expiration() {
         let mut limite = UnlockThrottle::new();
-        for _ in 0..4 {
+        for _ in 0..=TENTATIVES_LIBRES {
             limite.note_failure(10_000);
         }
         assert_eq!(
@@ -278,7 +306,7 @@ mod tests {
     #[test]
     fn marteler_pendant_l_attente_ne_la_prolonge_pas() {
         let mut limite = UnlockThrottle::new();
-        for _ in 0..4 {
+        for _ in 0..=TENTATIVES_LIBRES {
             limite.note_failure(0);
         }
         let reste_initial = limite.remaining_ms(0);
@@ -289,7 +317,7 @@ mod tests {
             ));
         }
         assert_eq!(limite.remaining_ms(0), reste_initial);
-        assert_eq!(limite.failures(), 4);
+        assert_eq!(limite.failures(), TENTATIVES_LIBRES + 1);
     }
 
     #[test]
@@ -312,7 +340,7 @@ mod tests {
     #[test]
     fn une_horloge_reculee_ne_prolonge_pas_l_attente() {
         let mut limite = UnlockThrottle::new();
-        for _ in 0..4 {
+        for _ in 0..=TENTATIVES_LIBRES {
             limite.note_failure(1_000_000);
         }
         // L'horloge recule d'un an : le reste est borné par les 5 s imposées.

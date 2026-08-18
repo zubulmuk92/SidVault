@@ -1442,12 +1442,12 @@ mod tests {
     /// la tentative n'a pas été évaluée du tout : aucune dérivation Argon2id n'a
     /// pu avoir lieu, sans quoi elle aurait réussi.
     #[tokio::test]
-    async fn la_temporisation_s_arme_au_quatrieme_echec_et_s_efface_avec_l_horloge() {
+    async fn la_temporisation_s_arme_au_premier_echec_non_libre_et_s_efface_avec_l_horloge() {
         let dir = tempfile::tempdir().unwrap();
         ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
         let (handle, clock, _idle) = spawn_pour_test(dir.path(), 60_000);
 
-        for tour in 1..=3u64 {
+        for tour in 1..=u64::from(crate::throttle::TENTATIVES_LIBRES) {
             assert_eq!(
                 handle
                     .request(TrustClass::Terminal, requete_unlock("mauvais"), tour)
@@ -1457,13 +1457,18 @@ mod tests {
             assert_eq!(
                 handle.unlock_delay_ms().await,
                 0,
-                "aucune attente ne doit être imposée avant le quatrième échec (tour {tour})"
+                "aucune attente avant d'avoir épuisé les essais libres (tour {tour})"
             );
         }
 
+        let premier_non_libre = u64::from(crate::throttle::TENTATIVES_LIBRES) + 1;
         assert_eq!(
             handle
-                .request(TrustClass::Terminal, requete_unlock("mauvais"), 4)
+                .request(
+                    TrustClass::Terminal,
+                    requete_unlock("mauvais"),
+                    premier_non_libre
+                )
                 .await,
             Response::Error(ErrorKind::InvalidCredentials)
         );
@@ -1477,7 +1482,11 @@ mod tests {
         // limite.
         assert_eq!(
             handle
-                .request(TrustClass::Terminal, requete_unlock(&mdp()), 5)
+                .request(
+                    TrustClass::Terminal,
+                    requete_unlock(&mdp()),
+                    premier_non_libre + 1
+                )
                 .await,
             Response::Error(ErrorKind::InvalidCredentials)
         );
@@ -1529,9 +1538,7 @@ mod tests {
 
         assert_eq!(
             attendues,
-            vec![
-                0, 0, 0, 5_000, 10_000, 20_000, 40_000, 80_000, 160_000, 300_000, 300_000, 300_000
-            ]
+            vec![0, 0, 0, 0, 0, 5_000, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000]
         );
     }
 

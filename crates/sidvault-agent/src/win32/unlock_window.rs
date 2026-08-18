@@ -851,9 +851,32 @@ unsafe fn tenter_deverrouillage(fenetre: HWND, etat: *mut Etat) {
 
     let chemin_cle = String::from_utf16_lossy(&lire_texte(champ_fichier_cle));
     let chemin_cle = chemin_cle.trim().trim_matches('"').to_owned();
-    let octets_cle: Zeroizing<Vec<u8>> = if chemin_cle.is_empty() {
-        Zeroizing::new(Vec::new())
-    } else {
+
+    // **Un champ vide est refusé ici, jamais soumis.**
+    //
+    // Cette branche transmettait auparavant un fichier-clé **vide**, et c'était
+    // un piège de diagnostic. Tout coffre SidVault en possède un :
+    // `sidvault init` en génère toujours un, et `UnlockedVault::create` l'exige
+    // comme paramètre et non comme option — il n'existe donc aucun coffre
+    // légitime qu'un champ vide ouvrirait. Or la dérivation refuse
+    // explicitement un poivre vide (`sidvault_core::crypto::kdf`), en le
+    // distinguant d'un poivre absent, de sorte que la tentative revenait
+    // « identifiants refusés » : le message exact que produit un mauvais mot de
+    // passe.
+    //
+    // Autrement dit, un propriétaire dont le champ était vide voyait son mot de
+    // passe correct rejeté, sans rien qui distingue les deux causes. Le refus
+    // dit maintenant laquelle des deux c'est.
+    if chemin_cle.is_empty() {
+        definir_texte(
+            statut,
+            "Indiquez le fichier-clé : tout coffre en a un, et il est exigé pour déverrouiller.",
+        );
+        SetFocus(champ_fichier_cle);
+        return;
+    }
+
+    let octets_cle: Zeroizing<Vec<u8>> = {
         match std::fs::read(&chemin_cle) {
             Ok(octets) => Zeroizing::new(octets),
             Err(_) => {
