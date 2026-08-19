@@ -42,9 +42,18 @@ pub enum VerifyError {
 
 /// Compare deux chemins déjà canonisés pour une relation de préfixe,
 /// insensible à la casse (les chemins Windows le sont).
+///
+/// Compare par **composants** (`Path::starts_with`), jamais par octets bruts
+/// d'une chaîne : une comparaison `str::starts_with` accepterait à tort
+/// `C:\Foo-Malicieux\x.exe` comme « sous » `C:\Foo`, puisque la chaîne
+/// `"c:\foo-malicieux\x.exe"` commence bien par `"c:\foo"` sans qu'aucun
+/// séparateur ne sépare les deux noms de répertoire. `Path::starts_with`
+/// compare la liste des composants (`C:\`, `Foo-Malicieux`, `x.exe` contre
+/// `C:\`, `Foo`) et rejette ce cas, tout en acceptant toujours
+/// `C:\Foo\x.exe` comme sous `C:\Foo`.
 fn chemin_est_sous(chemin: &std::path::Path, racine: &std::path::Path) -> bool {
-    let a = chemin.to_string_lossy().to_lowercase();
-    let b = racine.to_string_lossy().to_lowercase();
+    let a = std::path::PathBuf::from(chemin.to_string_lossy().to_lowercase());
+    let b = std::path::PathBuf::from(racine.to_string_lossy().to_lowercase());
     a.starts_with(&b)
 }
 
@@ -149,5 +158,49 @@ mod tests {
         let _ = enfant.wait();
 
         assert_eq!(resultat.unwrap().class, TrustClass::Terminal);
+    }
+
+    #[test]
+    fn un_repertoire_voisin_partageant_le_prefixe_n_est_pas_sous_la_racine() {
+        // Régression : `chemin_est_sous` comparait autrefois par octets de
+        // chaîne (`str::starts_with`), ce qui acceptait à tort un répertoire
+        // voisin dont le nom canonisé partage le préfixe de la racine de
+        // confiance — `SidVault-Malicieux` contre `SidVault` — sans qu'aucun
+        // séparateur de chemin ne les distingue textuellement. On construit
+        // ici exactement ce cas : deux répertoires temporaires côte à côte,
+        // le second nommé en ajoutant un suffixe au nom du premier plutôt
+        // qu'en repartant d'un nom indépendant, pour reproduire la collision
+        // de préfixe qu'un `tempfile::tempdir()` isolé ne peut jamais
+        // produire par construction.
+        let racine = tempfile::tempdir().unwrap();
+        let nom_voisin = format!(
+            "{}-malicieux",
+            racine.path().file_name().unwrap().to_string_lossy()
+        );
+        let voisin = racine.path().parent().unwrap().join(nom_voisin);
+        std::fs::create_dir(&voisin).unwrap();
+
+        let cible = voisin.join("sidvault.exe");
+        let source_systeme = std::env::var("SystemRoot")
+            .map(|r| std::path::PathBuf::from(r).join("System32").join("cmd.exe"))
+            .unwrap_or_else(|_| std::path::PathBuf::from(r"C:\Windows\System32\cmd.exe"));
+        std::fs::copy(&source_systeme, &cible).unwrap();
+
+        let manifeste = DevManifest::scan(racine.path()).unwrap();
+
+        let mut enfant = std::process::Command::new(&cible)
+            .args(["/c", "ping -n 20 127.0.0.1 >NUL"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("le binaire copié doit pouvoir démarrer");
+
+        let pid = enfant.id();
+        let resultat = verify_client_pid(pid, &manifeste);
+        let _ = enfant.kill();
+        let _ = enfant.wait();
+        let _ = std::fs::remove_dir_all(&voisin);
+
+        assert!(matches!(resultat, Err(VerifyError::OutsideTrustRoot)));
     }
 }
