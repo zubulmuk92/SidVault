@@ -105,6 +105,73 @@ pub fn verify_client_handle(
 }
 
 #[cfg(test)]
+mod proptest_chemin_est_sous {
+    //! Propriétés pures de `chemin_est_sous`, sans processus ni disque —
+    //! contrairement aux tests plus bas qui vérifient le chemin complet
+    //! PID → chemin canonique → empreinte, ceux-ci ciblent directement la
+    //! fonction de comparaison en cause dans la faille corrigée ici : une
+    //! comparaison de chaîne acceptait à tort un répertoire voisin dont le
+    //! nom partage le préfixe de la racine de confiance. Un test unique ne
+    //! couvre qu'un exemple ; `proptest` explore l'espace des noms de
+    //! répertoire pour qu'une régression future de cette fonction — même
+    //! sous une forme qu'on n'a pas pensé à tester à la main — échoue ici
+    //! plutôt qu'en production.
+    use super::chemin_est_sous;
+    use proptest::prelude::*;
+    use std::path::PathBuf;
+
+    /// Un composant de nom plausible sous Windows : lettres, chiffres,
+    /// tirets — jamais vide, jamais un séparateur.
+    fn composant() -> impl Strategy<Value = String> {
+        "[a-zA-Z0-9-]{1,16}"
+    }
+
+    proptest! {
+        /// Un fichier réellement sous la racine — `racine\suffixe\fichier` —
+        /// est toujours reconnu comme tel, quels que soient les noms.
+        #[test]
+        fn un_chemin_vraiment_imbrique_est_reconnu(
+            base in composant(),
+            sous_dossier in composant(),
+            fichier in composant(),
+        ) {
+            let racine = PathBuf::from(format!(r"C:\Users\test\{base}"));
+            let chemin = racine.join(&sous_dossier).join(format!("{fichier}.exe"));
+            prop_assert!(chemin_est_sous(&chemin, &racine));
+        }
+
+        /// Un répertoire voisin dont le nom canonisé partage le préfixe de
+        /// la racine — `racine` suivi d'un suffixe accolé sans séparateur,
+        /// par exemple `SidVault` et `SidVault-Malicieux` — n'est jamais
+        /// confondu avec un chemin sous la racine. C'est exactement le cas
+        /// que la comparaison par octets de chaîne acceptait à tort.
+        #[test]
+        fn un_repertoire_voisin_de_prefixe_partage_n_est_jamais_confondu(
+            base in composant(),
+            suffixe_colle in composant(),
+            fichier in composant(),
+        ) {
+            let racine = PathBuf::from(format!(r"C:\Users\test\{base}"));
+            let voisin = PathBuf::from(format!(r"C:\Users\test\{base}{suffixe_colle}"))
+                .join(format!("{fichier}.exe"));
+            prop_assert!(!chemin_est_sous(&voisin, &racine));
+        }
+
+        /// La casse n'a pas d'effet sur le verdict, dans un sens comme dans
+        /// l'autre — les chemins Windows sont insensibles à la casse.
+        #[test]
+        fn la_casse_ne_change_pas_le_verdict(
+            base in composant(),
+            fichier in composant(),
+        ) {
+            let racine = PathBuf::from(format!(r"C:\Users\test\{base}"));
+            let chemin_majuscule = racine.join(fichier.to_uppercase()).join("X.EXE");
+            prop_assert!(chemin_est_sous(&chemin_majuscule, &racine));
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::manifest::DevManifest;
