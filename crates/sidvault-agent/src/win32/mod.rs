@@ -8,6 +8,7 @@
 pub mod console;
 pub mod idle;
 pub mod instance;
+pub mod mitigation;
 pub mod process;
 pub mod security;
 pub mod tray;

@@ -59,6 +59,14 @@ impl StartupOptions {
 /// et bloque jusqu'à l'arrêt du service (normalement jamais, sauf échec
 /// irrécupérable).
 pub fn main(args: Vec<String>) -> std::process::ExitCode {
+    // Avant absolument tout le reste, y compris la gestion de la console : une
+    // politique d'atténuation posée après coup ne défait pas ce qu'une DLL ou
+    // une police déjà chargée a pu faire (`crate::win32::mitigation`).
+    // Meilleur effort par construction — le résultat n'est journalisé qu'une
+    // fois la console (donc le journal lui-même) disponible, quelques lignes
+    // plus bas.
+    let durcissement = win32::mitigation::appliquer_les_politiques_de_durcissement();
+
     // Avant tout le reste, y compris la première ligne de journal : si la
     // console a été créée pour nous — raccourci du dossier Démarrage,
     // Explorateur —, elle est fermée sans avoir rien affiché. Si elle
@@ -72,6 +80,21 @@ pub fn main(args: Vec<String>) -> std::process::ExitCode {
         journal::info(&format!(
             "journal actif sur la sortie d'erreur de ce terminal ({attached_processes} processus \
              attachés à la console)"
+        ));
+    }
+
+    if durcissement.echecs.is_empty() {
+        journal::info(&format!(
+            "durcissement du processus : {}/{} politiques posées",
+            durcissement.reussies, durcissement.total
+        ));
+    } else {
+        // Jamais fatal : voir `crate::win32::mitigation` pour pourquoi.
+        journal::warn(&format!(
+            "durcissement du processus : {}/{} politiques posées, refusées : {}",
+            durcissement.reussies,
+            durcissement.total,
+            durcissement.echecs.join(", ")
         ));
     }
 
