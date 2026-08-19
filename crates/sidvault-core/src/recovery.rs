@@ -5,6 +5,7 @@
 
 use data_encoding::BASE32_NOPAD;
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{Error, Result};
@@ -86,7 +87,11 @@ pub fn parse_recovery_key(saisie: &str) -> Result<RecoveryKey> {
     // d'octets encore vivants, pas d'un tampon déjà remis à zéro.
     octets.zeroize();
 
-    if empreinte(&key) != charge[32..] {
+    // Temps constant par cohérence avec la politique du crate (spec §4.4) :
+    // l'empreinte est un condensé non inversible de la clé, pas la clé
+    // elle-même, mais elle est comparée sur une frontière de confiance
+    // (une saisie utilisateur) et rien ne justifie d'y faire exception.
+    if empreinte(&key)[..].ct_eq(&charge[32..]).unwrap_u8() == 0 {
         return Err(Error::MalformedRecoveryKey);
     }
     Ok(key)
