@@ -151,8 +151,8 @@ site que vous voyez.
   un refus assumé, pas une fonctionnalité manquante.
 
 Et une protection qui existe mais dont il faut connaître la portée : la fenêtre
-de déverrouillage **limite les tentatives**. Trois essais libres, puis une
-attente qui double — 5 s, 10 s, 20 s… — plafonnée à cinq minutes, remise à zéro
+de déverrouillage **limite les tentatives**. Cinq essais libres, puis une
+attente qui double — 5 s, 10 s, 20 s… — plafonnée à une minute, remise à zéro
 par un succès, et **jamais** un refus définitif : un plafond transformerait une
 série de fautes de frappe en perte de données, sans personne à appeler. Le
 compteur vit dans l'agent, donc refermer la fenêtre ne le remet pas à zéro.
