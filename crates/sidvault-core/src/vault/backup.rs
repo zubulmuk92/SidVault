@@ -392,6 +392,8 @@ fn compact_utc(unix_ms: i64) -> String {
 // ---------------------------------------------------------------------------
 
 #[cfg(feature = "fs")]
+use std::io::Write;
+#[cfg(feature = "fs")]
 use std::path::{Path, PathBuf};
 
 #[cfg(feature = "fs")]
@@ -455,7 +457,29 @@ pub fn write_backup(
         })?;
     }
 
-    std::fs::write(&dest, &ancien)?;
+    // Écriture atomique, par cohérence avec la garantie générale du projet
+    // (fichier temporaire → fsync → renommage, `docs/design.md` §4.6) :
+    // une coupure pendant l'écriture ne doit jamais laisser une sauvegarde
+    // tronquée sous son nom final. Le nom temporaire porte le même suffixe
+    // que `dest`, dans le même répertoire, pour que le renommage reste sur
+    // le même volume — condition requise pour qu'il soit atomique.
+    let tmp = backups_dir.join(format!(
+        "{}.tmp",
+        dest.file_name().unwrap().to_string_lossy()
+    ));
+    let ecriture = (|| -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.write_all(&ancien)?;
+        f.sync_all()
+    })();
+    if let Err(e) = ecriture {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    std::fs::rename(&tmp, &dest)?;
     Ok(dest)
 }
 
