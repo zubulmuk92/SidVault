@@ -27,6 +27,23 @@
 //! `docs/design.md` §5.2 point 2 exige qu'elle ne soit inscriptible que par un
 //! administrateur.
 //!
+//! **Ce que cette vérification ne donne pas, à énoncer sans détour.**
+//! L'identifiant d'extension comparé ici n'est pas un secret : il est lisible
+//! dans ce même manifeste, dans le registre, et dans `chrome://extensions`.
+//! `docs/design.md` §5.2 exige que le manifeste ne soit *inscriptible* que
+//! par un administrateur — mais tant que l'installeur livré écrit dans
+//! `%LOCALAPPDATA%` (§5.2, limite déjà documentée), rien n'empêche sa
+//! *lecture* par un autre processus du même utilisateur. Un tel processus
+//! peut donc lire l'origine attendue ici et la fournir en argument à
+//! `sidvault-proxy.exe` : cette vérification est alors satisfaite
+//! trivialement. **Elle protège contre une extension mal configurée ou un
+//! manifeste périmé, pas contre un attaquant qui a déjà les droits de
+//! l'utilisateur** — ce cas-là reste celui, hors périmètre v1, du député
+//! embrouillé énoncé plus haut. Elle vaudrait une frontière réelle le jour où
+//! la racine de confiance serait elle-même protégée en lecture (ce que
+//! `%ProgramFiles%` sans ACL supplémentaire ne donne pas non plus par
+//! défaut : il ne protège que l'écriture).
+//!
 //! # L'identifiant de l'extension n'est pas une constante
 //!
 //! L'extension est chargée non empaquetée : le navigateur lui attribue un

@@ -124,8 +124,15 @@ liste des entrées correspondant à l'onglet, remplissage sur geste explicite
 seulement, et proposition d'enregistrer un identifiant à la soumission d'un
 formulaire.
 
-Elle ne demande que **deux** permissions — `nativeMessaging` et `activeTab` —
-et n'a, elle non plus, aucun champ de mot de passe maître. Elle ne peut pas
+Elle ne demande que **deux** permissions au sens du manifeste —
+`nativeMessaging` et `activeTab` — mais déclare aussi un script de contenu
+statique sur toutes les pages HTTPS, la portée que Chrome affiche à
+l'installation comme un accès large aux sites visités : c'est la seule façon
+d'observer une soumission de formulaire sans que l'utilisateur l'ait
+annoncée par un clic. Le détail de ce qu'il fait — et surtout de ce qu'il ne
+fait pas tant qu'aucun geste n'a eu lieu — est en
+[`docs/extension.md`](docs/extension.md) §4. Elle n'a, elle non plus, aucun
+champ de mot de passe maître. Elle ne peut pas
 énumérer vos secrets : le message qui révèle une entrée lui est fermé. Un
 remplissage passe par un message dédié auquel l'agent ne répond que si
 l'origine de l'entrée correspond **exactement** à celle de la page, et il
