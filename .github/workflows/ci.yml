@@ -86,13 +86,18 @@ jobs:
       # côté des cibles de fuzzing et utilisé par `cargo fuzz run` pour
       # celles-ci.
       - run: cargo install cargo-fuzz --version 0.13.2 --locked
-      - run: cargo +nightly fuzz run parse_header -- -max_total_time=60
-      - run: cargo +nightly fuzz run parse_vault -- -max_total_time=60
+      # 300s, pas 60 : une passe hebdomadaire a le temps d'en donner plus
+      # qu'un fumigène d'une minute par cible, pour le même coût — ce job ne
+      # tourne ni sur chaque push ni sur chaque pull request. Toujours borné :
+      # un pas de fuzzing sans plafond est une construction suspendue, pas
+      # une construction lente.
+      - run: cargo +nightly fuzz run parse_header -- -max_total_time=300
+      - run: cargo +nightly fuzz run parse_vault -- -max_total_time=300
       # `sidvault-proto` ne lie rien de propre à Windows : le codec du pipe se
       # fuzze donc ici, avec les deux parseurs du format de fichier. C'est la
       # cible que `crates/sidvault-proto/src/codec.rs` nomme en tête de module,
       # sa totalité étant promise « prouvée par fuzzing ».
-      - run: cargo +nightly fuzz run decode_frame -- -max_total_time=60
+      - run: cargo +nightly fuzz run decode_frame -- -max_total_time=300
 
   # Les deux cibles restantes visent `sidvault_agent::origin` — la défense
   # anti-hameçonnage — et `sidvault_proxy::trame`, le codec de trame que le
@@ -137,5 +142,5 @@ jobs:
             throw "clang_rt.asan_dynamic-x86_64.dll introuvable sous l'installation Visual Studio"
           }
           Add-Content -Path $env:GITHUB_PATH -Value $dll.Directory.FullName
-      - run: cargo +nightly fuzz run origin_verdict -- -max_total_time=60
-      - run: cargo +nightly fuzz run native_message -- -max_total_time=60
+      - run: cargo +nightly fuzz run origin_verdict -- -max_total_time=300
+      - run: cargo +nightly fuzz run native_message -- -max_total_time=300
