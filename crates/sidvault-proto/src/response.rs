@@ -26,6 +26,9 @@ pub enum KeyslotKindWire {
     Recovery,
     /// Mot de passe maître combiné au secret scellé par le TPM d'une machine.
     Machine,
+    /// Mot de passe maître combiné à la réponse challenge-response d'un
+    /// YubiKey.
+    PasswordYubikey,
 }
 
 /// Champ secret d'une entrée, nommé un par un : il n'existe aucun message

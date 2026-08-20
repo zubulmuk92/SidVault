@@ -567,7 +567,7 @@ Développement en TDD : test avant code.
 ### Ultérieur
 
 - Cartes bancaires et identités, avec autofill des formulaires de paiement
-- Second facteur matériel (YubiKey) en keyslot supplémentaire
+- Second facteur matériel (YubiKey) en keyslot supplémentaire — **couche format/crypto livrée et testée** (`KeyslotKind::PasswordYubikey`, `docs/format-svault.md` §3.1) : le sel du slot double comme défi challenge-response, la réponse HMAC-SHA1 s'incorpore à Argon2id exactement comme le fichier-clé ou le secret machine. **La communication avec le périphérique reste entièrement non implémentée** — aucun code de ce dépôt ne parle à un YubiKey physique. Écarté volontairement de ce cycle : les deux crates Rust existants pour le challenge-response YubiKey (`challenge-response`, `yubikey-hmac-otp`) dépendent de libusb, qui sur Windows exige de remplacer le pilote HID natif du périphérique par WinUSB via Zadig (droits admin, outil tiers, casse la fonction clavier OTP tant qu'actif) — incompatible avec l'installation à faible friction du projet. Une implémentation correcte demanderait d'écrire l'appel HID natif (`hidapi`/`HidD_*`) soi-même plutôt que de s'appuyer sur un crate existant ; aucun matériel de test n'était disponible pour valider empiriquement ce travail dans cette session, d'où la décision de livrer uniquement la partie vérifiable sans périphérique.
 - Durcissement P2 restant : durcissement anti-débogage (le jeton restreint et les protections anti-injection sont livrés, voir §2)
 - Passkeys / WebAuthn
 - Autres plateformes

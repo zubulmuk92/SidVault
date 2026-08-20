@@ -66,6 +66,7 @@ fn keyslot_kind_to_wire(kind: KeyslotKind) -> KeyslotKindWire {
         KeyslotKind::PasswordKeyfile => KeyslotKindWire::PasswordKeyfile,
         KeyslotKind::Recovery => KeyslotKindWire::Recovery,
         KeyslotKind::Machine => KeyslotKindWire::Machine,
+        KeyslotKind::PasswordYubikey => KeyslotKindWire::PasswordYubikey,
     }
 }
 

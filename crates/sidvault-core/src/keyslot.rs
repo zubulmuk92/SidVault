@@ -43,6 +43,10 @@ pub enum KeyslotKind {
     Recovery,
     /// Mot de passe maître combiné au secret scellé par le TPM d'une machine.
     Machine,
+    /// Mot de passe maître combiné à la réponse HMAC-SHA1 d'un YubiKey en
+    /// mode challenge-response. Voir la documentation de
+    /// [`Credentials::PasswordYubikey`] pour le protocole exact.
+    PasswordYubikey,
 }
 
 impl KeyslotKind {
@@ -52,6 +56,7 @@ impl KeyslotKind {
             Self::PasswordKeyfile => 0,
             Self::Recovery => 1,
             Self::Machine => 2,
+            Self::PasswordYubikey => 3,
         }
     }
 
@@ -61,6 +66,7 @@ impl KeyslotKind {
             0 => Ok(Self::PasswordKeyfile),
             1 => Ok(Self::Recovery),
             2 => Ok(Self::Machine),
+            3 => Ok(Self::PasswordYubikey),
             _ => Err(Error::Malformed),
         }
     }
@@ -92,6 +98,72 @@ pub enum Credentials<'a> {
         /// Secret non exportable descellé par Windows Hello.
         machine_secret: &'a [u8],
     },
+    /// Mot de passe maître et réponse d'un YubiKey en mode challenge-response
+    /// HMAC-SHA1 (compatible YubiKey 2.2 et ultérieurs, comme KeePass).
+    ///
+    /// # Le protocole que ce crate impose à l'appelant
+    ///
+    /// `sidvault-core` ne parle à aucun périphérique — comme pour
+    /// [`Credentials::Machine`], c'est l'appelant qui obtient `response` et
+    /// le fait vivre le temps d'un appel. Mais à la différence du fichier-clé
+    /// ou du secret de machine, la réponse d'un YubiKey n'est pas un secret
+    /// stable : elle dépend d'un **défi** envoyé au périphérique, et le
+    /// même défi doit être envoyé à chaque déverrouillage pour obtenir la
+    /// même réponse (HMAC-SHA1 est déterministe pour un défi donné, jamais
+    /// pour un défi différent).
+    ///
+    /// **Le défi est le sel du keyslot lui-même** (`Keyslot::salt`, 32
+    /// octets — sous la limite de 64 octets qu'accepte un YubiKey). Ce n'est
+    /// pas un choix arbitraire : le sel existe déjà, est déjà unique par
+    /// slot, est déjà stocké en clair dans l'enregistrement, et n'a besoin
+    /// d'aucun champ de format supplémentaire pour jouer ce second rôle. La
+    /// conséquence directe : à la **création** d'un slot `PasswordYubikey`,
+    /// le sel doit être connu **avant** d'interroger le périphérique, donc
+    /// avant d'appeler [`Keyslot::create`] — voir
+    /// [`Keyslot::salt_for_new_slot`] et [`Keyslot::create_with_salt`], le
+    /// couple qui rend cet ordre possible sans dupliquer la logique de
+    /// création.
+    PasswordYubikey {
+        /// Mot de passe maître, en octets UTF-8.
+        password: &'a [u8],
+        /// Réponse HMAC-SHA1 (20 octets) au défi `Keyslot::salt`, déjà
+        /// obtenue du périphérique par l'appelant.
+        response: &'a [u8],
+        /// Slot OTP du YubiKey interrogé (1 ou 2) — un YubiKey en porte
+        /// deux, indépendants l'un de l'autre. Conservé pour que
+        /// l'appelant sache lequel réinterroger au prochain déverrouillage ;
+        /// `sidvault-core` ne s'en sert pour rien d'autre.
+        device_slot: YubikeySlot,
+    },
+}
+
+/// Lequel des deux slots OTP d'un YubiKey porte le secret challenge-response
+/// utilisé par un keyslot `PasswordYubikey`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum YubikeySlot {
+    /// Premier slot OTP du périphérique.
+    Slot1,
+    /// Second slot OTP du périphérique — celui que la plupart des outils
+    /// (dont `ykman`) proposent par défaut pour le challenge-response, le
+    /// premier slot restant le plus souvent occupé par un Yubico OTP.
+    Slot2,
+}
+
+impl YubikeySlot {
+    fn as_u8(self) -> u8 {
+        match self {
+            Self::Slot1 => 1,
+            Self::Slot2 => 2,
+        }
+    }
+
+    fn from_u8(v: u8) -> Result<Self> {
+        match v {
+            1 => Ok(Self::Slot1),
+            2 => Ok(Self::Slot2),
+            _ => Err(Error::Malformed),
+        }
+    }
 }
 
 impl Credentials<'_> {
@@ -101,6 +173,7 @@ impl Credentials<'_> {
             Self::PasswordKeyfile { .. } => KeyslotKind::PasswordKeyfile,
             Self::Recovery { .. } => KeyslotKind::Recovery,
             Self::Machine { .. } => KeyslotKind::Machine,
+            Self::PasswordYubikey { .. } => KeyslotKind::PasswordYubikey,
         }
     }
 }
@@ -120,6 +193,10 @@ pub struct Keyslot {
     pub wrapped: [u8; WRAPPED_LEN],
     /// Identifiant de machine pour un slot `Machine`, zéro sinon.
     pub label_id: u64,
+    /// Slot OTP (1 ou 2) pour un slot `PasswordYubikey`, zéro sinon — la
+    /// même convention « zéro hors de propos » que `label_id`, pour ne pas
+    /// ajouter un second mécanisme de valeur absente au format.
+    pub yubikey_device_slot: u8,
 }
 
 impl core::fmt::Debug for Keyslot {
@@ -133,6 +210,7 @@ impl core::fmt::Debug for Keyslot {
             .field("kind", &self.kind)
             .field("argon2", &self.argon2)
             .field("label_id", &self.label_id)
+            .field("yubikey_device_slot", &self.yubikey_device_slot)
             .field("salt", &"[REDACTED]")
             .field("nonce", &"[REDACTED]")
             .field("wrapped", &"[REDACTED]")
@@ -171,15 +249,80 @@ impl Keyslot {
                 let params = self.argon2.ok_or(Error::Malformed)?;
                 derive_master_key(password, &self.salt, Some(machine_secret), &params)
             }
+            Credentials::PasswordYubikey {
+                password,
+                response,
+                device_slot,
+            } => {
+                // Le slot déclaré doit correspondre à celui inscrit dans ce
+                // keyslot : une réponse obtenue du mauvais slot OTP échouerait
+                // de toute façon à ouvrir (`IntegrityFailure`), mais le
+                // rejeter ici évite de payer Argon2id pour une combinaison
+                // qu'un simple octet suffit à écarter.
+                if device_slot.as_u8() != self.yubikey_device_slot {
+                    return Err(Error::NoMatchingKeyslot);
+                }
+                let params = self.argon2.ok_or(Error::Malformed)?;
+                derive_master_key(password, &self.salt, Some(response), &params)
+            }
             Credentials::Recovery { key } => derive_from_recovery_key(key, &self.salt),
         }
     }
 
+    /// Tire le sel qu'un futur keyslot `PasswordYubikey` portera.
+    ///
+    /// C'est aussi le **défi** à envoyer au périphérique — voir la
+    /// documentation de [`Credentials::PasswordYubikey`] pour pourquoi les
+    /// deux rôles se confondent délibérément. Pure : aucune E/S, aucun
+    /// contact avec un périphérique, testable comme le reste du crate.
+    /// Existe pour que l'appelant obtienne un défi **avant** que le slot
+    /// n'existe, puisque [`Credentials::PasswordYubikey`] doit déjà porter
+    /// la réponse au moment de créer le slot.
+    pub fn salt_for_new_slot(rng: &mut impl Rng) -> [u8; 32] {
+        random_array::<32>(rng)
+    }
+
     /// Crée un keyslot enveloppant `vault_key` pour les facteurs fournis.
+    ///
+    /// Refuse `Credentials::PasswordYubikey` : ce type exige un sel choisi
+    /// **avant** l'appel — voir [`Keyslot::salt_for_new_slot`] et
+    /// [`Keyslot::create_with_salt`]. Un sel tiré ici, après coup, ne
+    /// correspondrait pas au défi contre lequel `response` a déjà été
+    /// obtenue : le slot créé semblerait valide et n'ouvrirait plus jamais,
+    /// une corruption silencieuse que ce refus rend impossible plutôt que
+    /// simplement improbable.
     pub fn create(
         credentials: &Credentials,
         vault_key: &Key,
         argon2: Argon2Params,
+        label_id: u64,
+        aad_core: &[u8],
+        rng: &mut impl Rng,
+    ) -> Result<Self> {
+        if matches!(credentials, Credentials::PasswordYubikey { .. }) {
+            return Err(Error::Malformed);
+        }
+        let salt = random_array::<32>(rng);
+        Self::create_with_salt(
+            credentials,
+            vault_key,
+            argon2,
+            salt,
+            label_id,
+            aad_core,
+            rng,
+        )
+    }
+
+    /// Comme [`Keyslot::create`], avec un sel déjà choisi par l'appelant
+    /// plutôt que tiré ici. Seul point d'entrée qui accepte
+    /// `Credentials::PasswordYubikey`, dont le sel doit être connu avant
+    /// même l'appel — voir [`Keyslot::salt_for_new_slot`].
+    pub fn create_with_salt(
+        credentials: &Credentials,
+        vault_key: &Key,
+        argon2: Argon2Params,
+        salt: [u8; 32],
         label_id: u64,
         aad_core: &[u8],
         rng: &mut impl Rng,
@@ -190,13 +333,17 @@ impl Keyslot {
         let mut slot = Self {
             kind,
             argon2: kind.utilise_argon2().then_some(argon2),
-            salt: random_array::<32>(rng),
+            salt,
             nonce: random_nonce(rng),
             wrapped: [0u8; WRAPPED_LEN],
             label_id: if kind == KeyslotKind::Machine {
                 label_id
             } else {
                 0
+            },
+            yubikey_device_slot: match credentials {
+                Credentials::PasswordYubikey { device_slot, .. } => device_slot.as_u8(),
+                _ => 0,
             },
         };
 
@@ -237,7 +384,10 @@ impl Keyslot {
     pub fn to_record(&self) -> [u8; KEYSLOT_RECORD_LEN] {
         let mut r = [0u8; KEYSLOT_RECORD_LEN];
         r[0] = self.kind.as_u8();
-        // r[1..4] : drapeaux et réservé, laissés à zéro.
+        // r[1] : slot OTP (1 ou 2) pour un keyslot `PasswordYubikey`, zéro
+        // sinon — voir `Keyslot::yubikey_device_slot`. r[2..4] : réservé,
+        // laissé à zéro.
+        r[1] = self.yubikey_device_slot;
         if let Some(p) = self.argon2 {
             r[4..8].copy_from_slice(&p.m_kib.to_le_bytes());
             r[8..12].copy_from_slice(&p.t.to_le_bytes());
@@ -254,7 +404,18 @@ impl Keyslot {
     pub fn from_record(record: &[u8; KEYSLOT_RECORD_LEN]) -> Result<Self> {
         let kind = KeyslotKind::from_u8(record[0])?;
 
-        if record[1] != 0 || record[2] != 0 || record[3] != 0 {
+        // r[1] a un sens pour `PasswordYubikey` (voir plus bas) ; r[2..4]
+        // restent réservés sans exception.
+        if record[2] != 0 || record[3] != 0 {
+            return Err(Error::ReservedFieldSet);
+        }
+        let yubikey_device_slot = record[1];
+        if kind == KeyslotKind::PasswordYubikey {
+            // Valide que la valeur inscrite désigne réellement un des deux
+            // slots OTP d'un YubiKey, pas une valeur reconstruite par
+            // erreur ou falsifiée.
+            YubikeySlot::from_u8(yubikey_device_slot)?;
+        } else if yubikey_device_slot != 0 {
             return Err(Error::ReservedFieldSet);
         }
 
@@ -296,6 +457,7 @@ impl Keyslot {
             nonce,
             wrapped,
             label_id,
+            yubikey_device_slot,
         })
     }
 }
@@ -652,6 +814,130 @@ mod tests {
             !rendu.contains(&hex(&slot.nonce)),
             "le nonce a fuité dans Debug : {rendu}"
         );
+    }
+
+    #[test]
+    fn aller_retour_yubikey() {
+        let mut rng = TestRng::new(22);
+        let vault_key = random_key(&mut rng);
+        let salt = Keyslot::salt_for_new_slot(&mut rng);
+        let creds = Credentials::PasswordYubikey {
+            password: b"mdp",
+            response: &[0x5Au8; 20],
+            device_slot: YubikeySlot::Slot2,
+        };
+
+        let slot = Keyslot::create_with_salt(&creds, &vault_key, params(), salt, 0, AAD, &mut rng)
+            .unwrap();
+        assert_eq!(slot.kind, KeyslotKind::PasswordYubikey);
+        assert_eq!(
+            slot.salt, salt,
+            "le sel du slot est le défi choisi par l'appelant"
+        );
+        assert_eq!(slot.yubikey_device_slot, YubikeySlot::Slot2.as_u8());
+        assert_eq!(slot.unwrap_vault_key(&creds, AAD).unwrap(), vault_key);
+    }
+
+    #[test]
+    fn enregistrement_yubikey_fait_un_aller_retour_binaire() {
+        let mut rng = TestRng::new(23);
+        let vault_key = random_key(&mut rng);
+        let salt = Keyslot::salt_for_new_slot(&mut rng);
+        let creds = Credentials::PasswordYubikey {
+            password: b"mdp",
+            response: &[0x5Au8; 20],
+            device_slot: YubikeySlot::Slot1,
+        };
+        let slot = Keyslot::create_with_salt(&creds, &vault_key, params(), salt, 0, AAD, &mut rng)
+            .unwrap();
+
+        let record = slot.to_record();
+        assert_eq!(
+            record[1],
+            YubikeySlot::Slot1.as_u8(),
+            "slot OTP hors position 1"
+        );
+        let relu = Keyslot::from_record(&record).unwrap();
+        assert_eq!(relu, slot);
+        assert_eq!(relu.unwrap_vault_key(&creds, AAD).unwrap(), vault_key);
+    }
+
+    #[test]
+    fn la_mauvaise_reponse_yubikey_est_rejetee() {
+        let mut rng = TestRng::new(24);
+        let vault_key = random_key(&mut rng);
+        let salt = Keyslot::salt_for_new_slot(&mut rng);
+        let bonne = Credentials::PasswordYubikey {
+            password: b"mdp",
+            response: &[0x5Au8; 20],
+            device_slot: YubikeySlot::Slot1,
+        };
+        let slot = Keyslot::create_with_salt(&bonne, &vault_key, params(), salt, 0, AAD, &mut rng)
+            .unwrap();
+
+        let mauvaise = Credentials::PasswordYubikey {
+            password: b"mdp",
+            response: &[0x5Bu8; 20],
+            device_slot: YubikeySlot::Slot1,
+        };
+        assert_eq!(
+            slot.unwrap_vault_key(&mauvaise, AAD),
+            Err(Error::IntegrityFailure),
+            "une réponse HMAC différente ouvre le slot"
+        );
+    }
+
+    #[test]
+    fn le_mauvais_slot_otp_yubikey_est_rejete() {
+        let mut rng = TestRng::new(25);
+        let vault_key = random_key(&mut rng);
+        let salt = Keyslot::salt_for_new_slot(&mut rng);
+        let bonne = Credentials::PasswordYubikey {
+            password: b"mdp",
+            response: &[0x5Au8; 20],
+            device_slot: YubikeySlot::Slot1,
+        };
+        let slot = Keyslot::create_with_salt(&bonne, &vault_key, params(), salt, 0, AAD, &mut rng)
+            .unwrap();
+
+        // Même mot de passe, même réponse, mais slot OTP annoncé différent :
+        // rejeté avant même de dériver Argon2id (voir derive_wrapping_key).
+        let autre_slot = Credentials::PasswordYubikey {
+            password: b"mdp",
+            response: &[0x5Au8; 20],
+            device_slot: YubikeySlot::Slot2,
+        };
+        assert_eq!(
+            slot.unwrap_vault_key(&autre_slot, AAD),
+            Err(Error::NoMatchingKeyslot)
+        );
+    }
+
+    #[test]
+    fn create_refuse_yubikey_sans_sel_prealable() {
+        let mut rng = TestRng::new(26);
+        let vault_key = random_key(&mut rng);
+        let creds = Credentials::PasswordYubikey {
+            password: b"mdp",
+            response: &[0x5Au8; 20],
+            device_slot: YubikeySlot::Slot1,
+        };
+        assert_eq!(
+            Keyslot::create(&creds, &vault_key, params(), 0, AAD, &mut rng),
+            Err(Error::Malformed),
+            "PasswordYubikey exige salt_for_new_slot + create_with_salt"
+        );
+    }
+
+    #[test]
+    fn enregistrement_yubikey_avec_slot_otp_invalide_rejete() {
+        let mut record = [0u8; KEYSLOT_RECORD_LEN];
+        record[0] = KeyslotKind::PasswordYubikey.as_u8();
+        record[1] = 3; // ni 1 ni 2
+        record[4..8].copy_from_slice(&8192u32.to_le_bytes());
+        record[8..12].copy_from_slice(&1u32.to_le_bytes());
+        record[12..16].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(Keyslot::from_record(&record), Err(Error::Malformed));
     }
 
     #[test]
