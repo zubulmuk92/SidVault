@@ -190,6 +190,11 @@ Cette spécification a été validée en aveugle : une réimplémentation écrit
 partir du seul document, sans accès au code Rust ni au lecteur de référence,
 déchiffre correctement un coffre d'exemple.
 
+Les builds sont reproductibles : deux compilations du même commit produisent
+la même empreinte SHA-256, y compris depuis deux copies du dépôt à des
+chemins différents — vérifié, procédure et limites dans
+[`docs/reproducible-builds.md`](docs/reproducible-builds.md).
+
 ## Ce contre quoi SidVault protège — et ce qu'il ne peut pas faire
 
 Il vaut mieux savoir où s'arrête un outil de sécurité que le croire complet.

@@ -1,0 +1,15 @@
+# /Brepro : demande au lieur MSVC un binaire déterministe — horodatage PE et
+# GUID de PDB dérivés du contenu plutôt que tirés au hasard à chaque lien.
+# Sans ce drapeau, deux compilations du même commit ne produisent pas le même
+# binaire, même avec la même chaîne d'outils et le même `Cargo.lock` : vérifié
+# en pratique (deux compilations depuis des répertoires de sortie différents,
+# puis depuis deux copies du dépôt à des chemins absolus différents) — sans
+# `/Brepro`, une vingtaine d'octets diffèrent ; avec, l'empreinte SHA-256 est
+# strictement identique dans les trois cas.
+#
+# C'est ce qui rend vérifiable l'engagement de `docs/design.md` §12 :
+# « builds reproductibles, permettant de vérifier que le binaire publié
+# correspond au code publié ». La procédure complète est
+# `docs/reproducible-builds.md`.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/Brepro"]
