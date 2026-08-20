@@ -356,18 +356,60 @@ function Get-ManifesteHoteNatifJson {
     return ($document | ConvertTo-Json -Depth 3)
 }
 
-# Écrit le manifeste d'hôte natif.
+# Écrit un fichier texte en UTF-8 sans BOM — utilisé pour le manifeste
+# d'hôte natif et pour le manifeste d'empreintes.
 #
 # **UTF-8 sans BOM** : un BOM en tête d'un manifeste de native messaging fait
-# échouer son analyse par le navigateur, et Out-File comme Set-Content en
-# ajoutent un ou changent d'encodage selon la version de PowerShell.
-function New-ManifesteHoteNatif {
+# échouer son analyse par le navigateur ; côté manifeste d'empreintes, c'est
+# `toml` (crates/sidvault-agent/src/manifest.rs) qui le lirait comme un
+# octet en trop en tête du fichier. `Out-File` comme `Set-Content` ajoutent
+# un BOM ou changent d'encodage selon la version de PowerShell — d'où cet
+# appel direct à `System.IO.File`.
+function New-FichierTexteUtf8SansBom {
     param(
         [Parameter(Mandatory = $true)][string]$Chemin,
         [Parameter(Mandatory = $true)][string]$Contenu
     )
     $sansBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText($Chemin, $Contenu, $sansBom)
+}
+
+# Rend le texte du manifeste d'empreintes installé, à la racine de confiance
+# (docs/j2a-spec.md §4.2.1, jalon J5). Lu par
+# `crates/sidvault-agent/src/manifest.rs::ClientManifest::load_installed`,
+# qui valide chaque entrée contre la même correspondance nom → classe que ce
+# script applique ici — un manifeste qui s'en écarterait serait rejeté au
+# démarrage de l'agent plutôt que silencieusement toléré.
+#
+# Fonction **pure** : $Empreintes est déjà calculé par l'appelant (hachage
+# SHA-256 des binaires réellement copiés dans le préfixe, pas les sources en
+# `target\release`), ce qui permet de vérifier la sortie avant écriture.
+function Get-ManifesteEmpreintesToml {
+    param(
+        [Parameter(Mandatory = $true)][System.Collections.IDictionary]$Empreintes
+    )
+    # Seuls les trois clients du produit — jamais « sidvault-agent.exe »,
+    # qui n'est pas lui-même un client de son propre pipe, et jamais
+    # « sidvault-testclient.exe », qui n'existe qu'en mode développement
+    # (docs/j2a-spec.md §4.2.1 : « le mode installé n'a pas de "quatrième
+    # client" à connaître »).
+    $classeParNom = [ordered]@{
+        'sidvault.exe'       = 'terminal'
+        'sidvault-ui.exe'    = 'renderer'
+        'sidvault-proxy.exe' = 'browser'
+    }
+    $lignes = New-Object System.Collections.Generic.List[string]
+    foreach ($nom in $classeParNom.Keys) {
+        if (-not $Empreintes.Contains($nom)) {
+            throw "empreinte manquante pour $nom : erreur interne du script d'installation"
+        }
+        [void]$lignes.Add('[[client]]')
+        [void]$lignes.Add("filename = `"$nom`"")
+        [void]$lignes.Add("fingerprint = `"$($Empreintes[$nom])`"")
+        [void]$lignes.Add("class = `"$($classeParNom[$nom])`"")
+        [void]$lignes.Add('')
+    }
+    return ($lignes -join "`n")
 }
 
 # Inscrit la clé de registre qui désigne le manifeste au navigateur.
@@ -605,6 +647,38 @@ foreach ($source in $aCopier) {
 Write-Etape 'Non copiés (binaires de développement) : sidvault-devtest.exe, sidvault-testclient.exe'
 
 # --------------------------------------------------------------------------
+# 3b. Manifeste d'empreintes — ce qui fait passer l'agent en mode installé
+#
+# docs/j2a-spec.md §4.2.1 : dès que ce fichier existe à cette racine et que
+# l'agent tourne lui-même depuis cette racine, il prévaut sur le manifeste de
+# développement reconstruit par balayage. C'est la pièce que J2a-J4 ne
+# pouvaient pas produire faute d'installeur — la voici.
+#
+# Hachage des binaires **déjà copiés** dans $Prefix, pas des sources en
+# target\release : c'est ce qui atterrit réellement dans la racine de
+# confiance qui doit être décrit, un copié corrompu ou substitué en cours de
+# route serait sinon décrit par un hachage qui ne lui correspond plus.
+# --------------------------------------------------------------------------
+Write-Titre '3b. Manifeste d''empreintes'
+$cheminManifesteEmpreintes = Join-Path -Path $Prefix -ChildPath 'clients.manifest.toml'
+if ($PSCmdlet.ShouldProcess($cheminManifesteEmpreintes, 'Écrire le manifeste d''empreintes')) {
+    # Le hachage doit rester **dans** ce bloc : sous « -WhatIf », la copie de
+    # l'étape précédente ne s'est pas produite (elle est elle-même derrière
+    # son propre ShouldProcess), donc les binaires n'existent pas encore sous
+    # $Prefix lors d'une exécution à blanc — un « -WhatIf » ne doit jamais
+    # échouer sur un fichier qu'il n'a lui-même pas créé.
+    $empreintesClients = [ordered]@{}
+    foreach ($nom in 'sidvault.exe', 'sidvault-ui.exe', 'sidvault-proxy.exe') {
+        $cheminClient = Join-Path -Path $Prefix -ChildPath $nom
+        $empreintesClients[$nom] = (Get-FileHash -LiteralPath $cheminClient -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    $manifesteEmpreintesToml = Get-ManifesteEmpreintesToml -Empreintes $empreintesClients
+    New-FichierTexteUtf8SansBom -Chemin $cheminManifesteEmpreintes -Contenu $manifesteEmpreintesToml
+    Write-Etape "Manifeste d'empreintes écrit : $cheminManifesteEmpreintes"
+    Write-Etape 'L''agent installé démarrera désormais en mode installé, pas développement.'
+}
+
+# --------------------------------------------------------------------------
 # 4. PATH utilisateur
 # --------------------------------------------------------------------------
 Write-Titre '3. PATH de l''utilisateur'
@@ -680,7 +754,7 @@ $manifesteHoteJson = Get-ManifesteHoteNatifJson -Nom $NomHoteNatif `
     -CheminProxy $cibleProxy -Origines $OriginesExtension
 
 if ($PSCmdlet.ShouldProcess($cheminManifesteHote, 'Écrire le manifeste d''hôte natif')) {
-    New-ManifesteHoteNatif -Chemin $cheminManifesteHote -Contenu $manifesteHoteJson
+    New-FichierTexteUtf8SansBom -Chemin $cheminManifesteHote -Contenu $manifesteHoteJson
     Write-Etape "Manifeste écrit : $cheminManifesteHote"
 }
 foreach ($racine in $RacinesHoteNatif) {

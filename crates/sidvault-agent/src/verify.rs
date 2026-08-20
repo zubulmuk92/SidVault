@@ -9,7 +9,7 @@
 use sha2::{Digest, Sha256};
 use sidvault_proto::TrustClass;
 
-use crate::manifest::DevManifest;
+use crate::manifest::ClientManifest;
 use crate::win32::process::{self, ProcessHandle};
 
 /// Raison du refus d'une connexion à la vérification.
@@ -51,7 +51,12 @@ pub enum VerifyError {
 /// compare la liste des composants (`C:\`, `Foo-Malicieux`, `x.exe` contre
 /// `C:\`, `Foo`) et rejette ce cas, tout en acceptant toujours
 /// `C:\Foo\x.exe` comme sous `C:\Foo`.
-fn chemin_est_sous(chemin: &std::path::Path, racine: &std::path::Path) -> bool {
+///
+/// `pub(crate)` : `crate::manifest` la réutilise pour la même relation
+/// (l'agent est-il situé sous la racine installée ?), plutôt que de
+/// dupliquer une comparaison de chemin dont l'historique de cette fonction
+/// montre qu'elle est facile à mal écrire une seconde fois.
+pub(crate) fn chemin_est_sous(chemin: &std::path::Path, racine: &std::path::Path) -> bool {
     let a = std::path::PathBuf::from(chemin.to_string_lossy().to_lowercase());
     let b = std::path::PathBuf::from(racine.to_string_lossy().to_lowercase());
     a.starts_with(&b)
@@ -72,7 +77,10 @@ pub struct VerifiedClient {
 /// **immédiatement** après acceptation de la connexion
 /// (`docs/j2a-spec.md` §4.2) — cette fonction ouvre elle-même le processus
 /// pour toute la vérification, jamais par une résolution PID répétée.
-pub fn verify_client_pid(pid: u32, manifest: &DevManifest) -> Result<VerifiedClient, VerifyError> {
+pub fn verify_client_pid(
+    pid: u32,
+    manifest: &ClientManifest,
+) -> Result<VerifiedClient, VerifyError> {
     let handle: ProcessHandle =
         process::open_query_limited(pid).map_err(VerifyError::ProcessOpenFailed)?;
     verify_client_handle(&handle, manifest)
@@ -83,7 +91,7 @@ pub fn verify_client_pid(pid: u32, manifest: &DevManifest) -> Result<VerifiedCli
 /// qu'ils ont eux-mêmes lancé, sans passer par un vrai pipe.
 pub fn verify_client_handle(
     process: &ProcessHandle,
-    manifest: &DevManifest,
+    manifest: &ClientManifest,
 ) -> Result<VerifiedClient, VerifyError> {
     let chemin = process::canonical_exe_path(process).map_err(VerifyError::PathResolutionFailed)?;
 
@@ -174,7 +182,7 @@ mod proptest_chemin_est_sous {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::DevManifest;
+    use crate::manifest::ClientManifest;
 
     #[test]
     fn le_processus_de_test_lui_meme_est_rejete_hors_manifeste() {
@@ -184,7 +192,7 @@ mod tests {
         // confiance retenue. Ce test vérifie que le chemin d'échec ne
         // panique jamais et ne retourne jamais une classe par défaut.
         let dir = tempfile::tempdir().unwrap();
-        let manifeste = DevManifest::scan(dir.path()).unwrap();
+        let manifeste = ClientManifest::scan_development(dir.path()).unwrap();
         let resultat = verify_client_pid(std::process::id(), &manifeste);
         assert!(matches!(resultat, Err(VerifyError::OutsideTrustRoot)));
     }
@@ -210,7 +218,7 @@ mod tests {
             .unwrap_or_else(|_| std::path::PathBuf::from(r"C:\Windows\System32\cmd.exe"));
         std::fs::copy(&source_systeme, &cible).unwrap();
 
-        let manifeste = DevManifest::scan(dir.path()).unwrap();
+        let manifeste = ClientManifest::scan_development(dir.path()).unwrap();
 
         let mut enfant = std::process::Command::new(&cible)
             .args(["/c", "ping -n 20 127.0.0.1 >NUL"])
@@ -253,7 +261,7 @@ mod tests {
             .unwrap_or_else(|_| std::path::PathBuf::from(r"C:\Windows\System32\cmd.exe"));
         std::fs::copy(&source_systeme, &cible).unwrap();
 
-        let manifeste = DevManifest::scan(racine.path()).unwrap();
+        let manifeste = ClientManifest::scan_development(racine.path()).unwrap();
 
         let mut enfant = std::process::Command::new(&cible)
             .args(["/c", "ping -n 20 127.0.0.1 >NUL"])

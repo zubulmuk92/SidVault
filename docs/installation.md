@@ -122,13 +122,18 @@ explicitement, et se tait quand ce n'est pas nécessaire.
 `target\release\` contient deux exécutables de plus, `sidvault-devtest.exe` et
 `sidvault-testclient.exe`, qui restent où ils sont.
 
-Pour le second, ce n'est pas de la propreté mais de la sécurité. L'agent
-décide de la confiance qu'il accorde à un client en balayant son propre
-répertoire, et le nom `sidvault-testclient.exe` y est associé en dur à la
-classe `Terminal` — celle qui a le droit de lui transmettre le mot de passe
-maître (`crates/sidvault-agent/src/manifest.rs`, `docs/j2a-spec.md` §4.2.1).
-Le livrer à côté de l'agent élargirait donc la racine de confiance de
-l'installation à un binaire de test, pour aucun bénéfice.
+Pour le second, ce n'est pas de la propreté mais de la sécurité. Cette
+installation écrit un manifeste d'empreintes (`clients.manifest.toml`, à côté
+des exécutables) qui liste `sidvault.exe`, `sidvault-ui.exe` et
+`sidvault-proxy.exe` — jamais `sidvault-testclient.exe`, qui n'existe qu'en
+mode développement, où l'agent balaie lui-même son répertoire au lieu de lire
+ce fichier (`crates/sidvault-agent/src/manifest.rs`, `docs/j2a-spec.md`
+§4.2.1). Le livrer à côté de l'agent installé élargirait donc sa racine de
+confiance à un binaire de test, pour aucun bénéfice. Ce manifeste est ce qui
+protège réellement le nom `sidvault.exe` — celui qui a le droit de transmettre
+le mot de passe maître : les ACL de `%ProgramFiles%`, inscriptibles aux seuls
+administrateurs, garantissent qu'aucun processus de niveau utilisateur ne peut
+le réécrire ni y ajouter un binaire de son cru.
 
 ## Le démarrage automatique
 

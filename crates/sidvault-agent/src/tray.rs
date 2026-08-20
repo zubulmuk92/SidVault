@@ -137,7 +137,7 @@ pub enum DesktopWindowError {
 /// l'agent, sous le nom de la fenêtre de bureau.
 ///
 /// `agent_dir` doit donc être la **racine de confiance du manifeste
-/// d'empreintes** (`crate::manifest::DevManifest::root`) : le même répertoire
+/// d'empreintes** (`crate::manifest::ClientManifest::root`) : le même répertoire
 /// que celui d'où l'agent accepte ses clients, canonisé de la même façon. Rien
 /// d'autre ne convient, et surtout pas un chemin relatif.
 pub fn desktop_window_path(agent_dir: &Path) -> Result<PathBuf, DesktopWindowError> {

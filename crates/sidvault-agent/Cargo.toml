@@ -28,6 +28,7 @@ serde.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+toml.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(windows)'.dependencies]
@@ -41,6 +42,10 @@ windows-sys = { workspace = true, features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
+    # `Win32_System_Com` : `CoTaskMemFree`, seul moyen de libérer le buffer
+    # que `SHGetKnownFolderPath` alloue (`crate::manifest`, racine
+    # `%ProgramFiles%\SidVault` du manifeste installé, J5).
+    "Win32_System_Com",
     # `Win32_System_Console` : `GetConsoleProcessList` et `FreeConsole`, qui
     # décident au démarrage si la console attachée nous appartient
     # (`crate::win32::console`).

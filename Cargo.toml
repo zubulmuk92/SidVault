@@ -65,6 +65,12 @@ windows-sys = "0.59"
 # canaux de l'acteur (mpsc, oneshot, broadcast pour `StateChanged`) ; `time`
 # fournit le contrôle périodique d'inactivité.
 serde_bytes = "0.11"
+# Format du manifeste d'empreintes installé, `clients.manifest.toml`
+# (`docs/j2a-spec.md` §4.2.1, jalon J5). L'écriture reste du côté de
+# `scripts/install.ps1` (`Get-FileHash` + gabarit de chaîne, pas de
+# dépendance TOML côté PowerShell) ; seule la lecture, côté agent, a besoin
+# d'un analyseur.
+toml = { version = "0.8", default-features = false, features = ["parse"] }
 tokio = { version = "1", features = [
     "rt-multi-thread",
     "net",

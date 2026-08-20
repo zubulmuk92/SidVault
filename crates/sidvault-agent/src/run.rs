@@ -9,7 +9,7 @@ use sidvault_proto::ManifestMode;
 
 use crate::actor::{self, ActorConfig};
 use crate::idle::IdleSource;
-use crate::manifest::DevManifest;
+use crate::manifest;
 use crate::store::VaultPaths;
 use crate::unlock_prompt::{ActorUnlockAttempt, PromptSettings, UnlockPrompt};
 use crate::win32::idle::SystemIdleSource;
@@ -189,18 +189,29 @@ async fn run(options: StartupOptions) -> std::process::ExitCode {
         }
     };
 
-    let manifest = match DevManifest::scan(&repertoire_agent) {
-        Ok(m) => m,
+    let manifest::Resolution { manifest, mode } = match manifest::resolve(&repertoire_agent) {
+        Ok(r) => r,
         Err(e) => {
-            // P19 : un manifeste incohérent fait échouer le démarrage
-            // plutôt que d'en choisir une classe arbitrairement.
+            // P19, et le refus volontaire de dégrader un manifeste installé
+            // malformé vers le mode développement (`crate::manifest`) : dans
+            // les deux cas, l'agent ne démarre pas plutôt que de choisir une
+            // classe ou un mode arbitrairement.
             journal::warn(&format!(
                 "manifeste d'empreintes invalide, l'agent ne démarre pas : {e}"
             ));
             return std::process::ExitCode::FAILURE;
         }
     };
-    journal::warn_development_manifest(&repertoire_agent, manifest.accepted_count());
+    match mode {
+        ManifestMode::Development => {
+            journal::warn_development_manifest(&repertoire_agent, manifest.accepted_count())
+        }
+        ManifestMode::Installed => journal::info(&format!(
+            "mode installé : manifeste d'empreintes chargé depuis {}, {} binaire(s) accepté(s)",
+            manifest.root().display(),
+            manifest.accepted_count()
+        )),
+    }
 
     let paths = match VaultPaths::resolve() {
         Ok(p) => p,
@@ -231,7 +242,7 @@ async fn run(options: StartupOptions) -> std::process::ExitCode {
         ActorConfig {
             paths,
             idle_timeout_ms: DEFAULT_IDLE_TIMEOUT_MS,
-            manifest_mode: ManifestMode::Development,
+            manifest_mode: mode,
         },
         systeme_horloge,
         systeme_inactivite,

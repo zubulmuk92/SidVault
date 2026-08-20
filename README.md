@@ -269,13 +269,15 @@ cargo test --workspace
 
 Un script PowerShell, à lancer en administrateur : il copie les quatre
 exécutables — le CLI, l'agent, la fenêtre et le relais de l'extension — dans
-`%ProgramFiles%\SidVault`, ajoute ce répertoire au `PATH` de l'utilisateur,
-fait démarrer l'agent à l'ouverture de session, et déclare le relais auprès
-de Chrome et d'Edge. Les droits administrateur ne servent qu'à écrire sous
-`%ProgramFiles%`, inscriptible aux seuls administrateurs — c'est ce qui
-empêche un programme quelconque tournant sous votre compte de se faire passer
-pour un client de confiance de l'agent, un vecteur qu'un test d'intrusion
-mené sur ce projet a confirmé exploitable avant ce changement.
+`%ProgramFiles%\SidVault`, y écrit un manifeste d'empreintes SHA-256 des
+trois clients (`clients.manifest.toml`), ajoute ce répertoire au `PATH` de
+l'utilisateur, fait démarrer l'agent à l'ouverture de session, et déclare le
+relais auprès de Chrome et d'Edge. Les droits administrateur ne servent qu'à
+écrire sous `%ProgramFiles%`, inscriptible aux seuls administrateurs — c'est
+ce qui empêche un programme quelconque tournant sous votre compte de se
+faire passer pour un client de confiance de l'agent (en y déposant un faux
+binaire, ou en modifiant le manifeste lui-même), un vecteur qu'un test
+d'intrusion mené sur ce projet a confirmé exploitable avant ce changement.
 
 Les quatre doivent vivre dans **le même répertoire** : l'agent n'accorde sa
 confiance qu'aux binaires situés sous sa propre racine, et un relais installé

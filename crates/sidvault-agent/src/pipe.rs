@@ -20,7 +20,7 @@ use windows_sys::Win32::System::Pipes::{
 };
 
 use crate::actor::ActorHandle;
-use crate::manifest::DevManifest;
+use crate::manifest::ClientManifest;
 use crate::unlock_prompt::UnlockPrompt;
 use crate::verify;
 use crate::win32::{process, security, to_wide_null};
@@ -95,7 +95,7 @@ fn create_pipe_instance(
 /// géré sans faire échouer la boucle.
 pub async fn serve(
     name: &str,
-    manifest: Arc<DevManifest>,
+    manifest: Arc<ClientManifest>,
     actor: ActorHandle,
     prompt: Arc<UnlockPrompt>,
 ) -> io::Result<()> {
@@ -133,7 +133,7 @@ pub async fn serve(
 
 async fn verify_and_dispatch(
     serveur: NamedPipeServer,
-    manifest: &DevManifest,
+    manifest: &ClientManifest,
     actor: &ActorHandle,
     prompt: &Arc<UnlockPrompt>,
 ) -> Result<(), verify::VerifyError> {

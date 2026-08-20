@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use sidvault_agent::manifest::DevManifest;
+use sidvault_agent::manifest::ClientManifest;
 use sidvault_agent::verify::{verify_client_pid, VerifyError};
 use sidvault_proto::TrustClass;
 
@@ -49,7 +49,7 @@ fn oui_oui_chemin_sous_racine_et_empreinte_presente_est_accepte() {
     let (_chemin, enfant) = lancer_copie(racine.path(), "sidvault.exe");
     let enfant = EnfantGarde(enfant);
 
-    let manifeste = DevManifest::scan(racine.path()).unwrap();
+    let manifeste = ClientManifest::scan_development(racine.path()).unwrap();
     let resultat = verify_client_pid(enfant.0.id(), &manifeste);
     assert_eq!(resultat.unwrap().class, TrustClass::Terminal);
 }
@@ -64,7 +64,7 @@ fn oui_non_chemin_sous_racine_mais_nom_inconnu_est_refuse() {
     let (_chemin, enfant) = lancer_copie(racine.path(), "sidvault_core-3f2a91c4e0b7d5a8.exe");
     let enfant = EnfantGarde(enfant);
 
-    let manifeste = DevManifest::scan(racine.path()).unwrap();
+    let manifeste = ClientManifest::scan_development(racine.path()).unwrap();
     assert_eq!(
         manifeste.accepted_count(),
         0,
@@ -88,7 +88,7 @@ fn non_oui_empreinte_identique_mais_chemin_hors_racine_est_refuse() {
     let ailleurs = tempfile::tempdir().unwrap();
 
     std::fs::copy(cmd_exe(), racine.path().join("sidvault.exe")).unwrap();
-    let manifeste = DevManifest::scan(racine.path()).unwrap();
+    let manifeste = ClientManifest::scan_development(racine.path()).unwrap();
 
     let (_chemin, enfant) = lancer_copie(ailleurs.path(), "sidvault.exe");
     let enfant = EnfantGarde(enfant);
@@ -104,7 +104,7 @@ fn non_oui_empreinte_identique_mais_chemin_hors_racine_est_refuse() {
 fn non_non_chemin_hors_racine_et_empreinte_absente_est_refuse() {
     let racine = tempfile::tempdir().unwrap();
     let ailleurs = tempfile::tempdir().unwrap();
-    let manifeste = DevManifest::scan(racine.path()).unwrap();
+    let manifeste = ClientManifest::scan_development(racine.path()).unwrap();
 
     let (_chemin, enfant) = lancer_copie(ailleurs.path(), "sidvault.exe");
     let enfant = EnfantGarde(enfant);
