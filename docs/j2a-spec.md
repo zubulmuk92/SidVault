@@ -35,6 +35,16 @@
 >   cette forme.
 > - **`FillArgs` porte deux origines**, celle du cadre et celle du document de
 >   premier niveau, là où le §5.2 n'en prévoyait qu'une structurée autrement.
+> - **`CreateVault` et `ConfirmVaultCreation` (§6.5) n'ont jamais été
+>   implémentés.** `sidvault init` construit le coffre lui-même en mode direct
+>   (`crates/sidvault-cli/src/commands/init.rs`), au lieu d'envoyer ces
+>   messages à l'agent par le pipe, et affiche le kit dans sa propre fenêtre
+>   native (`crates/sidvault-cli/src/recovery_kit/`) plutôt que de le
+>   déléguer à une fenêtre de l'agent. Ce n'est donc pas le « chemin
+>   temporaire » que ce paragraphe annonçait comme devant être retiré ou
+>   verrouillé une fois J2b livré : ce chemin-là n'a jamais existé dans le
+>   code. `docs/design.md` §13 en tenait deux exigences ouvertes, closes
+>   depuis pour cette raison.
 
 ---
 

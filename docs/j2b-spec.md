@@ -12,9 +12,19 @@
 > livraisons. **Là où il contredit le code, le code a raison**, et
 > `docs/design.md` est le document tenu à jour.
 >
-> **Livré** : la fenêtre de déverrouillage native, l'icône de barre système, la
-> fenêtre du kit de récupération et son impression, l'agent qui ferme lui-même
-> la console que Windows lui crée.
+> **Livré** : la fenêtre de déverrouillage native, l'icône de barre système,
+> l'agent qui ferme lui-même la console que Windows lui crée.
+>
+> **La fenêtre du kit de récupération et son impression sont livrées, mais pas
+> dans l'agent.** Elles vivent dans `sidvault-cli` (`crates/sidvault-cli/src/
+> recovery_kit/`), appelées par `sidvault init` en mode direct — pas dans
+> `sidvault-agent` comme ce document et §8 le prévoyaient. `CreateVault` et
+> `ConfirmVaultCreation` (`docs/j2a-spec.md` §6.5) n'ont jamais été
+> implémentés ; l'architecture livrée simplifie la création de coffre en un
+> processus `Terminal` unique plutôt qu'un aller-retour par le pipe. §8
+> ci-dessous décrit donc une conception abandonnée, conservée pour son
+> raisonnement — voir `docs/design.md` §13 pour l'état à jour des deux
+> exigences que cette divergence fermait.
 >
 > **Non livré, et bloqué sur une mesure** : tout ce qui touche Windows Hello et
 > le TPM. La §14 de ce document énumère des sondes à exécuter sur une machine
