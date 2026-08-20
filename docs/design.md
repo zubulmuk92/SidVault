@@ -52,7 +52,9 @@ Un infostealer ou un keylogger s'exécute sous le compte de l'utilisateur.
 
 **Précision sur le déchiffrement à la demande :** cette défense limite un infostealer qui *scanne* la mémoire à la recherche de secrets en clair (mots de passe, notes) — elle ne protège pas contre un agent déverrouillé dont la mémoire est intégralement vidée, ce vidage contenant la clé de coffre qui déchiffre alors tout le fichier. L'état **Verrouillé-session** (§4.5, §7.2) atténue ce risque, mais partiellement et pendant une fenêtre limitée seulement : la clé de coffre y est scellée par le TPM tant que dure un verrouillage automatique (inactivité, veille, station verrouillée), et redevient résidente en mémoire — décryptant chaque entrée exactement comme en état Déverrouillé — dès qu'un unique geste Windows Hello en sort, et ce jusqu'au déclencheur de verrouillage suivant. **Ce n'est donc pas une frontière de sécurité supplémentaire** : un vidage mémoire survenant pendant que l'agent sert des révélations expose la clé tout aussi complètement qu'en état Déverrouillé. Sa valeur réelle est de raccourcir la durée pendant laquelle la clé se trouve en mémoire, pas de supprimer cette exposition. Décision de conception du jalon J2 — voir §4.5 et §7.2.
 
-**Explicitement reporté :** durcissement anti-débogage, protection contre l'injection de DLL, isolation par jeton restreint. L'architecture est conçue pour les accueillir sans réécriture.
+**Explicitement reporté :** durcissement anti-débogage. L'architecture est conçue pour l'accueillir sans réécriture.
+
+**Livré depuis, hors de la séquence de jalons initiale** : la protection contre l'injection de DLL (`crates/sidvault-agent/src/win32/mitigation.rs` — points d'extension désactivés, chargement d'image restreint, signature Microsoft exigée, entre autres) et l'isolation par jeton restreint (`crates/sidvault-agent/src/win32/restricted_token.rs` — l'agent se relance lui-même sous un jeton dépourvu de tout privilège désactivable, `DISABLE_MAX_PRIVILEGE`, avant de faire quoi que ce soit d'autre). Vérifié en conditions réelles : le jeton restreint ne porte plus qu'un seul privilège (`SeChangeNotifyPrivilege`, que Windows n'autorise jamais à désactiver) contre cinq pour un processus ordinaire de la même session, et l'icône de barre système, la fenêtre de déverrouillage et le pipe nommé restent pleinement fonctionnels sous ce jeton. Les deux sont des réductions de surface, pas une nouvelle frontière contre la classe P2 : elles limitent ce que du code parvenant à s'exécuter *dans* le processus de l'agent pourrait faire au-delà de sa mémoire, elles ne l'empêchent pas d'y entrer.
 
 ### Hors périmètre
 
@@ -566,7 +568,7 @@ Développement en TDD : test avant code.
 
 - Cartes bancaires et identités, avec autofill des formulaires de paiement
 - Second facteur matériel (YubiKey) en keyslot supplémentaire
-- Durcissement P2 : agent en processus à jeton restreint, protections anti-injection
+- Durcissement P2 restant : durcissement anti-débogage (le jeton restreint et les protections anti-injection sont livrés, voir §2)
 - Passkeys / WebAuthn
 - Autres plateformes
 

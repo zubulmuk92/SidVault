@@ -10,6 +10,7 @@ pub mod idle;
 pub mod instance;
 pub mod mitigation;
 pub mod process;
+pub mod restricted_token;
 pub mod security;
 pub mod tray;
 pub mod unlock_window;

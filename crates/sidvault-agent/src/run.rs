@@ -59,6 +59,25 @@ impl StartupOptions {
 /// et bloque jusqu'à l'arrêt du service (normalement jamais, sauf échec
 /// irrécupérable).
 pub fn main(args: Vec<String>) -> std::process::ExitCode {
+    // Avant absolument tout le reste — avant même le durcissement par
+    // politiques de mitigation, qui s'appliquerait de toute façon en pure
+    // perte à un processus sur le point de se terminer : si ce processus
+    // n'a pas encore été relancé sous un jeton dépourvu de privilèges
+    // (`crate::win32::restricted_token`), la tentative se fait ici, et un
+    // succès rend la main immédiatement — le nouveau processus, restreint,
+    // reprend tout le démarrage depuis le début avec le même argument plus
+    // le garde-fou de relance. Un échec n'est pas fatal : voir la
+    // documentation du module.
+    let deja_restreint = win32::restricted_token::deja_restreint(&args);
+    let echec_relance_jeton = if deja_restreint {
+        None
+    } else {
+        match win32::restricted_token::relancer_sous_jeton_restreint(&args) {
+            Ok(()) => return std::process::ExitCode::SUCCESS,
+            Err(e) => Some(e),
+        }
+    };
+
     // Avant absolument tout le reste, y compris la gestion de la console : une
     // politique d'atténuation posée après coup ne défait pas ce qu'une DLL ou
     // une police déjà chargée a pu faire (`crate::win32::mitigation`).
@@ -96,6 +115,18 @@ pub fn main(args: Vec<String>) -> std::process::ExitCode {
             durcissement.total,
             durcissement.echecs.join(", ")
         ));
+    }
+
+    match (deja_restreint, echec_relance_jeton) {
+        (true, _) => journal::info(
+            "jeton restreint : actif (tous les privilèges désactivables ont été retirés)",
+        ),
+        (false, Some(e)) => journal::warn(&format!(
+            "jeton restreint : relance refusée, l'agent continue sous son jeton d'origine ({e})"
+        )),
+        (false, None) => {
+            unreachable!("une relance réussie rend la main avant ce point")
+        }
     }
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
