@@ -51,6 +51,7 @@ use zeroize::Zeroizing;
 use crate::agent::{self, Connexion, EchecConnexion};
 use crate::journal::{signaler, Diagnostic};
 use crate::origine::{self, Arguments, ErreurManifeste, OriginesAutorisees, RefusOrigine};
+use crate::parent;
 use crate::pont::{self, codes};
 use crate::trame;
 
@@ -65,6 +66,14 @@ pub struct Configuration {
     pub origines: Result<OriginesAutorisees, ErreurManifeste>,
     /// Nom du pipe de l'agent, ou `None` si le SID n'a pas pu être résolu.
     pub nom_pipe: Option<String>,
+    /// Le processus parent direct est-il un navigateur connu ?
+    /// (`crate::parent`). Calculé une fois par [`preparer`], jamais recalculé
+    /// à chaque requête : un parent ne change pas en cours de vie du
+    /// processus, et l'injecter ici — plutôt qu'un appel direct au module
+    /// `parent` depuis [`verdict_appelant`] — permet aux tests de ce module
+    /// de simuler les deux issues sans dépendre du parent réel du harnais de
+    /// test.
+    pub parent_navigateur: bool,
 }
 
 /// Pourquoi le relais s'est arrêté.
@@ -114,6 +123,7 @@ pub fn preparer(arguments_bruts: &[String]) -> Configuration {
         arguments,
         origines,
         nom_pipe,
+        parent_navigateur: parent::appelant_est_un_navigateur(),
     }
 }
 
@@ -137,6 +147,17 @@ fn repertoire_du_binaire() -> Option<PathBuf> {
 /// n'apprenne rien de l'état de la machine — et surtout pour qu'aucun pipe ne
 /// soit ouvert en son nom.
 fn verdict_appelant(config: &Configuration) -> Option<&'static str> {
+    // Vérifié en tout premier, avant même l'origine déclarée : un attaquant
+    // qui lance ce binaire directement n'a pas de parent navigateur, quelle
+    // que soit l'origine qu'il prétend porter (`crate::parent`, test
+    // d'intrusion de ce jalon). L'origine reste vérifiée juste après, pour
+    // que les deux défenses restent indépendantes plutôt que l'une masquant
+    // les diagnostics de l'autre.
+    if !config.parent_navigateur {
+        signaler(Diagnostic::ParentNonNavigateur);
+        return Some(codes::APPELANT_REFUSE);
+    }
+
     let origine = match &config.arguments.origine {
         Ok(origine) => origine,
         Err(refus) => {
@@ -438,6 +459,11 @@ mod tests {
             arguments,
             origines: Err(ErreurManifeste::Absent),
             nom_pipe: Some(PIPE_MORT.to_owned()),
+            // Ces tests visent le comportement de l'origine et du pipe, pas
+            // celui du parent : un parent navigateur simulé garde chaque test
+            // concentré sur ce qu'il nomme. Le refus par parent a son propre
+            // test dédié, ci-dessous.
+            parent_navigateur: true,
         }
     }
 
@@ -456,6 +482,7 @@ mod tests {
             ]),
             origines: OriginesAutorisees::depuis_fichier(&chemin),
             nom_pipe: Some(PIPE_MORT.to_owned()),
+            parent_navigateur: true,
         };
         (dossier, config)
     }
@@ -483,6 +510,18 @@ mod tests {
             assert_eq!(trame["error"], codes::APPELANT_REFUSE);
             assert_eq!(trame["id"], rang as u64 + 1);
         }
+    }
+
+    #[test]
+    fn un_parent_qui_n_est_pas_un_navigateur_est_refuse_meme_avec_une_origine_valide() {
+        // Le test d'intrusion de ce jalon a exploité exactement ce cas :
+        // origine bien formée, manifeste bien renseigné, mais processus lancé
+        // directement plutôt que par Chrome ou Edge (`crate::parent`).
+        let (_dossier, mut config) = config_autorisee();
+        config.parent_navigateur = false;
+        let entree = message(r#"{"pont":1,"id":1,"kind":"Status","args":{}}"#);
+        let (_, trames) = servir_sur(&entree, config);
+        assert_eq!(trames[0]["error"], codes::APPELANT_REFUSE);
     }
 
     #[test]

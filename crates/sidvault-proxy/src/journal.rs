@@ -53,6 +53,9 @@ pub enum Diagnostic {
     OriginePlusieurs,
     /// L'origine appelante ne figure pas dans la liste.
     OrigineNonAutorisee,
+    /// Le processus parent n'est pas un navigateur connu : ce binaire a été
+    /// lancé directement plutôt que par Chrome ou Edge (`crate::parent`).
+    ParentNonNavigateur,
     /// Le SID de l'utilisateur n'a pas pu être résolu, donc le nom du pipe non
     /// plus.
     SidIntrouvable,
@@ -83,10 +86,10 @@ pub enum Diagnostic {
 }
 
 impl Diagnostic {
-    /// Les dix-huit diagnostics, pour les tests exhaustifs — même forme que
+    /// Les dix-neuf diagnostics, pour les tests exhaustifs — même forme que
     /// `sidvault_proto::ErrorKind::ALL`, et pour la même raison : une
     /// énumération de valeurs qu'un test peut parcourir.
-    pub const TOUS: [Diagnostic; 18] = [
+    pub const TOUS: [Diagnostic; 19] = [
         Self::ManifesteAbsent,
         Self::ManifesteIllisible,
         Self::ManifesteSansOrigine,
@@ -94,6 +97,7 @@ impl Diagnostic {
         Self::OrigineAbsente,
         Self::OriginePlusieurs,
         Self::OrigineNonAutorisee,
+        Self::ParentNonNavigateur,
         Self::SidIntrouvable,
         Self::TrameEntranteRefusee,
         Self::TrameEntranteIncorrelable,
@@ -124,6 +128,9 @@ impl Diagnostic {
             Self::OrigineAbsente => "aucune origine appelante n'a été passée : refus",
             Self::OriginePlusieurs => "plusieurs origines appelantes ont été passées : refus",
             Self::OrigineNonAutorisee => "origine appelante hors de la liste autorisée : refus",
+            Self::ParentNonNavigateur => {
+                "ce processus n'a pas été lancé par un navigateur connu : refus"
+            }
             Self::SidIntrouvable => "le SID de l'utilisateur n'a pas pu être résolu",
             Self::TrameEntranteRefusee => "trame entrante invalide : arrêt du relais",
             Self::TrameEntranteIncorrelable => "trame entrante sans identifiant : ignorée",
@@ -195,7 +202,7 @@ mod tests {
     /// une variante sans l'y répertorier, ce qui la ferait échapper aux deux
     /// tests ci-dessus.
     #[test]
-    fn l_enumeration_couvre_dix_huit_diagnostics() {
-        assert_eq!(Diagnostic::TOUS.len(), 18);
+    fn l_enumeration_couvre_dix_neuf_diagnostics() {
+        assert_eq!(Diagnostic::TOUS.len(), 19);
     }
 }

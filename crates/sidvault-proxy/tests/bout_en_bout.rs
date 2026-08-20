@@ -112,6 +112,13 @@ impl Relais {
         ecrire_manifeste_hote();
         let mut enfant = Command::new(binaire("sidvault-proxy"))
             .args(arguments)
+            // Ce processus est l'enfant du harnais de test, pas de Chrome ou
+            // Edge : sans cette variable, `crate::parent` le refuserait comme
+            // n'importe quel appelant qui ne peut pas se réclamer d'un
+            // navigateur. N'a d'effet que si le binaire a été compilé avec la
+            // fonctionnalité `test-support` (`required-features` de ce
+            // `[[test]]`, `Cargo.toml`) : absente d'un binaire livré.
+            .env("SIDVAULT_PROXY_TEST_SKIP_PARENT_CHECK", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             // La sortie d'erreur du relais est son journal : héritée, elle

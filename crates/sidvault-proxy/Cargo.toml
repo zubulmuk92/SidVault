@@ -8,6 +8,17 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+# Absente par défaut, comme `fs` dans `sidvault-core` et pour la même raison
+# vérifiable : elle ne doit pas se retrouver dans un binaire livré. Elle
+# ouvre un unique interrupteur — une variable d'environnement que
+# `crate::parent` accepte pour ne pas exiger un vrai navigateur — utile
+# uniquement à `tests/bout_en_bout.rs`, qui lance ce binaire comme un enfant
+# du harnais de test plutôt que de Chrome ou Edge. `cargo build --release`
+# sans cette fonctionnalité ne compile pas cette branche : ni le binaire
+# livré ni l'installeur ne peuvent jamais l'atteindre, activée ou non.
+[features]
+test-support = []
+
 # Le nom du binaire n'est pas décoratif : le manifeste d'empreintes de l'agent
 # n'accorde la classe `Browser` qu'au fichier nommé exactement
 # `sidvault-proxy.exe` (`crates/sidvault-agent/src/manifest.rs`,
@@ -53,8 +64,21 @@ windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
+    # `Win32_System_Diagnostics_ToolHelp` : `CreateToolhelp32Snapshot` et
+    # `Process32*W`, qui donnent le PID du processus parent — Windows n'a pas
+    # d'appel direct « qui m'a lancé » (`crate::parent`).
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Threading",
 ] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+# Lance le vrai `sidvault-proxy.exe` comme un enfant du harnais de test, pas
+# de Chrome ou Edge : sans `test-support`, `crate::parent` le refuserait
+# comme il refuserait n'importe quel appelant qui ne peut pas se réclamer
+# d'un navigateur. `cargo test --workspace --all-features` (la commande que
+# la CI et ce dépôt emploient déjà) l'active d'elle-même.
+[[test]]
+name = "bout_en_bout"
+required-features = ["test-support"]

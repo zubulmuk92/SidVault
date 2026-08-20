@@ -53,6 +53,7 @@
 pub mod agent;
 pub mod journal;
 pub mod origine;
+pub mod parent;
 pub mod pont;
 pub mod relais;
 pub mod sid;
