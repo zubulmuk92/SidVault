@@ -54,12 +54,17 @@ d'eux, ou qui montre qu'il porte plus loin que ce qui est écrit, est très
 bienvenu.
 
 - **Du code hostile s'exécutant sous votre compte, coffre déverrouillé.** Il
-  peut lire la mémoire de vos processus. Le README l'énonce. Deux conséquences
-  concrètes en découlent et sont détaillées au §5.2 de
-  [`docs/design.md`](docs/design.md) : la racine d'installation étant dans le
-  profil de l'utilisateur, un tel code peut y déposer un faux client ; et il
-  peut lancer le vrai `sidvault-proxy.exe` pour obtenir la classe `Browser` à
-  travers lui.
+  peut lire la mémoire de vos processus — ça reste vrai, le README l'énonce et
+  rien n'y change. Deux conséquences concrètes qui en découlaient sont
+  détaillées au §5.2 de [`docs/design.md`](docs/design.md) et partiellement
+  refermées depuis : la racine d'installation vit désormais sous
+  `%ProgramFiles%`, inscriptible aux seuls administrateurs, ce qui ferme le
+  dépôt d'un faux client ; et lancer directement le vrai `sidvault-proxy.exe`
+  pour obtenir la classe `Browser` exige maintenant que le processus parent
+  soit un navigateur connu — une vérification qu'un test d'intrusion mené sur
+  ce projet a motivée, et dont les limites assumées (parent déjà compromis,
+  lanceur intermédiaire légitime) sont documentées dans
+  `crates/sidvault-proxy/src/parent.rs`.
 - **Le retour en arrière du fichier par un attaquant local déterminé.** Windows
   11 n'expose aucun compteur monotone infalsifiable aux droits d'un utilisateur
   standard. Le compteur de génération détecte les retours accidentels, pas un

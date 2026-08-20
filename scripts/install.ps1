@@ -1,7 +1,9 @@
 ﻿#Requires -Version 5.1
+#Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Installe SidVault pour l'utilisateur courant, sans droits administrateur.
+    Installe SidVault pour l'utilisateur courant. Exige des droits
+    administrateur — voir pourquoi ci-dessous.
 
 .DESCRIPTION
     Copie « sidvault.exe », « sidvault-agent.exe », « sidvault-ui.exe »,
@@ -10,17 +12,37 @@
     par un raccourci dans le dossier Démarrage, et déclare le relais de native
     messaging auprès de Chrome et d'Edge.
 
-    Rien n'est écrit hors du profil de l'utilisateur : ni le PATH machine, ni
-    HKEY_LOCAL_MACHINE, ni « Program Files ». Aucun appel réseau.
+    **Pourquoi des droits administrateur, alors que ce n'était pas le cas
+    avant.** L'agent n'accorde sa confiance qu'aux binaires situés sous sa
+    propre racine (`crates/sidvault-agent/src/manifest.rs`) : le nom du client
+    ne compte pas, seule son empreinte SHA-256 une fois localisé sous cette
+    racine. Tant que le préfixe d'installation restait inscriptible par
+    l'utilisateur (`%LOCALAPPDATA%`), n'importe quel programme tournant sous ce
+    même compte pouvait y déposer un faux client ou lancer le vrai relais pour
+    se faire passer pour l'extension — un test d'intrusion mené sur ce projet a
+    prouvé ce second vecteur avec un mot de passe réellement exfiltré. Installer
+    sous `%ProgramFiles%`, inscriptible aux seuls administrateurs, restaure la
+    garantie que la vérification par empreinte est censée offrir. C'est
+    l'arbitrage que `docs/design.md` §5.2 laissait délibérément ouvert ; il est
+    tranché ici, dans ce sens, après ce test.
+
+    Le PATH modifié reste celui de l'**utilisateur** (`HKCU:\Environment`), pas
+    celui de la machine : les droits administrateur ne servent qu'à écrire sous
+    `%ProgramFiles%`, rien de plus n'est élevé.
 
     Le coffre lui-même (%LOCALAPPDATA%\SidVault\) n'est jamais touché par ce
     script : l'installation ne crée pas de coffre, ne le déplace pas et ne le
     lit pas. « sidvault init » s'en charge, sur décision de l'utilisateur.
 
 .PARAMETER Prefix
-    Répertoire d'installation. Défaut : %LOCALAPPDATA%\Programs\SidVault.
-    Un préfixe temporaire permet d'essayer ce script sans rien installer
-    d'utilisable ailleurs.
+    Répertoire d'installation. Défaut : %ProgramFiles%\SidVault — inscriptible
+    aux seuls administrateurs, ce qui est la propriété de sécurité que ce
+    script existe pour garantir. Le changer pour un répertoire inscriptible
+    par l'utilisateur (comme l'ancien défaut, %LOCALAPPDATA%\Programs\SidVault)
+    annule cette garantie ; ce script ne l'interdit pas techniquement — il
+    faut bien pouvoir l'essayer dans un préfixe temporaire — mais c'est un
+    choix à faire en connaissance de cause, pas un raccourci sans
+    conséquence.
 
 .PARAMETER SkipBuild
     N'appelle pas « cargo build --release » : les exécutables de
@@ -67,7 +89,7 @@
 param(
     [Parameter()]
     [ValidateNotNullOrEmpty()]
-    [string]$Prefix = (Join-Path -Path $env:LOCALAPPDATA -ChildPath 'Programs\SidVault'),
+    [string]$Prefix = (Join-Path -Path $env:ProgramFiles -ChildPath 'SidVault'),
 
     [Parameter()]
     [switch]$SkipBuild,
@@ -170,8 +192,8 @@ function Stop-Installation {
 # Deux réécritures de plus sont nécessaires, chacune pour un cas rencontré :
 #
 # - développer les variables d'environnement, car une entrée de PATH écrite
-#   « %LOCALAPPDATA%\Programs\SidVault » désigne bien le préfixe par défaut et
-#   ne doit pas être dupliquée ;
+#   « %ProgramFiles%\SidVault » désigne bien le préfixe par défaut et ne doit
+#   pas être dupliquée ;
 # - déplier les noms courts 8.3, car Process.Path rend parfois
 #   « C:\Users\PORTAB~1\... ». Sans ce dépliage, un agent lancé depuis le
 #   préfixe passe pour un agent étranger, n'est pas arrêté, et la copie de son
@@ -423,6 +445,28 @@ if (Test-CheminEnConflit -Premier $Prefix -Second $DossierCoffre) {
         "jamais le coffre.")
 }
 
+# --------------------------------------------------------------------------
+# Migration depuis l'ancien préfixe par défaut (%LOCALAPPDATA%\Programs\SidVault)
+#
+# Un agent qui y tourne encore concurrence le nouveau pour le même mutex
+# d'instance unique et le même nom de pipe (crates\sidvault-agent\src\run.rs) :
+# le nouvel agent installé sous %ProgramFiles% refuserait alors de démarrer,
+# une instance étant déjà là. Et le binaire laissé sur place reste un vestige
+# de la racine de confiance inscriptible par l'utilisateur que cette
+# installation existe pour fermer — pas dangereux en lui-même (un agent ne
+# fait confiance qu'à ce qui vit sous *sa propre* racine), mais sans raison de
+# rester.
+# --------------------------------------------------------------------------
+$AncienPrefixParDefaut = Join-Path -Path $env:LOCALAPPDATA -ChildPath 'Programs\SidVault'
+if ((-not (Test-CheminEnConflit -Premier $Prefix -Second $AncienPrefixParDefaut)) -and
+    (Test-Path -LiteralPath (Join-Path -Path $AncienPrefixParDefaut -ChildPath 'sidvault-agent.exe') -PathType Leaf)) {
+    Write-Avertissement "Une installation antérieure existe sous l'ancien préfixe par défaut :"
+    Write-Avertissement "    $AncienPrefixParDefaut"
+    Write-Avertissement 'Un agent qui y tourne encore empêcherait le nouveau de démarrer (même mutex).'
+    Write-Avertissement 'Désinstallez-la avant de continuer :'
+    Write-Avertissement "    .\scripts\uninstall.ps1 -Prefix `"$AncienPrefixParDefaut`""
+}
+
 # Les identifiants d'extension sont validés **avant** la première écriture : une
 # faute de frappe doit arrêter le script, pas produire une liste d'autorisation
 # à moitié juste.
@@ -600,8 +644,10 @@ else {
 # mécanisme : un démarrage automatique que l'on ne sait pas inspecter est
 # exactement ce qu'un logiciel malveillant cherche à imiter.
 #
-# Comme les deux autres, il n'exige aucun droit administrateur et ne vaut que
-# pour l'utilisateur courant.
+# Cette étape précise n'exigerait pas elle-même de droits administrateur
+# — seule la copie des exécutables sous %ProgramFiles% (étape 2) le fait — et
+# ne vaut que pour l'utilisateur courant, quelle que soit la portée du reste
+# du script.
 # --------------------------------------------------------------------------
 Write-Titre '4. Démarrage de l''agent à l''ouverture de session'
 $dossierDemarrage = [Environment]::GetFolderPath('Startup')
@@ -645,7 +691,7 @@ foreach ($racine in $RacinesHoteNatif) {
         Write-Etape "Clé écrite : $cle"
     }
 }
-Write-Etape 'Portée utilisateur (HKCU) : ni HKEY_LOCAL_MACHINE, ni droits administrateur.'
+Write-Etape 'Portée utilisateur (HKCU), pas HKEY_LOCAL_MACHINE — cette étape-ci n''exige pas elle-même de droits administrateur.'
 if ($OriginesExtension.Count -eq 0) {
     Write-Avertissement 'Liste d''autorisation VIDE : le relais refusera toute extension.'
     Write-Avertissement 'Chargez l''extension, relevez son identifiant, puis relancez avec :'

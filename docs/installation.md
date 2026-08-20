@@ -10,11 +10,23 @@ restant lisibles de bout en bout :
 | [`scripts/install.ps1`](../scripts/install.ps1) | Construit, copie, met dans le `PATH`, inscrit l'agent au démarrage |
 | [`scripts/uninstall.ps1`](../scripts/uninstall.ps1) | Défait tout cela — jamais le coffre |
 
-Les deux **n'écrivent que dans le profil de l'utilisateur courant** : aucun
-droit administrateur, rien dans `HKEY_LOCAL_MACHINE`, rien dans
-`C:\Program Files`, rien dans le `PATH` machine. Et, comme le reste du
-projet, **aucun appel réseau** — sauf celui que `cargo` fait pour construire,
-si vous ne construisez pas séparément.
+`scripts/install.ps1` exige des **droits administrateur**, depuis qu'un test
+d'intrusion mené sur ce projet a démontré qu'un répertoire d'installation
+inscriptible par l'utilisateur permettait à un programme quelconque du même
+compte de se faire passer pour un client de confiance de l'agent — jusqu'à
+exfiltrer un mot de passe sans jamais toucher à un navigateur. Le répertoire
+d'installation vit désormais sous `%ProgramFiles%`, inscriptible aux seuls
+administrateurs ; c'est la seule chose que ces droits servent à faire. Rien
+n'est écrit dans `HKEY_LOCAL_MACHINE`, le `PATH` modifié reste celui de
+l'utilisateur, et le coffre — dans `%LOCALAPPDATA%`, jamais dans le
+répertoire d'installation — n'a besoin d'aucun droit élevé. Et, comme le
+reste du projet, **aucun appel réseau** — sauf celui que `cargo` fait pour
+construire, si vous ne construisez pas séparément.
+
+`scripts/uninstall.ps1` n'exige des droits administrateur que si le préfixe
+visé est sous `%ProgramFiles%` — une installation antérieure sous
+`%LOCALAPPDATA%\Programs\SidVault` (l'ancien emplacement par défaut) se
+désinstalle sans droits élevés.
 
 ## Avant de commencer
 
@@ -23,11 +35,16 @@ si vous ne construisez pas séparément.
   si vous passez `-SkipBuild` avec des binaires déjà construits.
 
 Les deux scripts acceptent **`-WhatIf`**, qui affiche l'intégralité de ce
-qu'ils feraient sans rien modifier. C'est la bonne façon de commencer :
+qu'ils feraient sans rien modifier. C'est la bonne façon de commencer —
+`-WhatIf` n'exempte cependant pas `install.ps1` de l'exigence de droits
+administrateur, vérifiée avant même la lecture des paramètres :
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -WhatIf
 ```
+
+À lancer depuis un PowerShell ouvert en « Exécuter en tant
+qu'administrateur ».
 
 `-ExecutionPolicy Bypass` sur cette seule invocation évite d'avoir à assouplir
 la stratégie d'exécution de la machine pour lancer un script que vous venez de
@@ -45,8 +62,12 @@ lire.
 | `-SkipBuild` | Ne relance pas `cargo build --release` |
 | `-WhatIf` | N'exécute rien, décrit tout |
 
-L'emplacement par défaut est `%LOCALAPPDATA%\Programs\SidVault`, c'est-à-dire
-`C:\Users\<vous>\AppData\Local\Programs\SidVault`.
+L'emplacement par défaut est `%ProgramFiles%\SidVault`, c'est-à-dire
+`C:\Program Files\SidVault`. Une installation antérieure sous
+`%LOCALAPPDATA%\Programs\SidVault` (l'ancien défaut) est détectée et
+signalée : désinstallez-la d'abord (`.\scripts\uninstall.ps1 -Prefix
+"$env:LOCALAPPDATA\Programs\SidVault"`), sans quoi son agent, toujours actif,
+empêcherait le nouveau de démarrer.
 
 ### Ce que l'installation change sur la machine
 
@@ -79,8 +100,10 @@ Cinq choses, et rien d'autre :
    HKCU\Software\Microsoft\Edge\NativeMessagingHosts\ch.sidvault.proxy
    ```
 
-   `HKCU` uniquement : jamais `HKEY_LOCAL_MACHINE`, donc aucun droit
-   administrateur et aucun effet sur les autres comptes de la machine.
+   `HKCU` uniquement : jamais `HKEY_LOCAL_MACHINE`, donc aucun effet sur les
+   autres comptes de la machine — cette écriture précise ne demande pas
+   elle-même de droits administrateur, même si l'installation dans son
+   ensemble en exige pour copier les exécutables (point 1).
 
    Ce fichier porte la **liste des extensions autorisées** à faire relayer.
    Sans `-ExtensionId`, cette liste est **vide** et le relais refuse tout — ce
@@ -148,7 +171,8 @@ Deux choses à savoir sur cet agent aujourd'hui :
 
 ## Mettre à jour
 
-Reconstruire et relancer le même script :
+Reconstruire et relancer le même script, depuis un PowerShell élevé comme à
+la première installation :
 
 ```powershell
 .\scripts\install.ps1
@@ -171,6 +195,10 @@ Rappel de l'état du projet : le format `.svault` peut encore changer avant la
 ```powershell
 .\scripts\uninstall.ps1
 ```
+
+Droits administrateur requis pour l'emplacement par défaut
+(`%ProgramFiles%\SidVault`) ; pas pour une installation antérieure sous
+`%LOCALAPPDATA%\Programs\SidVault`, désinstallée avec `-Prefix`.
 
 Le script arrête l'agent, supprime le raccourci de démarrage, retire les deux
 clés de registre qui déclarent le relais auprès de Chrome et d'Edge, retire

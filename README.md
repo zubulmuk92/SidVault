@@ -265,11 +265,15 @@ cargo test --workspace
 
 ## Installer
 
-Un script PowerShell, sans droits administrateur : il copie les quatre
+Un script PowerShell, à lancer en administrateur : il copie les quatre
 exécutables — le CLI, l'agent, la fenêtre et le relais de l'extension — dans
-`%LOCALAPPDATA%\Programs\SidVault`, ajoute ce répertoire au `PATH` de
-l'utilisateur, fait démarrer l'agent à l'ouverture de session, et déclare le
-relais auprès de Chrome et d'Edge.
+`%ProgramFiles%\SidVault`, ajoute ce répertoire au `PATH` de l'utilisateur,
+fait démarrer l'agent à l'ouverture de session, et déclare le relais auprès
+de Chrome et d'Edge. Les droits administrateur ne servent qu'à écrire sous
+`%ProgramFiles%`, inscriptible aux seuls administrateurs — c'est ce qui
+empêche un programme quelconque tournant sous votre compte de se faire passer
+pour un client de confiance de l'agent, un vecteur qu'un test d'intrusion
+mené sur ce projet a confirmé exploitable avant ce changement.
 
 Les quatre doivent vivre dans **le même répertoire** : l'agent n'accorde sa
 confiance qu'aux binaires situés sous sa propre racine, et un relais installé

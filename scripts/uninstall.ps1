@@ -16,8 +16,11 @@
     lui-même, délibérément (docs\design.md §7.5).
 
 .PARAMETER Prefix
-    Répertoire d'installation à supprimer. Défaut :
-    %LOCALAPPDATA%\Programs\SidVault — le même que install.ps1.
+    Répertoire d'installation à supprimer. Défaut : %ProgramFiles%\SidVault —
+    le même que install.ps1 depuis que cette installation exige des droits
+    administrateur (voir install.ps1). Une installation antérieure sous
+    %LOCALAPPDATA%\Programs\SidVault se désinstalle sans droits élevés en
+    passant ce chemin explicitement.
 
 .EXAMPLE
     .\scripts\uninstall.ps1 -WhatIf
@@ -33,7 +36,7 @@
 param(
     [Parameter()]
     [ValidateNotNullOrEmpty()]
-    [string]$Prefix = (Join-Path -Path $env:LOCALAPPDATA -ChildPath 'Programs\SidVault')
+    [string]$Prefix = (Join-Path -Path $env:ProgramFiles -ChildPath 'SidVault')
 )
 
 Set-StrictMode -Version 2.0
@@ -119,6 +122,26 @@ function Test-CheminEnConflit {
 # --------------------------------------------------------------------------
 $Prefix = [System.IO.Path]::GetFullPath(
     [System.IO.Path]::Combine((Get-Location).ProviderPath, $Prefix))
+
+# Élévation exigée seulement si nécessaire : un préfixe sous %ProgramFiles%
+# (le défaut depuis install.ps1) ne se supprime pas sans droits
+# administrateur, mais une installation antérieure sous %LOCALAPPDATA% n'en a
+# jamais eu besoin — l'exiger sans condition punirait ce cas pour rien.
+$ProgramFilesComparable = [System.IO.Path]::GetFullPath($env:ProgramFiles).TrimEnd('\').ToLowerInvariant()
+$PrefixComparable = $Prefix.TrimEnd('\').ToLowerInvariant()
+$SousProgramFiles = $PrefixComparable -eq $ProgramFilesComparable -or
+    $PrefixComparable.StartsWith($ProgramFilesComparable + '\')
+if ($SousProgramFiles) {
+    $identite = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object Security.Principal.WindowsPrincipal($identite)
+    if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        Write-Host ''
+        Write-Host "  ARRÊT : « $Prefix » est sous %ProgramFiles% et exige des droits administrateur." -ForegroundColor Red
+        Write-Host '  Relancez ce script depuis un PowerShell « Exécuter en tant qu''administrateur ».' -ForegroundColor Red
+        Write-Host ''
+        exit 1
+    }
+}
 
 $DossierCoffre = Join-Path -Path $env:LOCALAPPDATA -ChildPath 'SidVault'
 $dossierDemarrage = [Environment]::GetFolderPath('Startup')
