@@ -43,6 +43,8 @@ Un exécutable en ligne de commande, `sidvault` :
 | `init` | Crée un coffre et son fichier-clé |
 | `change-mot-de-passe` | Change le mot de passe maître, et recalibre Argon2id au passage |
 | `renouveler-cle-de-recuperation` | Tire une nouvelle clé de récupération et remplace un kit perdu |
+| `reinitialiser-mot-de-passe` | Remplace un mot de passe maître **perdu**, avec la clé de récupération |
+| `lister-sauvegardes` / `restaurer-sauvegarde` | Consulte et restaure une sauvegarde horodatée |
 | `list` | Liste les entrées — titres, identifiants, dossiers, jamais un secret |
 | `show` | Affiche une entrée ; le mot de passe part au presse-papiers |
 | `add` / `edit` / `remove` | Gère les entrées |

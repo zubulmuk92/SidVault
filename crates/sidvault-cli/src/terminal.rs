@@ -48,7 +48,7 @@ pub(crate) fn print_prompt(prompt: &str) {
 /// qu'on lui confie tous ses secrets.
 ///
 /// L'invite passe donc par `print_prompt`, et `rpassword` n'en reçoit aucune.
-pub(crate) fn read_masked_with_prompt(prompt: &str) -> Result<String, CliError> {
+pub fn read_masked_with_prompt(prompt: &str) -> Result<String, CliError> {
     print_prompt(prompt);
     rpassword::prompt_password("").map_err(|e| CliError::Io(e.to_string()))
 }

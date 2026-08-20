@@ -95,6 +95,11 @@ pub enum CliError {
     /// Mode agent : échec métier renvoyé par l'agent, déjà formulé en français
     /// et déjà sans secret par le protocole (`sidvault_proto::ErrorKind`).
     AgentBusiness(String),
+    /// Le nom de sauvegarde donné à `restaurer-sauvegarde` ne correspond à
+    /// aucun fichier de `backups/`, ou ne suit pas le motif de nommage exact
+    /// d'une sauvegarde — y compris toute forme qui tenterait de sortir de ce
+    /// répertoire.
+    BackupNotFound(String),
 }
 
 impl fmt::Display for CliError {
@@ -244,6 +249,11 @@ impl fmt::Display for CliError {
                  opération."
             ),
             Self::AgentBusiness(message) => write!(f, "l'agent SidVault a refusé : {message}"),
+            Self::BackupNotFound(nom) => write!(
+                f,
+                "« {nom} » ne correspond à aucune sauvegarde de ce coffre. Utilisez « sidvault \
+                 lister-sauvegardes » pour voir les noms exacts."
+            ),
         }
     }
 }
@@ -289,6 +299,7 @@ impl CliError {
             | Self::AgentNoVault
             | Self::RecoveryKitUnbuildable
             | Self::AgentBusiness(_) => 1,
+            Self::BackupNotFound(_) => 11,
         }
     }
 

@@ -36,6 +36,18 @@
 //! une surface de protocole à autoriser, versionner et auditer, pour aucun gain
 //! actuel. La justification complète est en tête de
 //! `sidvault_cli::commands::rotation`.
+//!
+//! **`lister-sauvegardes`, `restaurer-sauvegarde` et
+//! `reinitialiser-mot-de-passe` sont directes pour la même famille de
+//! raisons.** Les deux premières n'ont besoin d'aucun secret — elles
+//! manipulent des fichiers, jamais une clé — et l'agent, qui ne relit le
+//! fichier coffre qu'à son démarrage, détiendrait de toute façon un coffre
+//! périmé après une restauration. `reinitialiser-mot-de-passe` porte une clé
+//! de récupération, qui ouvre le coffre à elle seule
+//! (`docs/design.md` §4.2) : exactement le genre de secret qu'aucun message
+//! du protocole ne doit jamais transporter (`docs/design.md` §5.2 point 3).
+//! Justification complète en tête de `sidvault_cli::commands::backup_restore`
+//! et `sidvault_cli::commands::recovery_reset`.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -56,9 +68,9 @@ use sidvault_cli::{
     agent, argon2_calib, atomic_write, clipboard, commands, master_password, recovery_kit,
     selector, terminal, time_fmt, vault_ops,
 };
-use sidvault_core::encode_recovery_key;
 use sidvault_core::rng::OsRng;
 use sidvault_core::vault::backup::{DEFAULT_MAX_AGE_MS, DEFAULT_MAX_COUNT};
+use sidvault_core::{encode_recovery_key, parse_recovery_key};
 use sidvault_proto::message::RevealReason;
 use sidvault_proto::response::SecretField;
 
@@ -195,6 +207,30 @@ enum Commande {
     /// direct.
     #[command(name = "renouveler-cle-de-recuperation")]
     RenouvelerCleDeRecuperation,
+    /// Remplace le mot de passe maître **perdu**, avec la clé de récupération
+    /// du kit papier. Le fichier-clé doit être présent sur cette machine : la
+    /// clé de récupération ouvre le coffre, mais le nouveau keyslot mot de
+    /// passe a toujours besoin du fichier-clé comme poivre. La clé de
+    /// récupération elle-même n'est pas renouvelée. Toujours en mode direct.
+    #[command(name = "reinitialiser-mot-de-passe")]
+    ReinitialiserMotDePasse,
+    /// Liste les sauvegardes horodatées du coffre, de la plus récente à la
+    /// plus ancienne — jamais un secret, seulement des noms de fichiers et
+    /// leur taille.
+    #[command(name = "lister-sauvegardes")]
+    ListerSauvegardes,
+    /// Restaure une sauvegarde comme coffre courant, après avoir sauvegardé
+    /// le fichier courant. Ne demande aucun facteur de déverrouillage : elle
+    /// remplace un fichier chiffré par un autre, jamais moins inexploitable
+    /// sans un secret.
+    #[command(name = "restaurer-sauvegarde")]
+    RestaurerSauvegarde {
+        /// Nom exact d'une sauvegarde, tel que rendu par « lister-sauvegardes ».
+        nom: String,
+        /// Ne pas demander confirmation.
+        #[arg(long = "oui")]
+        oui: bool,
+    },
     /// Liste les entrées du coffre (titres, utilisateurs, dossiers — jamais un secret).
     List,
     /// Affiche une entrée. Le mot de passe part au presse-papiers par défaut.
@@ -376,6 +412,11 @@ fn run(cli: Cli) -> Result<(), CliError> {
         Commande::Init => run_init(&contexte),
         Commande::ChangeMotDePasse => run_change_mot_de_passe(&contexte),
         Commande::RenouvelerCleDeRecuperation => run_renouveler_cle_de_recuperation(&contexte),
+        Commande::ReinitialiserMotDePasse => run_reinitialiser_mot_de_passe(&contexte),
+        Commande::ListerSauvegardes => run_lister_sauvegardes(&contexte),
+        Commande::RestaurerSauvegarde { nom, oui } => {
+            run_restaurer_sauvegarde(&contexte, &nom, oui)
+        }
         Commande::List => run_list(&contexte),
         Commande::Show {
             selecteur,
@@ -995,6 +1036,174 @@ fn run_change_mot_de_passe(contexte: &Contexte) -> Result<(), CliError> {
     println!(
         "Si un agent SidVault tourne, il détient encore la clé obtenue avec l'ancien mot de \
          passe : redémarrez-le pour qu'il relise le fichier."
+    );
+    Ok(())
+}
+
+/// `sidvault reinitialiser-mot-de-passe` — remplace un mot de passe maître
+/// perdu, avec la clé de récupération.
+///
+/// **Toujours en mode direct**, pour les raisons données en tête de ce
+/// fichier. Justification complète de la commande dans
+/// `sidvault_cli::commands::recovery_reset`.
+fn run_reinitialiser_mot_de_passe(contexte: &Contexte) -> Result<(), CliError> {
+    let paths = &contexte.paths;
+    println!(
+        "Réinitialisation du mot de passe maître du coffre {}, avec la clé de récupération.",
+        paths.vault().display()
+    );
+    println!(
+        "Le fichier-clé doit être présent sur cette machine : la clé de récupération ouvre le \
+         coffre, mais le nouveau mot de passe en a besoin comme second facteur."
+    );
+    println!("Votre clé de récupération actuelle continue de fonctionner après cette opération.");
+    println!();
+
+    // 1. Preuve d'accès : le coffre est réellement ouvert avec la clé de
+    //    récupération avant qu'on ne demande quoi que ce soit d'autre.
+    let cle = lire_cle_de_recuperation(contexte)?;
+    let prepare = commands::recovery_reset::preparer_reinitialisation(paths, &cle)?;
+    drop(cle);
+    println!("Clé de récupération acceptée : le coffre est ouvert.");
+    println!(
+        "Coffre : {} (identifiant {})",
+        paths.vault().display(),
+        recovery_kit::sheet::identifiant_abrege(prepare.vault_id().as_bytes())
+    );
+
+    // 2. Calibration, comme change-mot-de-passe : le keyslot est de toute
+    //    façon réécrit, c'est l'occasion naturelle de rafraîchir le coût.
+    println!();
+    println!("Calibration des paramètres Argon2id sur cette machine (environ 1,5 s)...");
+    let argon2 = argon2_calib::calibrate_for_this_machine();
+    println!(
+        "Paramètres retenus : {} Mio de mémoire, {} passe(s), parallélisme {}.",
+        argon2.m_kib / 1024,
+        argon2.t,
+        argon2.p
+    );
+    println!();
+
+    // 3. Le nouveau mot de passe, saisi deux fois.
+    let nouveau = lire_nouveau_mot_de_passe_maitre(contexte)?;
+
+    println!();
+    println!(
+        "Réécriture du keyslot, puis vérification qu'il rouvre bien le coffre avant de remplacer \
+         le fichier (quelques secondes)..."
+    );
+    let mut rng = OsRng;
+    let rapport = commands::recovery_reset::appliquer_reinitialisation(
+        paths,
+        prepare,
+        nouveau.as_bytes(),
+        argon2,
+        &mut rng,
+    )?;
+    drop(nouveau);
+
+    println!();
+    println!("Mot de passe maître réinitialisé.");
+    annoncer_la_sauvegarde(&rapport, paths);
+    annoncer_les_sauvegardes_apres_rotation(
+        paths,
+        "l'ancien mot de passe maître (celui que vous aviez perdu)",
+    );
+    println!();
+    println!(
+        "Si un agent SidVault tourne, il détient encore l'ancien état du coffre : redémarrez-le \
+         pour qu'il relise le fichier."
+    );
+    Ok(())
+}
+
+/// Lit la clé de récupération, masquée, et la fait analyser par
+/// `sidvault_core::parse_recovery_key` — tolérant à la casse, aux espaces et
+/// à l'absence de tirets, comme sur le kit papier.
+fn lire_cle_de_recuperation(contexte: &Contexte) -> Result<sidvault_core::RecoveryKey, CliError> {
+    let _ = contexte;
+    terminal::require_terminal_stdin()?;
+    let saisie = terminal::read_masked_with_prompt(
+        "Clé de récupération (celle du kit papier, 8 groupes de 7 caractères) : ",
+    )?;
+    let cle = parse_recovery_key(&saisie)?;
+    Ok(cle)
+}
+
+/// `sidvault lister-sauvegardes` — les sauvegardes horodatées du coffre, de
+/// la plus récente à la plus ancienne.
+///
+/// **Toujours en mode direct** : cette commande ne manipule que des fichiers,
+/// jamais un secret, mais l'agent ne prête aucun message pour ça — inutile
+/// d'en créer un pour une lecture de répertoire.
+fn run_lister_sauvegardes(contexte: &Contexte) -> Result<(), CliError> {
+    let liste = commands::backup_restore::lister_sauvegardes(&contexte.paths)?;
+    if liste.is_empty() {
+        println!(
+            "Aucune sauvegarde dans {}.",
+            contexte.paths.backups_dir().display()
+        );
+        return Ok(());
+    }
+    println!(
+        "{} sauvegarde(s) dans {}, de la plus récente à la plus ancienne :",
+        liste.len(),
+        contexte.paths.backups_dir().display()
+    );
+    println!();
+    for info in &liste {
+        println!(
+            "  {}  génération {}  {} Kio",
+            info.nom_fichier,
+            info.generation,
+            info.taille_octets.div_ceil(1024)
+        );
+    }
+    println!();
+    println!("Pour en restaurer une : sidvault restaurer-sauvegarde <nom>");
+    Ok(())
+}
+
+/// `sidvault restaurer-sauvegarde` — remplace le coffre courant par une
+/// sauvegarde choisie, après avoir sauvegardé le fichier courant.
+///
+/// **Toujours en mode direct**, et ne demande aucun facteur de
+/// déverrouillage : voir `sidvault_cli::commands::backup_restore` pour ce que
+/// cette commande vérifie avant d'écrire quoi que ce soit.
+fn run_restaurer_sauvegarde(contexte: &Contexte, nom: &str, oui: bool) -> Result<(), CliError> {
+    println!(
+        "Restauration de {} comme coffre courant : {}.",
+        nom,
+        contexte.paths.vault().display()
+    );
+    println!(
+        "Le fichier actuel sera d'abord sauvegardé dans {}, comme avant toute écriture de ce \
+         coffre.",
+        contexte.paths.backups_dir().display()
+    );
+    let confirme = oui
+        || terminal::read_yes_no(
+            "Continuer ? Le coffre actuel sera remplacé par cette sauvegarde.",
+            false,
+        )?;
+    if !confirme {
+        println!("Restauration annulée : rien n'a été écrit.");
+        return Ok(());
+    }
+
+    let rapport = commands::backup_restore::restaurer_sauvegarde(&contexte.paths, nom)?;
+    println!();
+    println!("Coffre restauré depuis {nom}.");
+    annoncer_la_sauvegarde(&rapport, &contexte.paths);
+    println!();
+    println!(
+        "Les facteurs de déverrouillage sont ceux qui étaient valides quand cette sauvegarde a \
+         été écrite — pas forcément ceux d'aujourd'hui, si vous avez changé de mot de passe \
+         maître depuis."
+    );
+    println!(
+        "Si un agent SidVault tourne, il détient encore l'ancien état du coffre : redémarrez-le \
+         pour qu'il relise le fichier."
     );
     Ok(())
 }

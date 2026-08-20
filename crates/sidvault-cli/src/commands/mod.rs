@@ -6,11 +6,13 @@
 //! seule couche qui lit un terminal et appelle ces fonctions.
 
 pub mod add;
+pub mod backup_restore;
 pub mod edit;
 pub mod generate;
 pub mod import;
 pub mod init;
 pub mod list;
+pub mod recovery_reset;
 pub mod remove;
 pub mod rotation;
 pub mod show;
