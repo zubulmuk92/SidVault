@@ -1850,21 +1850,49 @@ fn run_remove(contexte: &Contexte, selecteur: &str, oui: bool) -> Result<(), Cli
             deverrouiller_par_l_agent(&mut session, contexte)?;
             let entrees = session.list_entries()?;
             let choisie = &entrees[resoudre_par_l_agent(&entrees, selecteur)?];
+            // Une entrée de portefeuille porte une graine dans un fichier
+            // que l'agent ne sait pas lire (`sidvault_core::wallet_seed`) :
+            // la supprimer par le pipe laisserait cette graine orpheline sur
+            // le disque, l'utilisateur croyant à tort l'avoir effacée. Même
+            // schéma que le TOTP dans `run_edit_agent` : redirection en mode
+            // direct plutôt qu'une suppression partielle.
+            if choisie.kind == sidvault_proto::response::EntryKindWire::CryptoWallet {
+                println!(
+                    "Cette entrée est un portefeuille crypto : suppression en mode direct, pour \
+                     effacer aussi sa graine, que l'agent ne sait pas lire."
+                );
+                return run_remove_direct(contexte, selecteur, oui);
+            }
             confirmer_suppression(&choisie.title, oui)?;
             session.delete_entry(&choisie.id)?;
             choisie.title.clone()
         }
-        None => {
-            let mut vault = ouvrir_en_direct(contexte)?;
-            let cible = selector::resolve(vault.list(), selecteur)?.clone();
-            confirmer_suppression(&cible.title, oui)?;
-            commands::remove::remove(&mut vault, selecteur)?;
-            let mut rng = OsRng;
-            vault_ops::save(&contexte.paths, &mut vault, &mut rng)?;
-            cible.title.clone()
-        }
+        None => return run_remove_direct(contexte, selecteur, oui),
     };
     println!("Entrée supprimée : {titre_supprime}");
+    Ok(())
+}
+
+/// Suppression en mode direct : la seule qui puisse aussi effacer la graine
+/// d'un portefeuille, puisque l'agent ne sait pas lire
+/// `sidvault_core::wallet_seed`.
+fn run_remove_direct(contexte: &Contexte, selecteur: &str, oui: bool) -> Result<(), CliError> {
+    let mut vault = ouvrir_en_direct(contexte)?;
+    let cible = selector::resolve(vault.list(), selecteur)?.clone();
+    confirmer_suppression(&cible.title, oui)?;
+    commands::remove::remove(&mut vault, selecteur)?;
+    let mut rng = OsRng;
+    vault_ops::save(&contexte.paths, &mut vault, &mut rng)?;
+
+    if cible.kind == sidvault_core::model::EntryKind::CryptoWallet {
+        let mut magasin = vault_ops::load_wallet_seeds(&contexte.paths, &vault)?;
+        if magasin.get(&cible.id).is_some() {
+            magasin.remove(&cible.id);
+            vault_ops::save_wallet_seeds(&contexte.paths, &vault, &magasin, &mut rng)?;
+        }
+    }
+
+    println!("Entrée supprimée : {}", cible.title);
     Ok(())
 }
 
