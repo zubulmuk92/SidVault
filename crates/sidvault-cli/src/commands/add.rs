@@ -1,6 +1,6 @@
 //! `sidvault add` — ajoute une entrée à partir de champs déjà résolus.
 
-use sidvault_core::model::EntryId;
+use sidvault_core::model::{EntryId, EntryKind};
 use sidvault_core::rng::Rng;
 use sidvault_core::UnlockedVault;
 
@@ -15,7 +15,7 @@ pub fn add(
     rng: &mut impl Rng,
 ) -> Result<EntryId, CliError> {
     let id = EntryId::generate(rng);
-    let (meta, secret) = entry_input::assemble(fields, id, now_ms, now_ms)?;
+    let (meta, secret) = entry_input::assemble(fields, EntryKind::Login, id, now_ms, now_ms)?;
     vault.upsert(meta, &secret, now_ms, rng)?;
     Ok(id)
 }

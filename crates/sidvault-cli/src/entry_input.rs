@@ -63,8 +63,18 @@ pub fn parse_totp_field(raw: &str) -> Result<TotpConfig, CliError> {
 
 /// Assemble les métadonnées et le secret d'une entrée depuis des champs
 /// déjà résolus.
+///
+/// `kind` est fourni par l'appelant, jamais déduit : `commands::add` crée
+/// toujours `EntryKind::Login` (seul type que ce formulaire construit), mais
+/// `commands::edit` doit reconduire le type de l'entrée modifiée. Une
+/// version antérieure fixait `EntryKind::Login` en dur ici, ce qui
+/// reclassait silencieusement en `Login` toute entrée `SecureNote` ou
+/// `CryptoWallet` passée par `sidvault edit` — une entrée de portefeuille
+/// éditée une seule fois aurait perdu son type sans qu'aucun message ne le
+/// signale.
 pub fn assemble(
     fields: EntryFields,
+    kind: EntryKind,
     id: EntryId,
     created_at: i64,
     updated_at: i64,
@@ -78,7 +88,7 @@ pub fn assemble(
 
     let meta = EntryMeta {
         id,
-        kind: EntryKind::Login,
+        kind,
         title,
         urls: non_vide(&fields.url).into_iter().collect(),
         username: non_vide(&fields.username),
@@ -168,7 +178,7 @@ mod tests {
 
     #[test]
     fn assemble_une_entree_complete() {
-        let (meta, secret) = assemble(base_fields(), id(), 10, 10).unwrap();
+        let (meta, secret) = assemble(base_fields(), EntryKind::Login, id(), 10, 10).unwrap();
         assert_eq!(meta.title, "Banque");
         assert_eq!(meta.username.as_deref(), Some("chris"));
         assert_eq!(meta.urls, vec!["https://banque.example".to_owned()]);
@@ -182,14 +192,14 @@ mod tests {
         let mut champs = base_fields();
         champs.title = "   ".to_owned();
         assert!(matches!(
-            assemble(champs, id(), 0, 0),
+            assemble(champs, EntryKind::Login, id(), 0, 0),
             Err(CliError::EmptyTitle)
         ));
 
         let mut champs_vide = base_fields();
         champs_vide.title = String::new();
         assert!(matches!(
-            assemble(champs_vide, id(), 0, 0),
+            assemble(champs_vide, EntryKind::Login, id(), 0, 0),
             Err(CliError::EmptyTitle)
         ));
     }
@@ -200,7 +210,7 @@ mod tests {
         champs.username = "   ".to_owned();
         champs.url = String::new();
         champs.note = "  ".to_owned();
-        let (meta, secret) = assemble(champs, id(), 0, 0).unwrap();
+        let (meta, secret) = assemble(champs, EntryKind::Login, id(), 0, 0).unwrap();
         assert!(meta.username.is_none());
         assert!(meta.urls.is_empty());
         assert!(secret.note.is_none());
@@ -212,7 +222,7 @@ mod tests {
         // "12345678901234567890" en Base32 — même vecteur que
         // `sidvault_core::totp`.
         champs.totp_secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".to_owned();
-        let (_, secret) = assemble(champs, id(), 0, 0).unwrap();
+        let (_, secret) = assemble(champs, EntryKind::Login, id(), 0, 0).unwrap();
         let totp = secret.totp.clone().expect("un générateur TOTP attendu");
         assert_eq!(totp.secret, b"12345678901234567890".to_vec());
         assert_eq!(totp.digits, 6);
@@ -225,7 +235,7 @@ mod tests {
         champs.totp_secret =
             "otpauth://totp/Exemple?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=8&period=60"
                 .to_owned();
-        let (_, secret) = assemble(champs, id(), 0, 0).unwrap();
+        let (_, secret) = assemble(champs, EntryKind::Login, id(), 0, 0).unwrap();
         let totp = secret.totp.clone().expect("un générateur TOTP attendu");
         assert_eq!(totp.digits, 8);
         assert_eq!(totp.period_secs, 60);
@@ -236,7 +246,7 @@ mod tests {
         let mut champs = base_fields();
         champs.totp_secret = "!!! pas du base32 !!!".to_owned();
         assert!(matches!(
-            assemble(champs, id(), 0, 0),
+            assemble(champs, EntryKind::Login, id(), 0, 0),
             Err(CliError::InvalidTotpSecret)
         ));
     }

@@ -25,9 +25,10 @@ pub fn edit(
 ) -> Result<EntryId, CliError> {
     let existante = selector::resolve(vault.list(), selector_str)?;
     let id = existante.id;
+    let kind = existante.kind;
     let created_at = existante.created_at;
 
-    let (meta, secret) = entry_input::assemble(fields, id, created_at, now_ms)?;
+    let (meta, secret) = entry_input::assemble(fields, kind, id, created_at, now_ms)?;
     vault.upsert(meta, &secret, now_ms, rng)?;
     Ok(id)
 }
@@ -48,12 +49,19 @@ mod tests {
     }
 
     fn coffre_avec_une_entree(rng: &mut TestRng) -> (UnlockedVault, EntryId) {
+        coffre_avec_une_entree_de_type(rng, EntryKind::Login)
+    }
+
+    fn coffre_avec_une_entree_de_type(
+        rng: &mut TestRng,
+        kind: EntryKind,
+    ) -> (UnlockedVault, EntryId) {
         let (mut coffre, _) =
             UnlockedVault::create(b"mdp maitre", &[7u8; 32], params(), 0, rng).unwrap();
         let id = EntryId::generate(rng);
         let meta = EntryMeta {
             id,
-            kind: EntryKind::Login,
+            kind,
             title: "Ancien titre".to_owned(),
             urls: vec![],
             username: Some("ancien".to_owned()),
@@ -75,6 +83,34 @@ mod tests {
             )
             .unwrap();
         (coffre, id)
+    }
+
+    /// Régression : une version antérieure de `entry_input::assemble` fixait
+    /// `EntryKind::Login` en dur, ce qui reclassait silencieusement en
+    /// `Login` toute entrée `SecureNote` ou `CryptoWallet` passée par
+    /// `sidvault edit` — perte de son type sans qu'aucun message ne le
+    /// signale.
+    #[test]
+    fn editer_une_entree_conserve_son_type() {
+        let mut rng = TestRng::new(9);
+        let (mut coffre, id) = coffre_avec_une_entree_de_type(&mut rng, EntryKind::CryptoWallet);
+
+        let champs = EntryFields {
+            title: "Ancien titre".to_owned(),
+            username: "nouvelle-adresse".to_owned(),
+            url: String::new(),
+            password: String::new(),
+            note: "mise à jour".to_owned(),
+            totp_secret: String::new(),
+        };
+        edit(&mut coffre, "Ancien titre", champs, 500, &mut rng).unwrap();
+
+        assert_eq!(
+            coffre.list()[0].kind,
+            EntryKind::CryptoWallet,
+            "le type de l'entrée n'a pas dû changer"
+        );
+        assert_eq!(coffre.list()[0].id, id);
     }
 
     #[test]
