@@ -28,7 +28,7 @@ path = "src/bin/sidvault-ui.rs"
 # héberge un moteur de rendu web. Aucune dépendance vers `sidvault-cli` non
 # plus : le presse-papiers Win32 est réécrit ici (`src/clipboard.rs`), pour ne
 # pas lier un client au code d'un autre.
-sidvault-proto = { path = "../sidvault-proto" }
+sidvault-proto = { path = "../sidvault-proto", version = "0.1.0" }
 serde = { workspace = true }
 tauri = { version = "2", default-features = false, features = ["wry", "common-controls-v6"] }
 zeroize = { workspace = true }

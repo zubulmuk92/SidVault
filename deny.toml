@@ -1,5 +1,33 @@
+[graph]
+# SidVault ne s'expédie que sur Windows (`docs/design.md` : Win32 natif à
+# chaque endroit sensible, `scripts/install.ps1` n'installe que sous
+# `%ProgramFiles%`). Sans cette restriction, `cargo deny` résout le graphe de
+# dépendances pour **toutes** les plateformes que Cargo connaît : l'arbre de
+# Tauri (`crates/sidvault-ui`) tire alors des bindings GTK3 (`atk`, `gtk`,
+# `gdk`, …) qui n'existent que sous `cfg(target_os = "linux")`, jamais
+# compilés ni distribués pour ce projet, et dont les avis « non maintenu »
+# (RUSTSEC-2024-0411 à 0420) n'exposent donc personne qui utilise SidVault.
+targets = ["x86_64-pc-windows-msvc"]
+
 [advisories]
 yanked = "deny"
+# Chaque entrée porte l'avis RUSTSEC qui la justifie, jamais un identifiant nu
+# : `cargo deny check` avertit d'ailleurs (« unused ignore ») le jour où l'un
+# de ces avis cesse de s'appliquer, ce qui est le rappel voulu pour revisiter
+# la liste plutôt que de la laisser périmer en silence.
+ignore = [
+    # `unic-*` (via `urlpattern`, lui-même via `tauri-utils`) : tout l'arbre
+    # https://github.com/open-i18n/rust-unic est non maintenu depuis 2025,
+    # sans successeur direct qui ne casserait pas `urlpattern`. Ce sont des
+    # tables de propriétés Unicode utilisées par la correspondance de motifs
+    # d'URL de Tauri — aucune surface de sécurité propre à ce dépôt, et aucune
+    # vulnérabilité connue, seulement un manque de maintenance en amont.
+    "RUSTSEC-2025-0081", # unic-char-property
+    "RUSTSEC-2025-0075", # unic-char-range
+    "RUSTSEC-2025-0080", # unic-common
+    "RUSTSEC-2025-0100", # unic-ucd-ident
+    "RUSTSEC-2025-0098", # unic-ucd-version
+]
 
 [licenses]
 # Chaque licence listée ici doit être compatible avec la GPLv3 sous laquelle

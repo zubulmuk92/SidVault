@@ -192,9 +192,35 @@ fn chemin_de_l_executable(pid: u32) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    /// Verrou mutuel entre les tests de ce module qui interrogent
+    /// `appelant_est_un_navigateur()` pendant qu'un autre pose ou retire
+    /// `VARIABLE_CONTOURNEMENT_TEST` : les variables d'environnement sont
+    /// globales au **processus**, jamais par thread. Sans lui,
+    /// `la_variable_de_contournement_ne_vaut_que_sous_test_support` (qui pose
+    /// la variable le temps de son assertion) peut s'exécuter en parallèle
+    /// avec `le_parent_du_processus_de_test_n_est_pas_un_navigateur` sur un
+    /// autre thread du même harnais — cargo les répartit ainsi par défaut —
+    /// et faire échouer celui-ci par contamination, de façon intermittente
+    /// selon l'ordonnancement. Reproduit en CI et localement avec
+    /// `cargo test --all-features`, seule combinaison qui active
+    /// `test-support` et fait donc exister les deux tests à la fois.
+    static VERROU_VARIABLE_ENV: Mutex<()> = Mutex::new(());
+
+    /// Prend le verrou sans jamais paniquer sur un empoisonnement : un test
+    /// précédent qui aurait paniqué en tenant ce verrou ne doit pas faire
+    /// échouer tous les suivants en cascade — même raisonnement que
+    /// `crate::tray::verrou` côté agent.
+    fn verrou() -> std::sync::MutexGuard<'static, ()> {
+        VERROU_VARIABLE_ENV
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
 
     #[test]
     fn le_parent_du_processus_de_test_n_est_pas_un_navigateur() {
+        let _garde = verrou();
         // Le harnais de test cargo est lancé par cargo lui-même (ou par
         // l'exécuteur de la suite), jamais par chrome.exe ni msedge.exe :
         // ce test épingle le comportement de refus par défaut sans avoir à
@@ -205,6 +231,7 @@ mod tests {
     #[test]
     #[cfg(feature = "test-support")]
     fn la_variable_de_contournement_ne_vaut_que_sous_test_support() {
+        let _garde = verrou();
         // Sans elle, un test lancé par cargo (parent non navigateur) échoue
         // par construction — cette variable est ce qui rend
         // `tests/bout_en_bout.rs` exécutable sans vrai navigateur. Posée ici

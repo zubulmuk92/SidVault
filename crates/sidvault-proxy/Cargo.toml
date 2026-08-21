@@ -44,7 +44,7 @@ path = "src/lib.rs"
 # soit très proche de celui-ci : `sidvault-cli` lie `sidvault-core`, lit le
 # fichier-clé et sait demander un mot de passe maître — trois capacités que la
 # classe `Browser` n'a pas le droit d'avoir (`docs/design.md` §5.2 point 3).
-sidvault-proto = { path = "../sidvault-proto" }
+sidvault-proto = { path = "../sidvault-proto", version = "0.1.0" }
 serde = { workspace = true }
 # Le native messaging transporte du JSON : ce n'est pas un choix, c'est la
 # seule chose que le navigateur sache écrire sur l'entrée standard d'un hôte
