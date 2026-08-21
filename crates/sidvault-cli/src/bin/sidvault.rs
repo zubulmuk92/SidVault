@@ -61,7 +61,7 @@ use sidvault_cli::agent::session::AgentSession;
 use sidvault_cli::commands::import::ImportFormat;
 use sidvault_cli::commands::list::EntrySummary;
 use sidvault_cli::commands::show::ShownEntry;
-use sidvault_cli::entry_input::EntryFields;
+use sidvault_cli::entry_input::{EntryFields, WalletFields};
 use sidvault_cli::errors::CliError;
 use sidvault_cli::paths::VaultPaths;
 use sidvault_cli::{
@@ -147,6 +147,15 @@ struct Cli {
     #[cfg(feature = "devtest")]
     #[arg(long = "mot-de-passe-de-test", global = true, hide = true)]
     mot_de_passe_de_test: Option<String>,
+
+    /// Phrase mnémonique fournie par un harnais de vérification, pour
+    /// `add-wallet` — même raison que `--mot-de-passe-de-test` : la lecture
+    /// masquée de la graine (`terminal::read_masked`) exige elle aussi un
+    /// vrai terminal, ce qui rend le chemin normal aussi peu scriptable que
+    /// l'invite du mot de passe maître.
+    #[cfg(feature = "devtest")]
+    #[arg(long = "graine-de-test", global = true, hide = true)]
+    graine_de_test: Option<String>,
 
     /// Nouveau mot de passe maître fourni par un harnais de vérification, pour
     /// `change-mot-de-passe` — qui en exige deux, l'actuel et le nouveau.
@@ -250,6 +259,19 @@ enum Commande {
         #[arg(long = "longueur")]
         longueur: Option<usize>,
     },
+    /// Ajoute une entrée de portefeuille crypto (titre, adresse publique,
+    /// note), puis propose d'enregistrer sa phrase mnémonique. Toujours en
+    /// mode direct : la phrase ne traverse jamais le pipe de l'agent, même
+    /// pour cette création (voir `sidvault_core::wallet_seed`).
+    #[command(name = "add-wallet")]
+    AddWallet,
+    /// Affiche la phrase mnémonique d'un portefeuille déjà enregistré.
+    /// Toujours en mode direct, pour la même raison que `add-wallet`.
+    #[command(name = "reveal-wallet-seed")]
+    RevealWalletSeed {
+        /// Préfixe d'identifiant ou sous-chaîne de titre, insensible à la casse.
+        selecteur: String,
+    },
     /// Modifie une entrée existante.
     Edit {
         /// Préfixe d'identifiant ou sous-chaîne de titre, insensible à la casse.
@@ -321,6 +343,9 @@ struct Contexte {
     /// Voir `Cli::nouveau_mot_de_passe_de_test` : absent du binaire livré.
     #[cfg(feature = "devtest")]
     nouveau_mot_de_passe_de_test: Option<String>,
+    /// Voir `Cli::graine_de_test` : absent du binaire livré.
+    #[cfg(feature = "devtest")]
+    graine_de_test: Option<String>,
     /// Voir `Cli::kit_capture` : absent du binaire livré.
     #[cfg(feature = "devtest")]
     kit_capture: Option<PathBuf>,
@@ -352,6 +377,8 @@ fn run(cli: Cli) -> Result<(), CliError> {
     let mot_de_passe_de_test = cli.mot_de_passe_de_test.clone();
     #[cfg(feature = "devtest")]
     let nouveau_mot_de_passe_de_test = cli.nouveau_mot_de_passe_de_test.clone();
+    #[cfg(feature = "devtest")]
+    let graine_de_test = cli.graine_de_test.clone();
     #[cfg(feature = "devtest")]
     let kit_capture = cli.kit_capture.clone();
     #[cfg(feature = "devtest")]
@@ -399,6 +426,8 @@ fn run(cli: Cli) -> Result<(), CliError> {
         #[cfg(feature = "devtest")]
         nouveau_mot_de_passe_de_test,
         #[cfg(feature = "devtest")]
+        graine_de_test,
+        #[cfg(feature = "devtest")]
         kit_capture,
         #[cfg(feature = "devtest")]
         kit_action,
@@ -423,6 +452,8 @@ fn run(cli: Cli) -> Result<(), CliError> {
             afficher,
         } => run_show(&contexte, &selecteur, afficher),
         Commande::Add { generer, longueur } => run_add(&contexte, generer, longueur),
+        Commande::AddWallet => run_add_wallet(&contexte),
+        Commande::RevealWalletSeed { selecteur } => run_reveal_wallet_seed(&contexte, &selecteur),
         Commande::Edit { selecteur } => run_edit(&contexte, &selecteur),
         Commande::Remove { selecteur, oui } => run_remove(&contexte, &selecteur, oui),
         Commande::Generate {
@@ -1589,6 +1620,119 @@ fn run_add(contexte: &Contexte, generer: bool, longueur: Option<usize>) -> Resul
         }
     };
     println!("Entrée ajoutée : {id}");
+    Ok(())
+}
+
+/// Toujours en mode direct : voir la documentation de `Commande::AddWallet`.
+/// L'adresse et la note suivent le chemin ordinaire ; la phrase mnémonique,
+/// proposée ensuite, n'est écrite que si l'utilisateur l'a effectivement
+/// saisie — une entrée de portefeuille peut exister sans graine enregistrée.
+fn run_add_wallet(contexte: &Contexte) -> Result<(), CliError> {
+    let mut vault = ouvrir_en_direct(contexte)?;
+
+    let titre = terminal::read_line("Titre : ")?;
+    let adresse = terminal::read_line("Adresse publique (optionnelle) : ")?;
+    let note = terminal::read_line("Note (optionnelle) : ")?;
+    let champs = WalletFields {
+        title: titre,
+        address: adresse,
+        note,
+    };
+
+    let mut rng = OsRng;
+    let maintenant = time_fmt::now_unix_ms();
+    let id = commands::wallet::add_wallet(&mut vault, champs, maintenant, &mut rng)?;
+    vault_ops::save(&contexte.paths, &mut vault, &mut rng)?;
+    println!("Portefeuille ajouté : {}", selector::id_hex(&id));
+
+    if terminal::read_yes_no(
+        "Enregistrer la phrase mnémonique maintenant ? (recommandé)",
+        true,
+    )? {
+        enregistrer_la_graine(contexte, &vault, id)?;
+    } else {
+        println!(
+            "Aucune graine enregistrée. Utilisez « sidvault reveal-wallet-seed » plus tard pour \
+             en ajouter une — elle n'est jamais demandée par un autre chemin."
+        );
+    }
+    Ok(())
+}
+
+/// Lit, valide et enregistre la phrase mnémonique d'une entrée déjà créée.
+///
+/// Le mot de passe maître a déjà prouvé l'accès (`vault` est déjà ouvert) :
+/// aucune seconde invite n'est demandée ici, cohérent avec le reste du CLI
+/// qui ne redemande jamais un facteur déjà fourni dans la même invocation.
+fn enregistrer_la_graine(
+    contexte: &Contexte,
+    vault: &sidvault_core::UnlockedVault,
+    id: sidvault_core::model::EntryId,
+) -> Result<(), CliError> {
+    #[cfg(feature = "devtest")]
+    let ligne = match &contexte.graine_de_test {
+        Some(valeur) => Zeroizing::new(valeur.clone()),
+        None => {
+            terminal::read_masked("Phrase mnémonique (12 ou 24 mots séparés par des espaces) : ")?
+        }
+    };
+    #[cfg(not(feature = "devtest"))]
+    let ligne =
+        terminal::read_masked("Phrase mnémonique (12 ou 24 mots séparés par des espaces) : ")?;
+
+    let mots: Vec<String> = ligne.split_whitespace().map(|m| m.to_lowercase()).collect();
+    let graine = sidvault_core::wallet_seed::WalletSeed::parse(mots)?;
+
+    let mut magasin = vault_ops::load_wallet_seeds(&contexte.paths, vault)?;
+    magasin.set(id, graine);
+    let mut rng = OsRng;
+    vault_ops::save_wallet_seeds(&contexte.paths, vault, &magasin, &mut rng)?;
+
+    println!(
+        "Graine enregistrée, hors du fichier coffre principal (« {} »). Récupérable uniquement \
+         par « sidvault reveal-wallet-seed », jamais par l'agent ni par sidvault-ui.",
+        contexte.paths.wallet_seeds().display()
+    );
+    Ok(())
+}
+
+/// Toujours en mode direct : voir la documentation de `Commande::RevealWalletSeed`.
+///
+/// Affichée en clair sur la sortie standard, pas dans une fenêtre native
+/// séparée comme le kit de récupération : un choix délibéré de portée pour
+/// cette première version, pas un oubli — l'historique de défilement du
+/// terminal reste donc, contrairement au kit de récupération, une exposition
+/// résiduelle assumée.
+fn run_reveal_wallet_seed(contexte: &Contexte, selecteur: &str) -> Result<(), CliError> {
+    let vault = ouvrir_en_direct(contexte)?;
+    let entree = selector::resolve(vault.list(), selecteur)?;
+    let id = entree.id;
+    let titre = entree.title.clone();
+
+    let magasin = vault_ops::load_wallet_seeds(&contexte.paths, &vault)?;
+    let Some(graine) = magasin.get(&id) else {
+        // Pas d'erreur sèche : une entrée sans graine (déclinée à la
+        // création, ou dont l'enregistrement a échoué — mot mal saisi, par
+        // exemple) est un état normal, pas une anomalie. Proposer de
+        // l'enregistrer ici évite qu'une seule occasion manquée à la
+        // création ne devienne définitive faute d'un second point d'entrée.
+        drop(magasin);
+        println!("Aucune graine n'est enregistrée pour « {titre} ».");
+        if terminal::read_yes_no("En enregistrer une maintenant ?", true)? {
+            enregistrer_la_graine(contexte, &vault, id)?;
+        }
+        return Ok(());
+    };
+
+    println!("Phrase mnémonique de « {titre} » :");
+    for (position, mot) in graine.words().iter().enumerate() {
+        println!("{:>2}. {mot}", position + 1);
+    }
+    println!();
+    println!(
+        "Cette phrase donne un accès complet aux fonds du portefeuille. Ne la partagez jamais, \
+         ne la saisissez que sur un appareil de confiance."
+    );
     Ok(())
 }
 

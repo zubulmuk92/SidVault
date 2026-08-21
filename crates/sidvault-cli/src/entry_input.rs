@@ -95,6 +95,57 @@ pub fn assemble(
     Ok((meta, secret))
 }
 
+/// Valeurs déjà résolues pour un portefeuille crypto.
+///
+/// Distinct de [`EntryFields`] plutôt que d'y ajouter des champs qui
+/// n'auraient de sens pour aucun autre type : ni mot de passe, ni URL, ni
+/// générateur TOTP n'ont leur place ici, et un champ optionnel de plus dans
+/// `EntryFields` serait une combinaison de plus à considérer pour `Login`.
+#[derive(Debug, Clone, Default)]
+pub struct WalletFields {
+    /// Titre affiché. Ne peut pas être vide.
+    pub title: String,
+    /// Adresse publique du portefeuille — **pas un secret**, rangée dans
+    /// `EntryMeta::username` comme un identifiant de connexion ordinaire.
+    /// Vide pour « aucune » (une entrée créée avant que l'adresse ne soit
+    /// connue, par exemple).
+    pub address: String,
+    /// Note libre, vide pour « aucune ».
+    pub note: String,
+}
+
+/// Assemble les métadonnées et le secret d'un portefeuille crypto depuis des
+/// champs déjà résolus.
+///
+/// Ne porte jamais la phrase mnémonique : voir `sidvault_core::wallet_seed`,
+/// stockée à part par l'appelant.
+pub fn assemble_wallet(
+    fields: WalletFields,
+    id: EntryId,
+    created_at: i64,
+    updated_at: i64,
+) -> Result<(EntryMeta, EntrySecret), CliError> {
+    let title = non_vide(&fields.title).ok_or(CliError::EmptyTitle)?;
+
+    let meta = EntryMeta {
+        id,
+        kind: EntryKind::CryptoWallet,
+        title,
+        urls: vec![],
+        username: non_vide(&fields.address),
+        folder: None,
+        tags: vec![],
+        created_at,
+        updated_at,
+    };
+    let secret = EntrySecret {
+        password: None,
+        note: non_vide(&fields.note),
+        totp: None,
+    };
+    Ok((meta, secret))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,5 +239,43 @@ mod tests {
             assemble(champs, id(), 0, 0),
             Err(CliError::InvalidTotpSecret)
         ));
+    }
+
+    fn champs_portefeuille() -> WalletFields {
+        WalletFields {
+            title: "Portefeuille principal".to_owned(),
+            address: "bc1qexempleadressepublique".to_owned(),
+            note: "compte froid".to_owned(),
+        }
+    }
+
+    #[test]
+    fn assemble_wallet_produit_un_portefeuille_crypto() {
+        let (meta, secret) = assemble_wallet(champs_portefeuille(), id(), 10, 10).unwrap();
+        assert_eq!(meta.kind, EntryKind::CryptoWallet);
+        assert_eq!(meta.title, "Portefeuille principal");
+        assert_eq!(meta.username.as_deref(), Some("bc1qexempleadressepublique"));
+        assert!(meta.urls.is_empty());
+        assert!(secret.password.is_none());
+        assert!(secret.totp.is_none());
+        assert_eq!(secret.note.as_deref(), Some("compte froid"));
+    }
+
+    #[test]
+    fn assemble_wallet_titre_vide_est_refuse() {
+        let mut champs = champs_portefeuille();
+        champs.title = "   ".to_owned();
+        assert!(matches!(
+            assemble_wallet(champs, id(), 0, 0),
+            Err(CliError::EmptyTitle)
+        ));
+    }
+
+    #[test]
+    fn assemble_wallet_adresse_vide_devient_absente() {
+        let mut champs = champs_portefeuille();
+        champs.address = String::new();
+        let (meta, _) = assemble_wallet(champs, id(), 0, 0).unwrap();
+        assert!(meta.username.is_none());
     }
 }

@@ -98,6 +98,23 @@ pub enum Error {
          plutôt que d'en ajouter un second"
     )]
     DuplicateKeyslotKind,
+
+    /// Une phrase mnémonique BIP-39 soumise n'a ni 12 ni 24 mots, ou porte un
+    /// mot absent de la liste anglaise standard.
+    #[cfg(feature = "wallet-seed")]
+    #[error("cette phrase mnémonique n'est pas valide : il faut 12 ou 24 mots de la liste BIP-39 anglaise")]
+    InvalidMnemonic,
+
+    /// Le fichier des graines de portefeuille est tronqué, malformé, ou ne
+    /// commence pas par son magic propre.
+    #[cfg(feature = "wallet-seed")]
+    #[error("le fichier des graines de portefeuille est tronqué ou malformé")]
+    WalletSeedFileMalformed,
+
+    /// Aucune graine n'est enregistrée pour cette entrée.
+    #[cfg(feature = "wallet-seed")]
+    #[error("aucune graine de portefeuille n'est enregistrée pour cette entrée")]
+    WalletSeedNotFound,
 }
 
 /// Alias de résultat de la crate.

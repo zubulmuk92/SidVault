@@ -18,6 +18,15 @@ pub const VAULT_FILE_NAME: &str = "vault.svault";
 /// Nom du dossier de rotation des sauvegardes.
 pub const BACKUPS_DIR_NAME: &str = "backups";
 
+/// Nom de fichier des graines de portefeuille crypto, à côté du coffre.
+///
+/// Fichier distinct du coffre principal, jamais lu par l'agent
+/// (`sidvault_core::wallet_seed`) : la rotation des sauvegardes ne le touche
+/// pas non plus, à dessein — une graine perdue avec le fichier courant ne
+/// doit pas se retrouver disséminée dans un historique de sauvegardes que
+/// personne n'audite.
+pub const WALLET_SEEDS_FILE_NAME: &str = "vault.walletseeds";
+
 /// Nom par défaut du fichier-clé, à côté du coffre.
 ///
 /// **Écart assumé par rapport à `docs/design.md` §7.5** : la spécification
@@ -76,6 +85,14 @@ impl VaultPaths {
             .unwrap_or_else(|| Path::new("."))
             .join(BACKUPS_DIR_NAME)
     }
+
+    /// Fichier des graines de portefeuille crypto, à côté du coffre.
+    pub fn wallet_seeds(&self) -> PathBuf {
+        self.vault
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(WALLET_SEEDS_FILE_NAME)
+    }
 }
 
 /// `%LOCALAPPDATA%\SidVault\`.
@@ -102,6 +119,12 @@ mod tests {
     fn backups_dir_est_a_cote_du_coffre() {
         let p = VaultPaths::resolve(Some(PathBuf::from(r"C:\r\vault.svault")), None).unwrap();
         assert_eq!(p.backups_dir(), Path::new(r"C:\r\backups"));
+    }
+
+    #[test]
+    fn wallet_seeds_est_a_cote_du_coffre() {
+        let p = VaultPaths::resolve(Some(PathBuf::from(r"C:\r\vault.svault")), None).unwrap();
+        assert_eq!(p.wallet_seeds(), Path::new(r"C:\r\vault.walletseeds"));
     }
 
     #[test]

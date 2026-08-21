@@ -28,6 +28,11 @@ pub enum EntryKindUi {
     Login,
     /// Note sécurisée libre.
     SecureNote,
+    /// Portefeuille crypto : adresse publique (dans `username`, comme un
+    /// identifiant de connexion) et note libre. La phrase mnémonique n'est
+    /// **jamais** accessible depuis cette fenêtre — voir `sidvault-cli`,
+    /// seul point d'entrée pour elle (`docs/design.md` §7.1).
+    CryptoWallet,
 }
 
 impl EntryKindUi {
@@ -36,6 +41,7 @@ impl EntryKindUi {
         match kind {
             EntryKindWire::Login => Self::Login,
             EntryKindWire::SecureNote => Self::SecureNote,
+            EntryKindWire::CryptoWallet => Self::CryptoWallet,
         }
     }
 
@@ -44,6 +50,7 @@ impl EntryKindUi {
         match self {
             Self::Login => EntryKindWire::Login,
             Self::SecureNote => EntryKindWire::SecureNote,
+            Self::CryptoWallet => EntryKindWire::CryptoWallet,
         }
     }
 }

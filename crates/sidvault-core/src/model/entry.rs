@@ -13,6 +13,16 @@ pub enum EntryKind {
     Login,
     /// Note sécurisée libre.
     SecureNote,
+    /// Portefeuille crypto : une adresse publique et une note libre. Comme
+    /// pour `Login`, l'adresse (pas un secret — elle est faite pour être
+    /// communiquée) vit dans `EntryMeta::username`, exactement le même champ
+    /// qu'un nom d'utilisateur de connexion — pas besoin d'un nouveau champ
+    /// ni d'un aller-retour supplémentaire sur le pipe pour l'afficher sans
+    /// révélation explicite. La phrase mnémonique qui protège réellement les
+    /// fonds n'est **jamais** portée par `EntrySecret` — voir
+    /// `sidvault_core::wallet_seed`, qui la stocke à part, hors du pipe de
+    /// l'agent.
+    CryptoWallet,
 }
 
 /// Métadonnées d'une entrée : ce qui vit dans l'index.
@@ -105,7 +115,7 @@ impl PartialEq for TotpConfig {
 pub struct EntrySecret {
     /// Mot de passe, pour une entrée de type `Login`.
     pub password: Option<String>,
-    /// Contenu libre, pour une entrée de type `SecureNote`.
+    /// Contenu libre, pour une entrée de type `SecureNote` ou `CryptoWallet`.
     pub note: Option<String>,
     /// Générateur TOTP associé.
     pub totp: Option<TotpConfig>,

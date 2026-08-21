@@ -20,6 +20,11 @@ pub mod rng;
 pub mod secret;
 pub mod totp;
 pub mod vault;
+// Isolé derrière une fonctionnalité que `sidvault-agent` n'active jamais
+// (`Cargo.toml`) : ce module entier — pas seulement ses fonctions — est
+// absent du binaire de l'agent. Voir la documentation du module.
+#[cfg(feature = "wallet-seed")]
+pub mod wallet_seed;
 
 pub use error::{Error, Result};
 pub use keyslot::{Credentials, KeyslotKind};

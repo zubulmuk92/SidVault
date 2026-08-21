@@ -15,6 +15,10 @@ pub enum EntryKindWire {
     Login,
     /// Note sécurisée libre.
     SecureNote,
+    /// Portefeuille crypto : adresse publique et note libre. La phrase
+    /// mnémonique n'entre jamais dans ce protocole — voir
+    /// `sidvault_core::wallet_seed`.
+    CryptoWallet,
 }
 
 /// Méthode de déverrouillage portée par un keyslot.

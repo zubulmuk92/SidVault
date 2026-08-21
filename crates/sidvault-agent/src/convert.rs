@@ -32,6 +32,7 @@ fn entry_kind_to_wire(kind: EntryKind) -> EntryKindWire {
     match kind {
         EntryKind::Login => EntryKindWire::Login,
         EntryKind::SecureNote => EntryKindWire::SecureNote,
+        EntryKind::CryptoWallet => EntryKindWire::CryptoWallet,
     }
 }
 
@@ -40,6 +41,7 @@ pub fn entry_kind_from_wire(kind: EntryKindWire) -> EntryKind {
     match kind {
         EntryKindWire::Login => EntryKind::Login,
         EntryKindWire::SecureNote => EntryKind::SecureNote,
+        EntryKindWire::CryptoWallet => EntryKind::CryptoWallet,
     }
 }
 

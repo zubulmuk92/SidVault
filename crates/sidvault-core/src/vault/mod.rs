@@ -374,6 +374,19 @@ impl UnlockedVault {
         &self.header.vault_id
     }
 
+    /// Clé de coffre, pour sceller ou ouvrir le fichier séparé des graines de
+    /// portefeuille (`crate::wallet_seed`).
+    ///
+    /// N'existe que derrière la fonctionnalité `wallet-seed` — jamais activée
+    /// par `sidvault-agent` (`crates/sidvault-agent/Cargo.toml`) : cette
+    /// méthode n'est donc tout simplement pas compilée dans son binaire.
+    /// C'est le seul moyen d'obtenir la clé de coffre brute depuis l'extérieur
+    /// de ce module ; sans cette fonctionnalité, aucun code ne peut l'exiger.
+    #[cfg(feature = "wallet-seed")]
+    pub fn vault_key_for_wallet_seed(&self) -> &Key {
+        &self.vault_key
+    }
+
     /// Compteur de génération courant.
     ///
     /// Vaut `0` pour un coffre fraîchement créé et non encore sauvegardé ;

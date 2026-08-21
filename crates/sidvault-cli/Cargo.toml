@@ -35,7 +35,7 @@ path = "src/lib.rs"
 # implémentation (`sidvault_core::vault::backup`). C'est la seule partie du
 # noyau qui touche un fichier, et elle n'est compilée que parce qu'elle est
 # demandée ici.
-sidvault-core = { path = "../sidvault-core", version = "0.1.0", features = ["fs"] }
+sidvault-core = { path = "../sidvault-core", version = "0.1.0", features = ["fs", "wallet-seed"] }
 # Protocole du pipe : indispensable au mode agent, où ce binaire est un client
 # de `sidvault-agent` comme un autre. Ce crate ne dépend jamais de
 # `sidvault-core` (frontière imposée par le compilateur, `docs/j2a-spec.md`

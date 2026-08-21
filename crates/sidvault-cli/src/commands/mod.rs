@@ -17,3 +17,4 @@ pub mod remove;
 pub mod rotation;
 pub mod show;
 pub mod totp;
+pub mod wallet;

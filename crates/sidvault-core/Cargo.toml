@@ -16,6 +16,13 @@ repository.workspace = true
 [features]
 default = []
 fs = []
+# `wallet-seed` : graines mnémoniques (BIP-39) de portefeuille crypto,
+# scellées avec la clé de coffre mais **hors** du fichier `.svault` — un
+# fichier séparé, jamais lu par l'agent. Absente par défaut pour que
+# l'impossibilité pour l'agent de les lire soit une propriété du binaire
+# compilé, pas une convention de code que sa base pourrait un jour violer
+# par erreur. Seul `sidvault-cli` l'active, jamais `sidvault-agent`.
+wallet-seed = []
 
 [dependencies]
 argon2.workspace = true

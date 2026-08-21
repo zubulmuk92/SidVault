@@ -156,3 +156,48 @@ pub fn save_new(
     let rapport = atomic_write::write_vault_atomically(vault_path, backups_dir, &octets)?;
     Ok(rapport)
 }
+
+/// Charge le magasin de graines de portefeuille, ou un magasin vide si le
+/// fichier n'existe pas encore.
+pub fn load_wallet_seeds(
+    paths: &VaultPaths,
+    vault: &UnlockedVault,
+) -> Result<sidvault_core::wallet_seed::WalletSeedStore, CliError> {
+    use sidvault_core::wallet_seed::WalletSeedStore;
+
+    let chemin = paths.wallet_seeds();
+    let key = vault.vault_key_for_wallet_seed();
+    if !chemin.exists() {
+        return Ok(WalletSeedStore::empty(*vault.vault_id()));
+    }
+    let octets = std::fs::read(&chemin)?;
+    Ok(WalletSeedStore::load(&octets, key, *vault.vault_id())?)
+}
+
+/// Écrit le magasin de graines, atomiquement, **sans** passer par
+/// `atomic_write::write_vault_atomically` : ce fichier n'entre délibérément
+/// jamais dans la rotation de sauvegardes du coffre (`crate::paths`, voir la
+/// documentation de `WALLET_SEEDS_FILE_NAME`) — une écriture temporaire puis
+/// un renommage suffisent à empêcher qu'une coupure de courant laisse un
+/// mélange de deux versions, sans disperser une graine dans un répertoire
+/// que personne n'audite.
+pub fn save_wallet_seeds(
+    paths: &VaultPaths,
+    vault: &UnlockedVault,
+    magasin: &sidvault_core::wallet_seed::WalletSeedStore,
+    rng: &mut impl Rng,
+) -> Result<(), CliError> {
+    use std::io::Write;
+
+    let octets = magasin.save(vault.vault_key_for_wallet_seed(), rng)?;
+    let chemin = paths.wallet_seeds();
+    let tmp = chemin.with_extension("walletseeds.tmp");
+
+    {
+        let mut fichier = std::fs::File::create(&tmp)?;
+        fichier.write_all(&octets)?;
+        fichier.sync_all()?;
+    }
+    std::fs::rename(&tmp, &chemin)?;
+    Ok(())
+}
