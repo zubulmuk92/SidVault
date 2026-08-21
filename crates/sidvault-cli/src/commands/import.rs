@@ -698,14 +698,23 @@ pub struct ImportPlan {
 /// distinctes plutôt que de risquer une fusion non voulue). Ni l'URL ni le
 /// mot de passe n'entrent dans cette comparaison : ce sont précisément les
 /// champs qu'une migration a le plus de chances d'avoir fait évoluer.
+///
+/// **Seules les entrées `Login` existantes peuvent être un doublon.**
+/// `record_to_entry` construit toujours une entrée `Login` (un enregistrement
+/// importé n'a ni graine ni format de portefeuille) ; sans cette restriction,
+/// un titre et un nom d'utilisateur qui coïncideraient par hasard avec ceux
+/// d'une entrée `SecureNote` ou `CryptoWallet` existante — l'adresse d'un
+/// portefeuille vit dans le même champ `username` qu'un identifiant de
+/// connexion — la ferait reclasser en `Login` par `--remplacer`, remplaçant
+/// son contenu réel par des champs de connexion sans rapport.
 pub fn plan_import(existing: &[EntryMeta], records: Vec<ImportRecord>) -> ImportPlan {
     let mut to_add = Vec::new();
     let mut duplicates = Vec::new();
 
     for record in records {
-        let deja_present = existing
-            .iter()
-            .find(|m| m.title == record.title && m.username == record.username);
+        let deja_present = existing.iter().find(|m| {
+            m.kind == EntryKind::Login && m.title == record.title && m.username == record.username
+        });
         match deja_present {
             Some(m) => duplicates.push((record, m.id)),
             None => to_add.push(record),
@@ -1077,6 +1086,38 @@ mod tests {
         assert!(plan.to_add.is_empty());
         assert_eq!(plan.duplicates.len(), 1);
         assert_eq!(plan.duplicates[0].1, id);
+    }
+
+    /// Régression : sans le filtre sur `kind`, un titre et une adresse de
+    /// portefeuille qui coïncident avec le titre et le nom d'utilisateur
+    /// d'un enregistrement importé auraient été traités comme un doublon —
+    /// `--remplacer` aurait alors reclassé le portefeuille en `Login`,
+    /// remplaçant son adresse et sa note par des champs de connexion sans
+    /// rapport, sans jamais toucher (ni signaler) sa graine désormais
+    /// orpheline dans `vault.walletseeds`.
+    #[test]
+    fn un_portefeuille_de_meme_titre_et_adresse_n_est_pas_un_doublon() {
+        let mut rng = TestRng::new(20);
+        let mut coffre = vide(&mut rng);
+        crate::commands::wallet::add_wallet(
+            &mut coffre,
+            crate::entry_input::WalletFields {
+                title: "Banque".to_owned(),
+                address: "chris".to_owned(),
+                note: String::new(),
+            },
+            0,
+            &mut rng,
+        )
+        .unwrap();
+
+        let plan = plan_import(coffre.list(), vec![enregistrement("Banque", "chris")]);
+        assert_eq!(
+            plan.to_add.len(),
+            1,
+            "le portefeuille n'aurait jamais dû être considéré comme un doublon"
+        );
+        assert!(plan.duplicates.is_empty());
     }
 
     #[test]
