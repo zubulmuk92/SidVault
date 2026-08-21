@@ -266,11 +266,16 @@ enum Commande {
     #[command(name = "add-wallet")]
     AddWallet,
     /// Affiche la phrase mnémonique d'un portefeuille déjà enregistré.
-    /// Toujours en mode direct, pour la même raison que `add-wallet`.
+    /// Toujours en mode direct, pour la même raison que `add-wallet`. Copiée
+    /// au presse-papiers par défaut, comme un mot de passe avec `show` —
+    /// `--afficher` l'imprime en clair à la place.
     #[command(name = "reveal-wallet-seed")]
     RevealWalletSeed {
         /// Préfixe d'identifiant ou sous-chaîne de titre, insensible à la casse.
         selecteur: String,
+        /// Imprime la phrase en clair au lieu de la copier.
+        #[arg(long = "afficher")]
+        afficher: bool,
     },
     /// Modifie une entrée existante.
     Edit {
@@ -453,7 +458,10 @@ fn run(cli: Cli) -> Result<(), CliError> {
         } => run_show(&contexte, &selecteur, afficher),
         Commande::Add { generer, longueur } => run_add(&contexte, generer, longueur),
         Commande::AddWallet => run_add_wallet(&contexte),
-        Commande::RevealWalletSeed { selecteur } => run_reveal_wallet_seed(&contexte, &selecteur),
+        Commande::RevealWalletSeed {
+            selecteur,
+            afficher,
+        } => run_reveal_wallet_seed(&contexte, &selecteur, afficher),
         Commande::Edit { selecteur } => run_edit(&contexte, &selecteur),
         Commande::Remove { selecteur, oui } => run_remove(&contexte, &selecteur, oui),
         Commande::Generate {
@@ -1698,12 +1706,19 @@ fn enregistrer_la_graine(
 
 /// Toujours en mode direct : voir la documentation de `Commande::RevealWalletSeed`.
 ///
-/// Affichée en clair sur la sortie standard, pas dans une fenêtre native
-/// séparée comme le kit de récupération : un choix délibéré de portée pour
-/// cette première version, pas un oubli — l'historique de défilement du
-/// terminal reste donc, contrairement au kit de récupération, une exposition
-/// résiduelle assumée.
-fn run_reveal_wallet_seed(contexte: &Contexte, selecteur: &str) -> Result<(), CliError> {
+/// Copiée au presse-papiers par défaut, avec effacement automatique — même
+/// mécanisme que `sidvault show` pour un mot de passe
+/// (`clipboard::copy_excluded` puis `clipboard::schedule_clear`) — plutôt
+/// qu'imprimée sur la sortie standard, où l'historique de défilement du
+/// terminal la conserverait indéfiniment. `--afficher` retrouve l'ancien
+/// comportement pour qui préfère recopier à la main plutôt que coller.
+/// Pas une fenêtre native séparée comme le kit de récupération : un choix
+/// délibéré de portée pour cette première version, pas un oubli.
+fn run_reveal_wallet_seed(
+    contexte: &Contexte,
+    selecteur: &str,
+    afficher: bool,
+) -> Result<(), CliError> {
     let vault = ouvrir_en_direct(contexte)?;
     let entree = selector::resolve(vault.list(), selecteur)?;
     let id = entree.id;
@@ -1724,11 +1739,35 @@ fn run_reveal_wallet_seed(contexte: &Contexte, selecteur: &str) -> Result<(), Cl
         return Ok(());
     };
 
-    println!("Phrase mnémonique de « {titre} » :");
-    for (position, mot) in graine.words().iter().enumerate() {
-        println!("{:>2}. {mot}", position + 1);
+    let phrase = graine.words().join(" ");
+
+    if afficher {
+        eprintln!("Avertissement : la phrase mnémonique est affichée en clair ci-dessous.");
+        println!("Phrase mnémonique de « {titre} » :");
+        for (position, mot) in graine.words().iter().enumerate() {
+            println!("{:>2}. {mot}", position + 1);
+        }
+    } else {
+        match clipboard::copy_excluded(&phrase) {
+            Ok(_) => match clipboard::schedule_clear(&phrase) {
+                Ok(()) => println!(
+                    "Phrase mnémonique de « {titre} » copiée dans le presse-papiers \
+                     (effacement automatique dans {}s).",
+                    clipboard::CLEAR_AFTER_SECS
+                ),
+                Err(e) => println!(
+                    "Phrase copiée dans le presse-papiers, mais son effacement automatique \
+                     n'a pas pu être programmé ({e}) : videz le presse-papiers vous-même après \
+                     usage."
+                ),
+            },
+            Err(e) => {
+                eprintln!("Avertissement : {e}. Utilisez --afficher pour la voir directement.");
+                return Ok(());
+            }
+        }
     }
-    println!();
+
     println!(
         "Cette phrase donne un accès complet aux fonds du portefeuille. Ne la partagez jamais, \
          ne la saisissez que sur un appareil de confiance."
