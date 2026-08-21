@@ -103,9 +103,27 @@ fn texte_du_fichier_cle(octets: &[u8]) -> Zeroizing<String> {
 /// disant pourquoi, jamais s'interrompre sur une panique.
 pub fn encoder_fichier_cle(octets: &[u8]) -> Result<QrMatrix, CliError> {
     let texte = texte_du_fichier_cle(octets);
-    let code =
-        QrCode::encode_text(&texte, CORRECTION).map_err(|_| CliError::RecoveryKitUnbuildable)?;
+    let matrice = encoder_texte(&texte)?;
     drop(texte);
+    Ok(matrice)
+}
+
+/// Encode un texte arbitraire en code QR — le cœur générique dont
+/// [`encoder_fichier_cle`] n'est qu'un habillage Base32.
+///
+/// Extrait pour le kit d'export TOTP proposé dans `docs/totp-export-spec.md`
+/// (fenêtre pas encore livrée), dont le contenu — une URI `otpauth://`, de
+/// longueur variable et hors de l'alphabet restreint du fichier-clé — n'a
+/// pas de forme Base32 à encoder au préalable : c'est déjà le texte final.
+/// `qrcodegen::QrCode::encode_text` choisit lui-même le mode le plus compact
+/// selon le contenu (numérique, alphanumérique ou octet), donc aucune
+/// branche supplémentaire n'est nécessaire ici pour accueillir un texte qui
+/// sort de l'alphabet Base32 — vérifié par
+/// [`tests::encoder_texte_accepte_une_uri_otpauth_realiste`] ci-dessous, qui
+/// contient bien des minuscules, absentes de l'alphabet alphanumérique QR.
+pub fn encoder_texte(texte: &str) -> Result<QrMatrix, CliError> {
+    let code =
+        QrCode::encode_text(texte, CORRECTION).map_err(|_| CliError::RecoveryKitUnbuildable)?;
 
     let cote = usize::try_from(code.size()).map_err(|_| CliError::RecoveryKitUnbuildable)?;
     let mut modules = Zeroizing::new(vec![0u8; cote * cote]);
@@ -202,5 +220,30 @@ mod tests {
         autre[0] ^= 0xFF;
         let b = encoder_fichier_cle(&autre).unwrap();
         assert_ne!(*a.modules, *b.modules);
+    }
+
+    #[test]
+    fn encoder_texte_accepte_une_uri_otpauth_realiste() {
+        // Volontairement pleine de minuscules et de symboles hors de
+        // l'alphabet alphanumérique QR (`otpauth`, `://`, `?`, `&`, `=`) :
+        // c'est exactement le genre de texte que le fichier-clé, encodé en
+        // Base32 majuscule, ne produit jamais.
+        let uri = "otpauth://totp/Exemple?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA1&digits=6&period=30";
+        let qr = encoder_texte(uri).unwrap();
+        assert!(qr.cote() >= 21, "côté trop petit : {}", qr.cote());
+        assert!(qr.modules.contains(&1));
+        assert!(qr.modules.contains(&0));
+    }
+
+    #[test]
+    fn encoder_texte_et_encoder_fichier_cle_produisent_la_meme_matrice() {
+        // `encoder_fichier_cle` doit rester un pur habillage Base32 autour
+        // de `encoder_texte`, jamais un second chemin de code divergent.
+        let octets = cle_de_test();
+        let via_fichier_cle = encoder_fichier_cle(&octets).unwrap();
+        let texte = BASE32_NOPAD.encode(&octets);
+        let via_texte = encoder_texte(&texte).unwrap();
+        assert_eq!(via_fichier_cle.cote(), via_texte.cote());
+        assert_eq!(*via_fichier_cle.modules, *via_texte.modules);
     }
 }

@@ -174,6 +174,51 @@ pub fn parse_otpauth_uri(uri: &str) -> Result<(String, TotpConfig)> {
     Ok((etiquette_brute.to_owned(), config))
 }
 
+/// Vrai si `octet` peut figurer sans encodage dans un segment de chemin
+/// d'URI (RFC 3986 §2.3, l'ensemble des caractères non réservés) : jamais
+/// `/`, `?`, `&`, `#`, ni aucun octet hors ASCII imprimable.
+fn octet_libre_dans_un_segment(octet: u8) -> bool {
+    octet.is_ascii_alphanumeric() || matches!(octet, b'-' | b'.' | b'_' | b'~')
+}
+
+/// Encode `texte` pour un segment de chemin d'URI (RFC 3986 §2.1) : chaque
+/// octet UTF-8 hors de l'ensemble non réservé devient `%XX`, en majuscules
+/// comme la RFC l'exige.
+fn encoder_segment_uri(texte: &str) -> String {
+    let mut sortie = String::with_capacity(texte.len());
+    for octet in texte.as_bytes() {
+        if octet_libre_dans_un_segment(*octet) {
+            sortie.push(*octet as char);
+        } else {
+            sortie.push_str(&format!("%{octet:02X}"));
+        }
+    }
+    sortie
+}
+
+/// Construit une URI `otpauth://totp/<label>?...` à partir d'une
+/// configuration déjà en mémoire — l'inverse de [`parse_otpauth_uri`], pour
+/// l'export d'un générateur vers une application tierce (kit d'export TOTP).
+///
+/// `label` est encodé en pourcentage : un titre d'entrée peut porter
+/// n'importe quel caractère — espace, `/`, `&`, un emoji — qu'une URI ne
+/// peut pas porter tel quel dans son segment de chemin.
+pub fn build_otpauth_uri(label: &str, config: &TotpConfig) -> String {
+    let algorithme = match config.algorithm {
+        TotpAlgorithm::Sha1 => "SHA1",
+        TotpAlgorithm::Sha256 => "SHA256",
+        TotpAlgorithm::Sha512 => "SHA512",
+    };
+    format!(
+        "otpauth://totp/{}?secret={}&algorithm={}&digits={}&period={}",
+        encoder_segment_uri(label),
+        BASE32_NOPAD.encode(&config.secret),
+        algorithme,
+        config.digits,
+        config.period_secs,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,5 +397,60 @@ mod tests {
                 "acceptée à tort : {mauvaise}"
             );
         }
+    }
+
+    #[test]
+    fn build_otpauth_uri_fait_un_aller_retour_par_parse() {
+        for (algorithme, digits, period) in [
+            (TotpAlgorithm::Sha1, 6u8, 30u32),
+            (TotpAlgorithm::Sha256, 8, 60),
+            (TotpAlgorithm::Sha512, 6, 45),
+        ] {
+            let config = TotpConfig {
+                secret: b"12345678901234567890".to_vec(),
+                digits,
+                period_secs: period,
+                algorithm: algorithme,
+            };
+            let uri = build_otpauth_uri("Exemple", &config);
+            let (etiquette, relue) = parse_otpauth_uri(&uri).unwrap();
+            assert_eq!(etiquette, "Exemple");
+            assert_eq!(relue, config, "algorithme={algorithme:?}");
+        }
+    }
+
+    #[test]
+    fn build_otpauth_uri_encode_les_caracteres_speciaux_du_label() {
+        let config = config_rfc(6);
+        let uri = build_otpauth_uri("Espace & Slash/Question?", &config);
+        // Aucun des caractères spéciaux du titre ne doit survivre tel quel
+        // dans le segment de chemin : ils casseraient l'analyse de l'URI par
+        // n'importe quel lecteur, y compris la nôtre.
+        let segment = uri
+            .strip_prefix("otpauth://totp/")
+            .unwrap()
+            .split('?')
+            .next()
+            .unwrap();
+        assert!(!segment.contains(' '), "espace non encodé : {segment}");
+        assert!(!segment.contains('&'), "& non encodé : {segment}");
+        assert!(!segment.contains('/'), "/ non encodé : {segment}");
+        // Mais l'aller-retour doit rendre le titre exact.
+        let (etiquette, relue) = parse_otpauth_uri(&uri).unwrap();
+        assert_eq!(etiquette, "Espace%20%26%20Slash%2FQuestion%3F");
+        assert_eq!(relue, config);
+    }
+
+    #[test]
+    fn build_otpauth_uri_conserve_le_secret_exact() {
+        let config = TotpConfig {
+            secret: b"un secret totp quelconque, de longueur arbitraire".to_vec(),
+            digits: 8,
+            period_secs: 30,
+            algorithm: TotpAlgorithm::Sha1,
+        };
+        let uri = build_otpauth_uri("Titre", &config);
+        let (_, relue) = parse_otpauth_uri(&uri).unwrap();
+        assert_eq!(relue.secret, config.secret);
     }
 }

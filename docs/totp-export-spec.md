@@ -1,7 +1,12 @@
 # SidVault — Spécification : export/impression des secrets TOTP
 
 **Date :** 2026-08-21
-**Statut : proposé, en attente d'implémentation.**
+**Statut : partiellement livré.** §4.3 (`qr::encoder_texte`) et §4.4
+(`sidvault_core::totp::build_otpauth_uri`) sont implémentés et testés —
+les deux briques pures et à risque cryptographique du plan. La pagination de
+`sheet`, la fenêtre native et la commande `sidvault export-totp` elle-même
+restent à écrire : c'est le gros du travail Win32/GDI, volontairement laissé
+pour une passe dédiée plutôt que rendu à la hâte en fin de session.
 **Portée :** `sidvault-cli` (nouvelle commande `export-totp`), extension mineure de `crates/sidvault-cli/src/recovery_kit/`
 **Document liant :** `docs/design.md`. Aucune divergence attendue avec ce document — cette fonctionnalité n'y figurait pas, elle s'ajoute sans contredire aucun de ses points.
 
@@ -40,13 +45,13 @@ Une nouvelle commande, `sidvault export-totp`, en **mode direct** — comme `ini
 - **Disposition multi-page.** Le kit de récupération tient sur une seule page fixe ; un export TOTP porte un nombre variable d'entrées (zéro filtré en amont, potentiellement plusieurs dizaines). `sheet` gagne une fonction qui pagine une liste d'éléments de taille variable sur autant de pages A4 que nécessaire, chacune numérotée (« page 2/3 ») pour qu'une page égarée se remarque. Testée sans écran, comme le reste de `sheet` : vérifier qu'aucun élément ne déborde d'une page, à 1, à une dizaine et à plusieurs dizaines d'entrées.
 - **`window` : une variante, pas une réécriture.** La fenêtre du kit de récupération est bâtie autour d'un contenu fixe connu au moment de la création du coffre. La variante TOTP reçoit une liste d'entrées de taille dynamique ; le squelette (boucle de messages, bouton Imprimer, aperçu à l'écran) est commun, seule la construction du contenu affiché diffère.
 
-### 4.3 Extraction ciblée dans `qr`
+### 4.3 Extraction ciblée dans `qr` — **livré**
 
-`encoder_fichier_cle(octets: &[u8])` encode aujourd'hui *un texte Base32 dérivé d'octets fixes*. Une URI `otpauth://` est déjà un texte complet, de longueur variable, pas des octets à encoder en Base32 au préalable. Le correctif propre, pas un contournement : extraire le cœur générique déjà présent (`QrCode::encode_text(&texte, CORRECTION)`) en une fonction `pub fn encoder_texte(texte: &str) -> Result<QrMatrix, CliError>`, et réexprimer `encoder_fichier_cle` par-dessus (`encoder_texte(&texte_du_fichier_cle(octets))`). Aucun changement de comportement pour le kit de récupération existant — ses tests actuels continuent de garantir la même chose, inchangés.
+`encoder_fichier_cle(octets: &[u8])` encodait *un texte Base32 dérivé d'octets fixes*. Une URI `otpauth://` est déjà un texte complet, de longueur variable, pas des octets à encoder en Base32 au préalable. Le cœur générique déjà présent (`QrCode::encode_text(&texte, CORRECTION)`) est désormais exposé en `pub fn encoder_texte(texte: &str) -> Result<QrMatrix, CliError>` (`crates/sidvault-cli/src/recovery_kit/qr.rs`), et `encoder_fichier_cle` n'est plus qu'un habillage Base32 par-dessus. Aucun changement de comportement pour le kit de récupération existant — ses tests d'origine restent verts, inchangés — et deux tests neufs couvrent la nouvelle fonction : une URI `otpauth://` réaliste (pleine de minuscules et de symboles hors de l'alphabet alphanumérique QR, contrairement au Base32 majuscule du fichier-clé), et l'équivalence stricte entre les deux chemins pour la même charge.
 
-### 4.4 Construction de l'URI `otpauth://`
+### 4.4 Construction de l'URI `otpauth://` — **livré**
 
-Format standard (`otpauth://totp/<label>?secret=<base32>&algorithm=<SHA1|SHA256|SHA512>&digits=<6|8>&period=<n>`), tel que la plupart des applications d'authentification le consomment à l'import par QR. `<label>` est le titre de l'entrée, encodé en pourcentage comme l'exige une URI ; `<base32>` est `TotpConfig.secret` réencodé en Base32 (l'inverse de sa décodification à la saisie, `crates/sidvault-core/src/totp.rs`). Aucun champ `issuer` séparé n'est nécessaire : le label suffit à distinguer les entrées sur le feuillet imprimé, et son absence ne change rien à la capacité de l'URI à reconfigurer un générateur.
+`pub fn build_otpauth_uri(label: &str, config: &TotpConfig) -> String` (`crates/sidvault-core/src/totp.rs`), l'inverse exact de `parse_otpauth_uri` déjà présent. Format standard (`otpauth://totp/<label>?secret=<base32>&algorithm=<SHA1|SHA256|SHA512>&digits=<6|8>&period=<n>`). `<label>` est encodé en pourcentage (RFC 3986, segment de chemin) — un titre d'entrée peut porter n'importe quel caractère, y compris `/`, `?`, `&` ou hors ASCII, qu'une URI ne peut pas porter tel quel ; `<base32>` est `TotpConfig.secret` réencodé en Base32. Aucun champ `issuer` séparé : le label suffit à distinguer les entrées sur le feuillet imprimé. Quatre tests : aller-retour par `parse_otpauth_uri` pour les trois algorithmes et une période non standard, encodage effectif des caractères spéciaux du label (vérifié qu'aucun n'atteint le segment de chemin tel quel), et conservation exacte d'un secret de longueur arbitraire.
 
 ## 5. Où vit le code, et pourquoi
 
