@@ -18,8 +18,8 @@ export function Nav() {
           <Image
             src="/logo.png"
             alt=""
-            width={26}
-            height={26}
+            width={40}
+            height={40}
             className="rounded-full"
             priority
           />

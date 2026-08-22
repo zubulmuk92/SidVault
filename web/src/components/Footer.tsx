@@ -11,8 +11,8 @@ export function Footer() {
           <Image
             src="/logo.png"
             alt=""
-            width={22}
-            height={22}
+            width={34}
+            height={34}
             className="rounded-full"
           />
           SidVault
