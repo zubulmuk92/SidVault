@@ -1,0 +1,136 @@
+@import "tailwindcss";
+
+:root {
+  --graphite: #0a0e0c;
+  --steel: #131a17;
+  --steel-2: #1a2320;
+  --hairline: #26332e;
+  --ink: #e9efec;
+  --ink-dim: #9fb0aa;
+  --ink-faint: #5f7269;
+  --teal: #5fb8a3;
+  --teal-dim: #3a7a6a;
+  --brass: #c9a24d;
+  --brass-dim: #8a7238;
+  --danger: #d97a5f;
+}
+
+@theme inline {
+  --color-graphite: var(--graphite);
+  --color-steel: var(--steel);
+  --color-steel-2: var(--steel-2);
+  --color-hairline: var(--hairline);
+  --color-ink: var(--ink);
+  --color-ink-dim: var(--ink-dim);
+  --color-ink-faint: var(--ink-faint);
+  --color-teal: var(--teal);
+  --color-teal-dim: var(--teal-dim);
+  --color-brass: var(--brass);
+  --color-brass-dim: var(--brass-dim);
+  --color-danger: var(--danger);
+
+  --font-display: var(--font-bricolage), ui-sans-serif, system-ui, sans-serif;
+  --font-body: var(--font-plex-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-technical: var(--font-plex-mono), ui-monospace, "Cascadia Code", monospace;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background: var(--graphite);
+  color: var(--ink);
+}
+
+::selection {
+  background: var(--teal);
+  color: var(--graphite);
+}
+
+/* Trame fine, à l'échelle du sujet : un coffre est une pièce mécanique, pas
+   un dégradé décoratif. Basse opacité — elle se sent avant de se voir. */
+.blueprint {
+  background-image:
+    linear-gradient(rgba(159, 176, 170, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(159, 176, 170, 0.05) 1px, transparent 1px);
+  background-size: 44px 44px;
+  background-position: center top;
+}
+
+/* ---------- pile de serrures 3D (hero) ----------
+   Composée en CSS 3D pur (perspective + translateZ), pilotée par Framer
+   Motion côté React pour l'inertie de la souris — cette feuille ne porte
+   que ce que Tailwind n'exprime pas nativement (transform-style, les
+   quatre profondeurs de plaque). */
+.vault-stage {
+  perspective: 1400px;
+}
+.vault-stage::before {
+  content: "";
+  position: absolute;
+  inset: -10% -10%;
+  background: radial-gradient(ellipse at 50% 48%, rgba(95, 184, 163, 0.16), transparent 62%);
+  pointer-events: none;
+}
+.vault-rig {
+  transform-style: preserve-3d;
+}
+.vault-rig::after {
+  content: "";
+  position: absolute;
+  left: 6%;
+  top: 6%;
+  width: 88%;
+  height: 88%;
+  transform: translateZ(-1px);
+  border-radius: 16px;
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.55), transparent 70%);
+  filter: blur(6px);
+}
+.vault-plate {
+  transform-style: preserve-3d;
+  box-shadow:
+    0 2px 0 rgba(0, 0, 0, 0.45),
+    0 40px 80px -30px rgba(0, 0, 0, 0.7),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.vault-plate::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.1), transparent 40%);
+  pointer-events: none;
+}
+.vault-plate-0 {
+  background: linear-gradient(155deg, #24332d, #141c19);
+  transform: translateZ(0px);
+}
+.vault-plate-1 {
+  background: linear-gradient(155deg, #28483f, #16302a);
+  transform: translateZ(36px);
+}
+.vault-plate-2 {
+  background: linear-gradient(155deg, #2f5f52, #1a3a32);
+  transform: translateZ(72px);
+}
+.vault-plate-3 {
+  background: linear-gradient(155deg, var(--teal-dim), #1f4a40);
+  transform: translateZ(108px);
+}
+.vault-core {
+  transform: translateZ(148px);
+  background: radial-gradient(circle at 34% 28%, #fff5, var(--brass) 52%, var(--brass-dim) 100%);
+  box-shadow:
+    0 0 44px -2px rgba(201, 162, 77, 0.65),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.35),
+    inset 0 -6px 10px rgba(0, 0, 0, 0.35);
+}
+.vault-core::after {
+  content: "";
+  position: absolute;
+  inset: 14px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(10, 14, 12, 0.5);
+}
