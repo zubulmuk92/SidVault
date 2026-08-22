@@ -1,3 +1,5 @@
+import Image from "next/image";
+
 const LINKS = [
   { href: "#serrures", label: "Serrures" },
   { href: "#preuve", label: "Vérifié" },
@@ -13,7 +15,14 @@ export function Nav() {
           href="#"
           className="flex items-center gap-2.5 font-display text-lg font-bold tracking-tight"
         >
-          <span className="h-[22px] w-[22px] rounded-[5px] bg-linear-to-br from-teal to-teal-dim shadow-[inset_0_0_0_1px_rgba(255,255,255,.18)]" />
+          <Image
+            src="/logo.png"
+            alt=""
+            width={26}
+            height={26}
+            className="rounded-full"
+            priority
+          />
           SidVault
         </a>
         <nav className="hidden gap-8 font-technical text-[.82rem] text-ink-dim sm:flex">

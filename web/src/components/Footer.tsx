@@ -1,3 +1,5 @@
+import Image from "next/image";
+
 export function Footer() {
   return (
     <footer className="border-t border-hairline py-10">
@@ -6,7 +8,13 @@ export function Footer() {
           href="#"
           className="flex items-center gap-2.5 font-display text-base font-bold tracking-tight"
         >
-          <span className="h-[18px] w-[18px] rounded-[4px] bg-linear-to-br from-teal to-teal-dim shadow-[inset_0_0_0_1px_rgba(255,255,255,.18)]" />
+          <Image
+            src="/logo.png"
+            alt=""
+            width={22}
+            height={22}
+            className="rounded-full"
+          />
           SidVault
         </a>
         <p className="font-technical text-[.76rem] text-ink-faint">

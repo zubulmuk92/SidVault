@@ -1,9 +1,14 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { ImageResponse } from "next/og";
 
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 
-export default function Image() {
+export default async function Image() {
+  const logo = await readFile(join(process.cwd(), "public", "logo.png"));
+  const logoSrc = `data:image/png;base64,${logo.toString("base64")}`;
+
   return new ImageResponse(
     (
       <div
@@ -27,13 +32,11 @@ export default function Image() {
             marginBottom: 40,
           }}
         >
-          <div
-            style={{
-              width: 40,
-              height: 40,
-              borderRadius: 10,
-              background: "linear-gradient(155deg, #5fb8a3, #3a7a6a)",
-            }}
+          <img
+            src={logoSrc}
+            width={48}
+            height={48}
+            style={{ borderRadius: "50%" }}
           />
           <div style={{ fontSize: 40, fontWeight: 700, color: "#e9efec" }}>
             SidVault
