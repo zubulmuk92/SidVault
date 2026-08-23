@@ -27,7 +27,9 @@ use windows_sys::Win32::Graphics::Gdi::{
 use zeroize::Zeroizing;
 
 use super::qr::QrMatrix;
-use super::sheet::{self, Contenu, Element, Style, HAUTEUR_UNITES, LARGEUR_UNITES};
+use super::sheet::{
+    self, Contenu, ContenuTotp, Element, ElementExport, Style, HAUTEUR_UNITES, LARGEUR_UNITES,
+};
 
 /// Noir et blanc en `COLORREF` (0x00BBGGRR).
 const NOIR: u32 = 0x0000_0000;
@@ -247,6 +249,101 @@ pub unsafe fn dessiner(hdc: HDC, largeur: i32, hauteur: i32, contenu: &Contenu, 
             }
             Element::Qr { x, y, cote } => {
                 dessiner_qr(hdc, &toile, noir, blanc, qr, x, y, cote);
+            }
+        }
+    }
+
+    if police_posee && !ancienne_police.is_null() {
+        SelectObject(hdc, ancienne_police);
+    }
+    SetTextAlign(hdc, ancien_alignement);
+    SetTextColor(hdc, ancienne_couleur);
+    SetBkMode(hdc, ancien_mode);
+    polices.detruire();
+    DeleteObject(noir as HGDIOBJ);
+    DeleteObject(blanc as HGDIOBJ);
+}
+
+/// Dessine une page d'export TOTP dans un rectangle de `largeur` × `hauteur`
+/// pixels — le pendant de [`dessiner`] pour le contenu multi-page de
+/// `docs/totp-export-spec.md` §4.2.
+///
+/// Même chemin de dessin, à une différence près : chaque code QR de la page
+/// porte sa propre matrice ([`ElementExport::Qr`]), là où [`dessiner`] en
+/// reçoit une seule, valable pour toute la feuille. Rien d'autre ne change —
+/// même `Toile`, mêmes polices, même `remplir`, même `dessiner_qr`.
+///
+/// # Safety
+///
+/// Mêmes préconditions que [`dessiner`].
+pub unsafe fn dessiner_export(
+    hdc: HDC,
+    largeur: i32,
+    hauteur: i32,
+    contenu: &ContenuTotp,
+    page: usize,
+) {
+    let toile = Toile::ajustee(largeur, hauteur);
+    if !toile.utilisable() {
+        return;
+    }
+
+    let noir = CreateSolidBrush(NOIR);
+    let blanc = CreateSolidBrush(BLANC);
+    let polices = Polices::creer(&toile);
+
+    let ancien_mode = SetBkMode(hdc, TRANSPARENT as i32);
+    let ancienne_couleur = SetTextColor(hdc, NOIR);
+    let ancien_alignement = SetTextAlign(hdc, TA_TOP);
+    let mut ancienne_police: HGDIOBJ = ptr::null_mut();
+    let mut police_posee = false;
+
+    for element in sheet::elements_totp(contenu, page) {
+        match element {
+            ElementExport::Texte { style, x, y, texte } => {
+                let police = polices.pour(style);
+                if !police.is_null() {
+                    let precedente = SelectObject(hdc, police as HGDIOBJ);
+                    if !police_posee {
+                        ancienne_police = precedente;
+                        police_posee = true;
+                    }
+                }
+                let large = to_wide_null(texte.as_ref());
+                let longueur = i32::try_from(large.len().saturating_sub(1)).unwrap_or(i32::MAX);
+                TextOutW(hdc, toile.x(x), toile.y(y), large.as_ptr(), longueur);
+            }
+            ElementExport::Filet { x, y, largeur } => {
+                remplir(
+                    hdc,
+                    noir,
+                    toile.x(x),
+                    toile.y(y),
+                    toile.taille(largeur),
+                    toile.taille(EPAISSEUR_TRAIT),
+                );
+            }
+            ElementExport::Cadre {
+                x,
+                y,
+                largeur,
+                hauteur,
+            } => {
+                let e = toile.taille(EPAISSEUR_TRAIT);
+                let (px, py) = (toile.x(x), toile.y(y));
+                let (l, h) = (toile.taille(largeur), toile.taille(hauteur));
+                remplir(hdc, noir, px, py, l, e);
+                remplir(hdc, noir, px, py + h - e, l, e);
+                remplir(hdc, noir, px, py, e, h);
+                remplir(hdc, noir, px + l - e, py, e, h);
+            }
+            ElementExport::Qr {
+                x,
+                y,
+                cote,
+                matrice,
+            } => {
+                dessiner_qr(hdc, &toile, noir, blanc, matrice, x, y, cote);
             }
         }
     }

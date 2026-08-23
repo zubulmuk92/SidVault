@@ -197,8 +197,11 @@ struct Etat {
 
 /// Prise sur une fenêtre de kit en cours d'affichage.
 pub struct KitHandle {
-    fenetre: Arc<AtomicIsize>,
-    fil: Option<JoinHandle<KitOutcome>>,
+    // `pub(super)` : la variante d'export TOTP (`super::window_totp`) construit
+    // ses propres poignées, avec son propre fil de fenêtre, mais réutilise ce
+    // type tel quel — ses méthodes ne dépendent en rien du contenu affiché.
+    pub(super) fenetre: Arc<AtomicIsize>,
+    pub(super) fil: Option<JoinHandle<KitOutcome>>,
 }
 
 impl KitHandle {
@@ -312,7 +315,7 @@ pub fn afficher(kit: Kit, pilote: Option<Pilote>) -> KitHandle {
     }
 }
 
-fn to_wide_null(s: &str) -> Vec<u16> {
+pub(super) fn to_wide_null(s: &str) -> Vec<u16> {
     let mut wide: Vec<u16> = s.encode_utf16().collect();
     wide.push(0);
     wide
@@ -350,7 +353,7 @@ fn register_class() -> bool {
 /// l'agent : Segoe UI sur Windows 11, plutôt que la police bitmap par défaut
 /// des contrôles. Ne concerne que les boutons et l'étiquette d'état — la
 /// feuille elle-même choisit ses polices dans `super::sheet`.
-fn police_des_controles() -> HFONT {
+pub(super) fn police_des_controles() -> HFONT {
     let mut metriques = std::mem::MaybeUninit::<NONCLIENTMETRICSW>::zeroed();
     let taille = std::mem::size_of::<NONCLIENTMETRICSW>() as u32;
     // SAFETY: `cbSize` est renseigné avant l'appel comme l'exige
@@ -392,20 +395,20 @@ fn dimensions_client() -> (i32, i32) {
 }
 
 /// Largeur d'une feuille A4 portrait de `hauteur` pixels de haut.
-fn arrondi_ratio(hauteur: i32) -> i32 {
+pub(super) fn arrondi_ratio(hauteur: i32) -> i32 {
     (hauteur as i64 * 1000 / 1414) as i32
 }
 
 /// Emplacement d'un contrôle dans la zone client, en pixels.
 #[derive(Debug, Clone, Copy)]
-struct Place {
-    x: i32,
-    y: i32,
-    largeur: i32,
-    hauteur: i32,
+pub(super) struct Place {
+    pub(super) x: i32,
+    pub(super) y: i32,
+    pub(super) largeur: i32,
+    pub(super) hauteur: i32,
 }
 
-fn creer_controle(
+pub(super) fn creer_controle(
     parent: HWND,
     classe: &str,
     texte: &str,
@@ -436,7 +439,7 @@ fn creer_controle(
     }
 }
 
-fn definir_texte(controle: HWND, texte: &str) {
+pub(super) fn definir_texte(controle: HWND, texte: &str) {
     if controle.is_null() {
         return;
     }
@@ -455,7 +458,7 @@ fn definir_texte(controle: HWND, texte: &str) {
 /// Windows accorde donc `SetForegroundWindow` sans qu'il faille emprunter le
 /// droit d'un autre processus par `AttachThreadInput`, comme l'agent résident
 /// est obligé de le faire.
-fn amener_au_premier_plan(fenetre: HWND) {
+pub(super) fn amener_au_premier_plan(fenetre: HWND) {
     // SAFETY: `fenetre` est valide ; aucun de ces appels ne déréférence de
     // pointeur fourni par nous.
     unsafe {
@@ -646,7 +649,7 @@ fn boucle_de_fenetre(kit: Kit, publiee: Arc<AtomicIsize>, pilote: Option<Pilote>
 /// La boucle ci-dessous ne peut pas se bloquer ainsi : elle attend au plus
 /// [`ATTENTE_POMPE_MS`] millisecondes, et sort dès que la fenêtre a disparu,
 /// que le `WM_QUIT` lui soit parvenu ou non.
-fn pomper_les_messages(fenetre: HWND) {
+pub(super) fn pomper_les_messages(fenetre: HWND) {
     // SAFETY: `MSG` est une structure POD ; la remplir de zéros est un état
     // initial valide, `PeekMessageW` l'écrit avant tout usage.
     let mut msg: MSG = unsafe { std::mem::zeroed() };
@@ -828,7 +831,7 @@ unsafe fn lancer_impression(fenetre: HWND, etat: *mut Etat) {
 }
 
 /// Pourquoi une impression n'a pas eu lieu.
-enum Echec {
+pub(super) enum Echec {
     /// L'utilisateur a refermé la boîte de dialogue sans imprimer.
     Annule,
     /// Autre cause, déjà formulée en français et sans secret.
@@ -916,7 +919,7 @@ unsafe fn imprimer(fenetre: HWND, kit: &Kit) -> Result<(), Echec> {
 /// # Safety
 ///
 /// `pd` doit avoir été rempli par `PrintDlgW`.
-unsafe fn liberer_handles(pd: &PRINTDLGW) {
+pub(super) unsafe fn liberer_handles(pd: &PRINTDLGW) {
     if !pd.hDevMode.is_null() {
         GlobalFree(pd.hDevMode);
     }
