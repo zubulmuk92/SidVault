@@ -107,11 +107,15 @@ pub enum RequestKind {
     /// de confiance sur la graine puisse être prise — et un jour resserrée —
     /// sans qu'un champ d'un autre message ne la contourne.
     RevealTotpConfig,
+    /// Copie du fichier coffre chiffré vers une destination choisie par le
+    /// client. Aucun déchiffrement : voir la documentation de
+    /// [`crate::message::ExportVaultArgs`].
+    ExportVault,
 }
 
 impl RequestKind {
-    /// Les seize requêtes de cette ossature, pour les tests exhaustifs.
-    pub const ALL: [RequestKind; 16] = [
+    /// Les dix-sept requêtes de cette ossature, pour les tests exhaustifs.
+    pub const ALL: [RequestKind; 17] = [
         Self::Hello,
         Self::Status,
         Self::Lock,
@@ -128,6 +132,7 @@ impl RequestKind {
         Self::RequestUnlockWindow,
         Self::FillCredential,
         Self::RevealTotpConfig,
+        Self::ExportVault,
     ];
 }
 
@@ -468,6 +473,31 @@ pub struct DeleteArgs {
     pub id: String,
 }
 
+/// Champs de `ExportVault`.
+///
+/// # Ce que ce message fait, et ce qu'il ne fait pas
+///
+/// Demande à l'agent de copier le fichier coffre **chiffré**, octet pour
+/// octet, vers `destination`. Aucun déchiffrement, aucune transformation :
+/// c'est le fichier `.svault` tel qu'il est sur disque, pas son contenu.
+/// `destination` n'est donc pas un secret — c'est un chemin de fichier sur
+/// la machine de l'utilisateur, choisi par lui via une boîte de dialogue
+/// native — au même titre que n'importe quel autre argument de commande de
+/// ce protocole.
+///
+/// # Pourquoi ouvert à `Renderer`
+///
+/// Contrairement au mot de passe maître ou à la clé de récupération, le
+/// contenu copié reste chiffré à chaque étape : `sidvault-ui` ne voit ni ne
+/// transporte jamais la clé de coffre. `docs/design.md` §7.1 n'a donc rien
+/// à dire sur ce message, à la différence de `Unlock` ou d'un futur
+/// `ChangeMasterPassword`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportVaultArgs {
+    /// Chemin de destination absolu, choisi par l'utilisateur.
+    pub destination: String,
+}
+
 /// Requête complète, une fois sa charge utile décodée.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
@@ -516,6 +546,9 @@ pub enum Request {
     /// comprise. Le choix de cette forme, et pourquoi ce n'est pas une variante
     /// de réponse à part, sont expliqués à `crate::response::SecretField`.
     RevealTotpConfig(RevealTotpArgs),
+    /// Copie du fichier coffre chiffré vers une destination choisie par le
+    /// client.
+    ExportVault(ExportVaultArgs),
 }
 
 fn encoder<T: Serialize>(valeur: &T) -> Result<Vec<u8>, CodecError> {
@@ -548,6 +581,7 @@ impl Request {
             Self::RequestUnlockWindow => RequestKind::RequestUnlockWindow,
             Self::FillCredential(_) => RequestKind::FillCredential,
             Self::RevealTotpConfig(_) => RequestKind::RevealTotpConfig,
+            Self::ExportVault(_) => RequestKind::ExportVault,
         }
     }
 
@@ -566,6 +600,7 @@ impl Request {
             Self::DeleteEntry(a) => encoder(a)?,
             Self::FillCredential(a) => encoder(a)?,
             Self::RevealTotpConfig(a) => encoder(a)?,
+            Self::ExportVault(a) => encoder(a)?,
             Self::Status | Self::Lock | Self::ListKeyslots | Self::RequestUnlockWindow => {
                 Vec::new()
             }
@@ -604,6 +639,7 @@ impl Request {
             RequestKind::RequestUnlockWindow => Self::RequestUnlockWindow,
             RequestKind::FillCredential => Self::FillCredential(decoder(payload)?),
             RequestKind::RevealTotpConfig => Self::RevealTotpConfig(decoder(payload)?),
+            RequestKind::ExportVault => Self::ExportVault(decoder(payload)?),
         })
     }
 }
@@ -671,6 +707,9 @@ mod tests {
                 id: "0102030405060708090a0b0c0d0e0f10".to_owned(),
                 reason: RevealReason::Display,
             }),
+            Request::ExportVault(ExportVaultArgs {
+                destination: r"D:\sauvegardes\coffre.svault".to_owned(),
+            }),
         ]
     }
 
@@ -697,8 +736,8 @@ mod tests {
     }
 
     #[test]
-    fn le_catalogue_declare_seize_requetes() {
-        assert_eq!(RequestKind::ALL.len(), 16);
+    fn le_catalogue_declare_dix_sept_requetes() {
+        assert_eq!(RequestKind::ALL.len(), 17);
     }
 
     /// `RevealTotpConfig` ne porte que l'entrée visée et le motif de la demande.
@@ -969,5 +1008,26 @@ mod tests {
         ] {
             let _ = Request::decode_envelope(&octets);
         }
+    }
+
+    #[test]
+    fn export_vault_a_sa_propre_variante_de_kind() {
+        let requete = Request::ExportVault(ExportVaultArgs {
+            destination: r"D:\sauvegardes\coffre.svault".to_owned(),
+        });
+        assert_eq!(requete.kind(), RequestKind::ExportVault);
+    }
+
+    #[test]
+    fn export_vault_encode_et_decode_sa_destination() {
+        let requete = Request::ExportVault(ExportVaultArgs {
+            destination: r"D:\sauvegardes\coffre.svault".to_owned(),
+        });
+        let corps = requete.encode().expect("l'encodage doit réussir");
+        let enveloppe = Request::decode_envelope(&corps).expect("le décodage doit réussir");
+        assert_eq!(enveloppe.kind, RequestKind::ExportVault);
+        let relue = Request::decode_payload(enveloppe.kind, &enveloppe.payload)
+            .expect("le décodage de la charge utile doit réussir");
+        assert_eq!(relue, requete);
     }
 }
