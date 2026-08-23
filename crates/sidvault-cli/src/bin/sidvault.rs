@@ -307,6 +307,17 @@ enum Commande {
         /// Préfixe d'identifiant ou sous-chaîne de titre, insensible à la casse.
         selecteur: String,
     },
+    /// Imprime un feuillet de secours portant toutes les entrées TOTP du
+    /// coffre — un code QR `otpauth://` par entrée, à scanner dans une
+    /// application d'authentification tierce (Google Authenticator, Aegis,
+    /// Bitwarden…). Contrairement au kit de récupération, réexécutable à
+    /// tout moment : le coffre garde le générateur TOTP indéfiniment, il n'y
+    /// a rien d'irremplaçable à imprimer une seule fois
+    /// (`docs/totp-export-spec.md` §1). Toujours en mode direct, pour la
+    /// même raison que `reveal-wallet-seed` : c'est cette fenêtre native qui
+    /// affiche les secrets, jamais l'agent.
+    #[command(name = "export-totp")]
+    ExportTotp,
     /// Importe des entrées depuis l'export d'un autre gestionnaire.
     ///
     /// Par défaut, n'est qu'un aperçu : rien n'est écrit tant que
@@ -470,6 +481,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             copier,
         } => run_generate(&contexte, mots, longueur, copier),
         Commande::Totp { selecteur } => run_totp(&contexte, &selecteur),
+        Commande::ExportTotp => run_export_totp(&contexte),
         Commande::Import {
             format,
             fichier,
@@ -1997,6 +2009,76 @@ fn run_totp(contexte: &Contexte, selecteur: &str) -> Result<(), CliError> {
         }
     };
     println!("{code} (expire dans {restant}s)");
+    Ok(())
+}
+
+/// Toujours en mode direct : voir la documentation de `Commande::ExportTotp`.
+///
+/// Sans confirmation supplémentaire au-delà du déverrouillage du coffre
+/// (`docs/totp-export-spec.md` §3) : pas de fenêtre pour un coffre sans
+/// entrée TOTP, pas de rejeu de mot de passe. L'avertissement du feuillet
+/// (§6) est porté par la fenêtre elle-même — voir
+/// `recovery_kit::window_totp` — pas par ce texte de terminal, qui ne fait
+/// que le répéter pour qui suit la sortie standard.
+fn run_export_totp(contexte: &Contexte) -> Result<(), CliError> {
+    let vault = ouvrir_en_direct(contexte)?;
+    let entrees = commands::export_totp::collecter_entrees_totp(&vault)?;
+    drop(vault);
+
+    if entrees.is_empty() {
+        println!("Aucune entrée TOTP dans ce coffre : rien à exporter.");
+        return Ok(());
+    }
+
+    let nb = entrees.len();
+    let mut construites = Vec::with_capacity(nb);
+    for entree in entrees {
+        let qr = recovery_kit::qr::encoder_texte(&entree.uri)?;
+        construites.push((entree.titre, qr));
+    }
+
+    let contenu = recovery_kit::sheet::ContenuTotp::etablir(construites);
+    let poignee = recovery_kit::afficher_export(contenu, None);
+
+    println!();
+    println!("=== EXPORT TOTP ===");
+    println!();
+    if poignee.attendre_l_apparition(std::time::Duration::from_secs(10)) {
+        println!(
+            "Une fenêtre SidVault affiche un feuillet portant {nb} entrée(s) TOTP, un code QR \
+             par entrée."
+        );
+        println!(
+            "Ce feuillet porte {nb} secret(s) d'authentification à deux facteurs : qui le lit \
+             ou le photographie peut se faire passer pour vous sur autant de services."
+        );
+        println!("Imprimez-le depuis cette fenêtre, puis fermez-la.");
+        println!();
+        match poignee.attendre() {
+            recovery_kit::KitOutcome::Affiche { imprime: true, .. } => {
+                println!("Feuillet imprimé.");
+            }
+            recovery_kit::KitOutcome::Affiche {
+                dernier_echec: Some(raison),
+                ..
+            } => {
+                println!("Fenêtre fermée sans impression aboutie : {raison}");
+            }
+            recovery_kit::KitOutcome::Affiche { .. } => {
+                println!("Fenêtre fermée sans avoir imprimé.");
+            }
+            recovery_kit::KitOutcome::Indisponible => {
+                // Inatteignable en pratique : la fenêtre venait de publier
+                // son HWND. Gardé pour ne jamais laisser une branche muette.
+                println!("La fenêtre d'export a disparu de façon inattendue.");
+            }
+        }
+    } else {
+        println!(
+            "La fenêtre d'export n'a pas pu s'ouvrir sur cette machine : aucune surface \
+             graphique utilisable ici."
+        );
+    }
     Ok(())
 }
 

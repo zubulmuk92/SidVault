@@ -13,7 +13,11 @@
 //! qui sort de la page emporterait un morceau de la clé de récupération. Elle
 //! est donc testable sans écran, et ses tests vérifient que rien ne dépasse.
 
+use std::borrow::Cow;
+
 use zeroize::Zeroizing;
+
+use super::qr::QrMatrix;
 
 /// Largeur de la page, en unités de disposition.
 pub const LARGEUR_UNITES: f32 = 1000.0;
@@ -416,6 +420,249 @@ pub fn elements(contenu: &Contenu) -> Vec<Element<'_>> {
     sortie
 }
 
+// ---------------------------------------------------------------------------
+// Export TOTP — disposition multi-page (`docs/totp-export-spec.md` §4.2)
+// ---------------------------------------------------------------------------
+//
+// Le kit de récupération tient sur une page fixe, connue à l'avance : ses
+// ordonnées sont écrites en clair (voir [`elements`] ci-dessus) et un test
+// vérifie qu'elles ne débordent jamais. Un export TOTP porte un nombre
+// variable d'entrées — zéro filtré en amont, potentiellement plusieurs
+// dizaines — donc pas de disposition fixe possible : ce qui suit pagine une
+// liste d'entrées sur autant de pages A4 que nécessaire, chacune numérotée.
+//
+// [`Element`] n'est pas réutilisé tel quel pour cette page : son constructeur
+// `Qr` ne porte pas la matrice qu'il dessine, celle-ci étant passée à part à
+// `draw::dessiner` parce que le kit de récupération n'en affiche jamais
+// qu'un. Une page d'export en affiche plusieurs à la fois, donc chaque
+// élément `Qr` doit porter la sienne : [`ElementExport`] est cette variante,
+// avec sa propre matrice par élément. Dupliquer plutôt que d'ajouter un champ
+// à `Element::Qr` évite de casser l'appariement exhaustif (sans `..`) des
+// tests existants du kit de récupération, qui doivent rester verts et
+// inchangés.
+
+/// Un élément d'une page d'export TOTP.
+///
+/// Même rôle que [`Element`], pour la même raison (disposition pure, sans
+/// Win32 ni pixel) — voir la note ci-dessus pour pourquoi ce n'est pas le même
+/// type.
+#[derive(Clone)]
+pub enum ElementExport<'a> {
+    /// Texte, `(x, y)` étant le coin haut-gauche de sa boîte. `Cow` parce que
+    /// certains textes sont empruntés (le titre d'une entrée) et d'autres
+    /// construits pour l'occasion (le numéro de page, qui dépend du nombre
+    /// total de pages).
+    Texte {
+        /// Style typographique.
+        style: Style,
+        /// Abscisse, en unités.
+        x: f32,
+        /// Ordonnée du haut de la boîte, en unités.
+        y: f32,
+        /// Contenu.
+        texte: Cow<'a, str>,
+    },
+    /// Le code QR `otpauth://` d'une entrée, carré de côté `cote`.
+    Qr {
+        /// Abscisse du coin haut-gauche.
+        x: f32,
+        /// Ordonnée du coin haut-gauche.
+        y: f32,
+        /// Côté du symbole, en unités.
+        cote: f32,
+        /// Matrice de cette entrée précisément — pas de matrice unique
+        /// partagée par la page, contrairement au kit de récupération.
+        matrice: &'a QrMatrix,
+    },
+    /// Trait horizontal fin.
+    Filet {
+        /// Abscisse de départ.
+        x: f32,
+        /// Ordonnée.
+        y: f32,
+        /// Longueur.
+        largeur: f32,
+    },
+    /// Cadre rectangulaire vide, pour délimiter la page.
+    Cadre {
+        /// Abscisse du coin haut-gauche.
+        x: f32,
+        /// Ordonnée du coin haut-gauche.
+        y: f32,
+        /// Largeur.
+        largeur: f32,
+        /// Hauteur.
+        hauteur: f32,
+    },
+}
+
+/// Ordonnée à laquelle commence la première entrée d'une page.
+const Y_ENTREES_DEBUT_TOTP: f32 = 340.0;
+/// Hauteur réservée à chaque entrée (code QR, marge comprise).
+const HAUTEUR_LIGNE_TOTP: f32 = 170.0;
+/// Côté du code QR d'une entrée — plus petit que celui du kit de récupération
+/// (`280.0`) : une page en affiche plusieurs, pas un seul.
+const QR_COTE_TOTP: f32 = 130.0;
+
+/// Contenu d'un feuillet d'export TOTP, prêt à être paginé et dessiné.
+///
+/// À la différence de [`Contenu`], porte un nombre variable d'entrées : zéro
+/// filtré en amont par l'appelant (`docs/totp-export-spec.md` §2 point 3, où
+/// c'est un message clair et pas une fenêtre qui sort), et potentiellement
+/// plusieurs dizaines. Chaque entrée porte son propre code QR.
+pub struct ContenuTotp {
+    /// Texte d'avertissement (`docs/totp-export-spec.md` §6), déjà mis en
+    /// forme : il nomme le nombre d'entrées, donc ne peut pas être une
+    /// constante.
+    pub avertissement: Vec<String>,
+    /// Titre et code QR de chaque entrée, dans l'ordre d'affichage.
+    pub entrees: Vec<(String, QrMatrix)>,
+}
+
+impl ContenuTotp {
+    /// Met en forme l'avertissement à partir du nombre d'entrées fourni, et
+    /// assemble le contenu.
+    pub fn etablir(entrees: Vec<(String, QrMatrix)>) -> Self {
+        let n = entrees.len();
+        let s = if n == 1 { "" } else { "s" };
+        let avertissement = vec![
+            format!("Ce feuillet porte {n} secret{s} d'authentification à deux facteurs."),
+            format!(
+                "Qui le lit ou le photographie peut se faire passer pour vous sur {n} \
+                 service{s}."
+            ),
+        ];
+        Self {
+            avertissement,
+            entrees,
+        }
+    }
+}
+
+/// Nombre d'entrées affichées par page.
+///
+/// Calculé à partir de l'espace utile sous l'avertissement, avec la même
+/// philosophie que le reste du module : une constante lisible plutôt qu'un
+/// moteur de mise en page, vérifiée par un test qui refuse tout débordement.
+pub fn entrees_par_page_totp() -> usize {
+    (((HAUTEUR_UNITES - MARGE - Y_ENTREES_DEBUT_TOTP) / HAUTEUR_LIGNE_TOTP).floor() as usize).max(1)
+}
+
+/// Nombre de pages qu'exige ce contenu. Zéro entrée : zéro page — c'est
+/// l'appelant qui décide alors de ne montrer aucune fenêtre
+/// (`docs/totp-export-spec.md` §2 point 3), cette fonction ne fait
+/// qu'exposer le compte.
+pub fn nombre_de_pages_totp(contenu: &ContenuTotp) -> usize {
+    let n = contenu.entrees.len();
+    if n == 0 {
+        return 0;
+    }
+    n.div_ceil(entrees_par_page_totp())
+}
+
+/// Tronque `texte` s'il dépasserait `largeur_max` unités dans `style`, pour
+/// qu'aucun titre d'entrée — un champ libre, jamais borné en longueur côté
+/// coffre — ne puisse faire sortir un élément du cadre. Emprunté quand il
+/// tient, recopié avec une ellipse sinon.
+fn tronquer_pour_largeur(texte: &str, style: Style, largeur_max: f32) -> Cow<'_, str> {
+    let avance = style.taille() * style.avance_max();
+    if avance <= 0.0 {
+        return Cow::Borrowed(texte);
+    }
+    let max_chars = ((largeur_max / avance).floor() as usize).max(1);
+    if texte.chars().count() <= max_chars {
+        return Cow::Borrowed(texte);
+    }
+    let garder = max_chars.saturating_sub(1).max(1);
+    let mut tronque: String = texte.chars().take(garder).collect();
+    tronque.push('…');
+    Cow::Owned(tronque)
+}
+
+/// Place les éléments d'une page d'export TOTP, `page` étant son index
+/// **zéro-based**. Un index hors bornes rend une page sans entrée plutôt que
+/// de paniquer : ce code peut être appelé depuis un `WNDPROC`
+/// (`docs/design.md` §8).
+pub fn elements_totp(contenu: &ContenuTotp, page: usize) -> Vec<ElementExport<'_>> {
+    let mut sortie = Vec::new();
+    let gauche = MARGE + 24.0;
+    let utile = LARGEUR_UNITES - 2.0 * gauche;
+    let bord_droit = LARGEUR_UNITES - MARGE;
+
+    let par_page = entrees_par_page_totp();
+    let total_pages = nombre_de_pages_totp(contenu).max(1);
+
+    sortie.push(ElementExport::Cadre {
+        x: MARGE,
+        y: MARGE,
+        largeur: LARGEUR_UNITES - 2.0 * MARGE,
+        hauteur: HAUTEUR_UNITES - 2.0 * MARGE,
+    });
+
+    sortie.push(ElementExport::Texte {
+        style: Style::Titre,
+        x: gauche,
+        y: 100.0,
+        texte: Cow::Borrowed("SidVault — export TOTP"),
+    });
+    let numero_page = format!(
+        "page {}/{}",
+        page.saturating_add(1).min(total_pages),
+        total_pages
+    );
+    let numero_page =
+        tronquer_pour_largeur(&numero_page, Style::Petit, bord_droit - (gauche + 680.0))
+            .into_owned();
+    sortie.push(ElementExport::Texte {
+        style: Style::Petit,
+        x: gauche + 680.0,
+        y: 106.0,
+        texte: Cow::Owned(numero_page),
+    });
+    sortie.push(ElementExport::Filet {
+        x: gauche,
+        y: 162.0,
+        largeur: utile,
+    });
+
+    let mut y = 200.0;
+    for ligne in &contenu.avertissement {
+        let ligne = tronquer_pour_largeur(ligne, Style::Corps, bord_droit - gauche);
+        sortie.push(ElementExport::Texte {
+            style: Style::Corps,
+            x: gauche,
+            y,
+            texte: Cow::Owned(ligne.into_owned()),
+        });
+        y += 26.0;
+    }
+
+    let debut = page.saturating_mul(par_page).min(contenu.entrees.len());
+    let fin = debut.saturating_add(par_page).min(contenu.entrees.len());
+    let entrees_page = contenu.entrees.get(debut..fin).unwrap_or(&[]);
+
+    let colonne_titre = gauche + QR_COTE_TOTP + 30.0;
+    let largeur_titre = bord_droit - colonne_titre;
+    let mut y = Y_ENTREES_DEBUT_TOTP;
+    for (titre, qr) in entrees_page {
+        sortie.push(ElementExport::Qr {
+            x: gauche,
+            y,
+            cote: QR_COTE_TOTP,
+            matrice: qr,
+        });
+        sortie.push(ElementExport::Texte {
+            style: Style::Section,
+            x: colonne_titre,
+            y: y + QR_COTE_TOTP / 2.0 - 12.0,
+            texte: tronquer_pour_largeur(titre, Style::Section, largeur_titre),
+        });
+        y += HAUTEUR_LIGNE_TOTP;
+    }
+
+    sortie
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -599,5 +846,124 @@ mod tests {
         assert_eq!(Style::Corps.police(), "Segoe UI");
         assert!(Style::Cle.gras());
         assert!(!Style::Corps.gras());
+    }
+
+    // -----------------------------------------------------------------------
+    // Export TOTP — pagination (`docs/totp-export-spec.md` §7)
+    // -----------------------------------------------------------------------
+
+    fn contenu_totp_de_test(n: usize) -> ContenuTotp {
+        let entrees = (0..n)
+            .map(|i| {
+                // Un titre volontairement démesuré une fois sur trois : un
+                // titre d'entrée n'est jamais borné en longueur côté coffre,
+                // et c'est précisément le genre d'entrée qui ferait déborder
+                // la page si `tronquer_pour_largeur` ne la protégeait pas.
+                let titre = if i % 3 == 0 {
+                    format!("Entrée {i} — {}", "x".repeat(200))
+                } else {
+                    format!("Entrée {i}")
+                };
+                let uri = format!(
+                    "otpauth://totp/{titre}?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA1&digits=6&period=30",
+                );
+                let qr = super::super::qr::encoder_texte(&uri).unwrap();
+                (titre, qr)
+            })
+            .collect();
+        ContenuTotp::etablir(entrees)
+    }
+
+    #[test]
+    fn une_page_sans_entree_ne_pagine_pas() {
+        let contenu = contenu_totp_de_test(0);
+        assert_eq!(nombre_de_pages_totp(&contenu), 0);
+        assert!(contenu.entrees.is_empty());
+    }
+
+    #[test]
+    fn aucun_element_totp_ne_sort_de_la_page_a_toutes_les_tailles() {
+        for n in [0usize, 1, 2, 7, 23, 47] {
+            let contenu = contenu_totp_de_test(n);
+            let total_pages = nombre_de_pages_totp(&contenu);
+            for page in 0..total_pages {
+                let elements = elements_totp(&contenu, page);
+                assert!(!elements.is_empty(), "page {page} vide pour {n} entrées");
+                for element in &elements {
+                    match element {
+                        ElementExport::Texte { x, y, style, texte } => {
+                            assert!(*x >= MARGE, "texte trop à gauche ({n} entrées) : {texte}");
+                            assert!(
+                                *y + style.taille() <= HAUTEUR_UNITES - MARGE,
+                                "texte sous le bas de page ({n} entrées) : {texte}"
+                            );
+                            let largeur =
+                                texte.chars().count() as f32 * style.taille() * style.avance_max();
+                            assert!(
+                                *x + largeur <= LARGEUR_UNITES - MARGE,
+                                "« {texte} » déborde à droite ({n} entrées, page {page})"
+                            );
+                        }
+                        ElementExport::Qr { x, y, cote, .. } => {
+                            assert!(*x >= MARGE && *x + *cote <= LARGEUR_UNITES - MARGE);
+                            assert!(*y >= MARGE && *y + *cote <= HAUTEUR_UNITES - MARGE);
+                        }
+                        ElementExport::Filet { x, largeur, .. } => {
+                            assert!(*x + *largeur <= LARGEUR_UNITES - MARGE);
+                        }
+                        ElementExport::Cadre {
+                            x,
+                            y,
+                            largeur,
+                            hauteur,
+                        } => {
+                            assert!(*x + *largeur <= LARGEUR_UNITES);
+                            assert!(*y + *hauteur <= HAUTEUR_UNITES);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn toutes_les_entrees_apparaissent_reparties_sur_les_pages() {
+        let n = 23;
+        let contenu = contenu_totp_de_test(n);
+        let total_pages = nombre_de_pages_totp(&contenu);
+        assert!(
+            total_pages >= 2,
+            "23 entrées devraient tenir sur plusieurs pages"
+        );
+        let mut vus = 0usize;
+        for page in 0..total_pages {
+            let elements = elements_totp(&contenu, page);
+            let qrs = elements
+                .iter()
+                .filter(|e| matches!(e, ElementExport::Qr { .. }))
+                .count();
+            assert!(qrs > 0, "page {page} sans aucune entrée");
+            vus += qrs;
+        }
+        assert_eq!(vus, n, "toutes les entrées doivent apparaître une fois");
+    }
+
+    #[test]
+    fn un_index_de_page_hors_bornes_ne_panique_pas_et_ne_rend_aucune_entree() {
+        let contenu = contenu_totp_de_test(3);
+        let elements = elements_totp(&contenu, 999);
+        assert!(!elements
+            .iter()
+            .any(|e| matches!(e, ElementExport::Qr { .. })));
+    }
+
+    #[test]
+    fn le_numero_de_page_apparait_dans_les_elements() {
+        let contenu = contenu_totp_de_test(1);
+        let elements = elements_totp(&contenu, 0);
+        assert!(elements.iter().any(|e| matches!(
+            e,
+            ElementExport::Texte { texte, .. } if texte.contains("page 1/1")
+        )));
     }
 }

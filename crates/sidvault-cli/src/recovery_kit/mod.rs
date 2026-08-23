@@ -73,6 +73,7 @@ pub mod draw;
 pub mod qr;
 pub mod sheet;
 pub mod window;
+pub mod window_totp;
 
 #[cfg(feature = "devtest")]
 pub mod devtest;
@@ -84,6 +85,7 @@ use crate::errors::CliError;
 use crate::time_fmt;
 
 pub use window::{afficher, KitHandle, KitOutcome};
+pub use window_totp::afficher_export;
 
 /// Nombre de groupes de la clé de récupération par ligne imprimée.
 const GROUPES_PAR_LIGNE: usize = 4;
