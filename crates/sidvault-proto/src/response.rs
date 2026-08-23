@@ -110,6 +110,51 @@ pub struct StatusInfo {
     pub vault_present: bool,
 }
 
+/// Rapport d'une entrée à l'origine déclarée par un client `Browser` sur
+/// `ListEntries` (`crate::message::ListArgs::origin`), quand il en a déclaré
+/// une.
+///
+/// # Pourquoi ce tri a lieu chez l'agent, et pas dans l'extension
+///
+/// `docs/extension.md` §12 documentait ceci comme un écart connu, délibéré et
+/// non résolu : `ListArgs` n'avait pas de champ d'origine, l'agent rendait
+/// donc toujours les métadonnées de **tout** le coffre à la classe `Browser`,
+/// qui triait elle-même côté extension
+/// (`extension/src/commun/origine.js::classerEntrees`). Un défaut dans ce tri
+/// n'aurait jamais livré de secret — `EntrySummary` n'en porte pas — mais
+/// l'inventaire complet du coffre, titres, noms d'utilisateur et URLs
+/// compris, atteignait déjà à chaque ouverture de la fenêtre le composant le
+/// moins fiable du système. Le calcul vit maintenant chez l'agent
+/// (`sidvault_agent::actor::handle_list_entries`), qui seul détient le
+/// coffre, exactement comme `docs/design.md` §7.1 l'exige déjà pour un
+/// remplissage.
+///
+/// # `Exact` et `Neighbor` ne sont jamais tous les deux vrais pour la même entrée
+///
+/// Une entrée dont au moins une URL correspond **exactement** à l'origine
+/// déclarée reçoit `Exact`, même si une autre de ses URLs serait par ailleurs
+/// voisine. `Neighbor` ne s'applique qu'aux entrées qu'aucune URL n'égale
+/// exactement, mais dont au moins une a un rapport de suffixe d'étiquette
+/// avec l'hôte déclaré (`sidvault_agent::origin::est_voisine`) — jamais une
+/// Public Suffix List, jamais un domaine enregistrable : voir cette fonction
+/// pour le détail de la règle et son adversaire assumé.
+///
+/// # Ce que `Neighbor` n'autorise pas
+///
+/// **Rien.** Ce n'est pas ce que `FillCredential` ou `TotpCode` consultent
+/// pour décider d'un remplissage — celui-ci reste exact uniquement
+/// (`sidvault_agent::origin::verdict`, qui n'appelle jamais `est_voisine`).
+/// C'est une indication d'affichage seule, destinée à un panier « entrées
+/// voisines, non proposées » côté extension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OriginMatch {
+    /// Au moins une URL de l'entrée a exactement l'origine déclarée.
+    Exact,
+    /// Aucune URL n'égale exactement l'origine déclarée, mais au moins une a
+    /// un hôte apparenté (`sidvault_agent::origin::est_voisine`).
+    Neighbor,
+}
+
 /// Métadonnées d'une entrée. **Ne contient jamais de secret.**
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntrySummary {
@@ -151,6 +196,24 @@ pub struct EntrySummary {
     /// champs s'ajoutent ici — et **pas** en dupliquant `RevealTotpConfig` en un
     /// message « paramètres seuls », qui devrait alors être retiré du protocole.
     pub has_totp: bool,
+    /// Rapport de cette entrée à l'origine déclarée sur `ListEntries`
+    /// (`crate::message::ListArgs::origin`), voir [`OriginMatch`].
+    ///
+    /// `#[serde(default)]` par la même nécessité de compatibilité que
+    /// [`RevealedSecret::username`] : un agent compilé avant ce champ ne
+    /// l'émet pas, et un client compilé avant lui doit continuer à décoder ce
+    /// qu'il reçoit sans lui.
+    ///
+    /// **`None` dans tous les cas sauf un.** Aucune origine déclarée
+    /// (`ListArgs::origin` vide — le cas normal de `Terminal`, de `Renderer`,
+    /// et de `Browser` sur un onglet non remplissable), classe autre que
+    /// `Browser`, ou construction par l'un des nombreux sites qui bâtissent
+    /// cette structure par littéral et ne calculent pas cette valeur : seul
+    /// `sidvault-agent`, à la construction de la réponse à `ListEntries`
+    /// (`sidvault_agent::actor::handle_list_entries`), la renseigne à autre
+    /// chose que `None`.
+    #[serde(default)]
+    pub origin_match: Option<OriginMatch>,
 }
 
 /// Métadonnées d'un keyslot. Ne porte **jamais** `wrapped`, `salt` ni
@@ -442,6 +505,64 @@ mod tests {
         assert_eq!(relu.field, SecretField::Password);
         assert_eq!(relu.username, None);
         assert!(relu.value == SecretText::new("mot-de-passe".to_owned()));
+    }
+
+    /// Même exigence de compatibilité que pour `RevealedSecret::username`,
+    /// appliquée à `EntrySummary::origin_match` : un agent d'avant ce champ ne
+    /// l'écrit pas, et l'ancien tampon doit encore se décoder ici, avec
+    /// `origin_match` à `None` plutôt qu'une erreur de décodage.
+    #[test]
+    fn une_entree_ecrite_sans_rapport_d_origine_se_decode_encore() {
+        let mut carte = Vec::new();
+        ciborium::into_writer(
+            &ciborium::Value::Map(vec![
+                (
+                    ciborium::Value::Text("id".to_owned()),
+                    ciborium::Value::Text("0102030405060708090a0b0c0d0e0f10".to_owned()),
+                ),
+                (
+                    ciborium::Value::Text("kind".to_owned()),
+                    ciborium::Value::Text("Login".to_owned()),
+                ),
+                (
+                    ciborium::Value::Text("title".to_owned()),
+                    ciborium::Value::Text("Banque".to_owned()),
+                ),
+                (
+                    ciborium::Value::Text("username".to_owned()),
+                    ciborium::Value::Null,
+                ),
+                (
+                    ciborium::Value::Text("urls".to_owned()),
+                    ciborium::Value::Array(vec![]),
+                ),
+                (
+                    ciborium::Value::Text("folder".to_owned()),
+                    ciborium::Value::Null,
+                ),
+                (
+                    ciborium::Value::Text("tags".to_owned()),
+                    ciborium::Value::Array(vec![]),
+                ),
+                (
+                    ciborium::Value::Text("created_at".to_owned()),
+                    ciborium::Value::Integer(0.into()),
+                ),
+                (
+                    ciborium::Value::Text("updated_at".to_owned()),
+                    ciborium::Value::Integer(0.into()),
+                ),
+                (
+                    ciborium::Value::Text("has_totp".to_owned()),
+                    ciborium::Value::Bool(false),
+                ),
+            ]),
+            &mut carte,
+        )
+        .unwrap();
+
+        let relu: EntrySummary = ciborium::from_reader(&carte[..]).unwrap();
+        assert_eq!(relu.origin_match, None);
     }
 
     /// Les champs secrets s'encodent par **nom** de variante : ajouter

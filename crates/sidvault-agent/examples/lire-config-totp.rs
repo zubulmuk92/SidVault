@@ -95,6 +95,7 @@ fn main() -> std::process::ExitCode {
                 folder: None,
                 tag: None,
                 search: None,
+                origin: String::new(),
             }),
             "config" => match morceaux.next() {
                 Some(id) => Request::RevealTotpConfig(RevealTotpArgs {

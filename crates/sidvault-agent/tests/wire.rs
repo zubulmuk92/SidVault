@@ -23,7 +23,7 @@ use sidvault_proto::codec::{encode_frame, DecodedFrame, FrameDecoder, EVENT_CORR
 use sidvault_proto::message::{
     EntryDraft, EntrySecretDraft, HelloArgs, ListArgs, RevealArgs, RevealReason, UnlockArgs,
 };
-use sidvault_proto::response::{EntryKindWire, SecretField};
+use sidvault_proto::response::{EntryKindWire, EntrySummary, OriginMatch, SecretField};
 use sidvault_proto::{
     ErrorKind, Event, ManifestMode, Request, Response, SecretBlob, SecretText, TrustClass,
     VaultState, PROTOCOL_VERSION,
@@ -329,6 +329,7 @@ async fn p3_tout_message_exigeant_le_deverrouillage_repond_pareil_dans_les_etats
             folder: None,
             tag: None,
             search: None,
+            origin: String::new(),
         }),
         Request::ListKeyslots,
         Request::RevealSecret(RevealArgs {
@@ -564,6 +565,7 @@ async fn un_renderer_deverrouille_par_la_fenetre_native_sans_porter_d_identifian
                 folder: None,
                 tag: None,
                 search: None,
+                origin: String::new(),
             }))
             .await,
         Response::Entries(Vec::new())
@@ -1324,5 +1326,238 @@ async fn une_entree_sans_generateur_se_distingue_d_un_refus_d_origine() {
             .call(&code_totp("https://github.com", "pas-un-identifiant"))
             .await,
         Response::Error(ErrorKind::EntryNotFound)
+    );
+}
+
+/* ------------------------------------------------------------------ *
+ * `ListEntries` : tri par origine (`docs/extension.md` §12, résolu)
+ * ------------------------------------------------------------------ */
+
+/// Crée une entrée avec dossier et étiquettes facultatifs, pour les tests de
+/// tri par origine sur `ListEntries`. Déverrouille au besoin, comme
+/// `preparer_une_entree_avec_generateur`, dont c'est une variante qui expose
+/// en plus `folder` et `tags`.
+async fn preparer_une_entree_rangee(
+    handle: &actor::ActorHandle,
+    titre: &str,
+    urls: &[&str],
+    folder: Option<&str>,
+    tags: &[&str],
+) -> String {
+    let mut terminal = connecter(handle.clone(), TrustClass::Terminal).await;
+    assert_eq!(
+        terminal
+            .call(&Request::Unlock(UnlockArgs {
+                master_password: SecretText::new(String::from_utf8(MDP.to_vec()).unwrap()),
+                keyfile: SecretBlob::new(KEYFILE.to_vec()),
+            }))
+            .await,
+        Response::Unlocked
+    );
+
+    let sauvegarde = terminal
+        .call(&Request::CreateEntry(EntryDraft {
+            id: None,
+            kind: EntryKindWire::Login,
+            title: titre.to_owned(),
+            username: None,
+            urls: urls.iter().map(|u| (*u).to_owned()).collect(),
+            folder: folder.map(|f| f.to_owned()),
+            tags: tags.iter().map(|t| (*t).to_owned()).collect(),
+            secret: EntrySecretDraft {
+                password: Some(SecretText::new("s3cr3t".to_owned())),
+                note: None,
+                totp: None,
+            },
+        }))
+        .await;
+    match sauvegarde {
+        Response::EntrySaved { id } => id,
+        autre => panic!("réponse inattendue à la création : {autre:?}"),
+    }
+}
+
+/// `ListEntries` déclarant `origine`, sans filtre `folder`/`tag`/`search`.
+fn lister(origine: &str) -> Request {
+    Request::ListEntries(ListArgs {
+        folder: None,
+        tag: None,
+        search: None,
+        origin: origine.to_owned(),
+    })
+}
+
+fn entree_par_id<'a>(entrees: &'a [EntrySummary], id: &str) -> &'a EntrySummary {
+    entrees
+        .iter()
+        .find(|e| e.id == id)
+        .unwrap_or_else(|| panic!("entrée {id} absente du résultat : {entrees:?}"))
+}
+
+/// **Le scénario central** : un client `Browser` qui déclare une origine ne
+/// reçoit que les entrées exactes et voisines, correctement étiquetées — et
+/// aucune autre, alors qu'un `Terminal` ou un `Renderer` recevrait le coffre
+/// entier pour le même appel sans origine (voir le test symétrique plus bas).
+#[tokio::test]
+async fn browser_avec_origine_declaree_ne_recoit_que_les_entrees_exactes_et_voisines() {
+    let dir = tempfile::tempdir().unwrap();
+    ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+    let handle = spawn_actor(dir.path());
+
+    let exacte =
+        preparer_une_entree_rangee(&handle, "Exemple", &["https://exemple.fr"], None, &[]).await;
+    let voisine = preparer_une_entree_rangee(
+        &handle,
+        "Guichet",
+        &["https://guichet.exemple.fr"],
+        None,
+        &[],
+    )
+    .await;
+    let sans_rapport =
+        preparer_une_entree_rangee(&handle, "Autre", &["https://autre.test"], None, &[]).await;
+
+    let mut navigateur = connecter(handle.clone(), TrustClass::Browser).await;
+    let entrees = match navigateur.call(&lister("https://exemple.fr")).await {
+        Response::Entries(e) => e,
+        autre => panic!("réponse inattendue : {autre:?}"),
+    };
+
+    assert_eq!(
+        entrees.len(),
+        2,
+        "seules l'entrée exacte et la voisine doivent apparaître : {entrees:?}"
+    );
+    let ids: std::collections::BTreeSet<_> = entrees.iter().map(|e| e.id.clone()).collect();
+    assert!(ids.contains(&exacte));
+    assert!(ids.contains(&voisine));
+    assert!(!ids.contains(&sans_rapport));
+
+    assert_eq!(
+        entree_par_id(&entrees, &exacte).origin_match,
+        Some(OriginMatch::Exact)
+    );
+    assert_eq!(
+        entree_par_id(&entrees, &voisine).origin_match,
+        Some(OriginMatch::Neighbor)
+    );
+}
+
+/// Le tri par origine se combine avec `folder` : les deux filtres
+/// s'appliquent ensemble, jamais l'un au détriment de l'autre.
+#[tokio::test]
+async fn le_tri_par_origine_compose_avec_les_filtres_existants() {
+    let dir = tempfile::tempdir().unwrap();
+    ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+    let handle = spawn_actor(dir.path());
+
+    let dans_le_dossier = preparer_une_entree_rangee(
+        &handle,
+        "Banque pro",
+        &["https://exemple.fr"],
+        Some("Finance"),
+        &[],
+    )
+    .await;
+    let hors_dossier = preparer_une_entree_rangee(
+        &handle,
+        "Banque perso",
+        &["https://exemple.fr"],
+        Some("Perso"),
+        &[],
+    )
+    .await;
+
+    let mut navigateur = connecter(handle.clone(), TrustClass::Browser).await;
+    let entrees = match navigateur
+        .call(&Request::ListEntries(ListArgs {
+            folder: Some("Finance".to_owned()),
+            tag: None,
+            search: None,
+            origin: "https://exemple.fr".to_owned(),
+        }))
+        .await
+    {
+        Response::Entries(e) => e,
+        autre => panic!("réponse inattendue : {autre:?}"),
+    };
+
+    assert_eq!(entrees.len(), 1, "{entrees:?}");
+    assert_eq!(entrees[0].id, dans_le_dossier);
+    let _ = hors_dossier;
+}
+
+/// Une classe qui n'a pas de page — `Terminal`, `Renderer` — est refusée dès
+/// qu'elle déclare une origine sur `ListEntries`, comme pour `TotpCode`. La
+/// même origine, envoyée par `Browser`, est en revanche servie.
+#[tokio::test]
+async fn list_entries_refuse_une_origine_declaree_par_terminal_ou_renderer() {
+    let dir = tempfile::tempdir().unwrap();
+    ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+    let handle = spawn_actor(dir.path());
+    preparer_une_entree_rangee(&handle, "Exemple", &["https://exemple.fr"], None, &[]).await;
+
+    for classe in [TrustClass::Terminal, TrustClass::Renderer] {
+        let mut client = connecter(handle.clone(), classe).await;
+        assert_eq!(
+            client.call(&lister("https://exemple.fr")).await,
+            Response::Error(ErrorKind::ClientNotAllowed),
+            "{classe:?}"
+        );
+    }
+
+    let mut navigateur = connecter(handle.clone(), TrustClass::Browser).await;
+    assert!(matches!(
+        navigateur.call(&lister("https://exemple.fr")).await,
+        Response::Entries(_)
+    ));
+}
+
+/// Sans origine déclarée, `ListEntries` reste **exactement** le comportement
+/// livré jusqu'ici, pour les trois classes : le coffre entier, et
+/// `origin_match` toujours `None`.
+#[tokio::test]
+async fn une_origine_absente_laisse_list_entries_inchange_pour_les_trois_classes() {
+    let dir = tempfile::tempdir().unwrap();
+    ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+    let handle = spawn_actor(dir.path());
+    let id = preparer_une_entree_rangee(
+        &handle,
+        "Exemple",
+        &["https://exemple.fr", "https://autre.test"],
+        None,
+        &[],
+    )
+    .await;
+
+    for classe in TrustClass::ALL {
+        let mut client = connecter(handle.clone(), classe).await;
+        let entrees = match client.call(&lister("")).await {
+            Response::Entries(e) => e,
+            autre => panic!("réponse inattendue pour {classe:?} : {autre:?}"),
+        };
+        assert_eq!(entrees.len(), 1, "{classe:?}");
+        assert_eq!(entrees[0].id, id, "{classe:?}");
+        assert_eq!(
+            entrees[0].origin_match, None,
+            "{classe:?} : jamais de rapport d'origine sans origine déclarée"
+        );
+    }
+}
+
+/// Une origine déclarée mais illisible ne doit **jamais** élargir le résultat
+/// au coffre entier : c'est exactement le défaut que ce champ existe pour
+/// fermer, et le traiter comme « aucune restriction » y reviendrait.
+#[tokio::test]
+async fn une_origine_illisible_ne_rend_jamais_le_coffre_entier() {
+    let dir = tempfile::tempdir().unwrap();
+    ecrire_un_coffre(&VaultPaths::at_root(dir.path().to_path_buf()));
+    let handle = spawn_actor(dir.path());
+    preparer_une_entree_rangee(&handle, "Exemple", &["https://exemple.fr"], None, &[]).await;
+
+    let mut navigateur = connecter(handle.clone(), TrustClass::Browser).await;
+    assert_eq!(
+        navigateur.call(&lister("pas-une-origine")).await,
+        Response::Entries(Vec::new())
     );
 }

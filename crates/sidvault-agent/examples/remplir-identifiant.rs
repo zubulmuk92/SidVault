@@ -104,6 +104,7 @@ fn main() -> std::process::ExitCode {
                 folder: None,
                 tag: None,
                 search: None,
+                origin: String::new(),
             }),
             "reveal" => match morceaux.next() {
                 Some(id) => Request::RevealSecret(RevealArgs {

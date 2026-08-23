@@ -86,14 +86,36 @@ function transportActif() {
  * Champs de `ListEntries`, tels que `sidvault_proto::message::ListArgs` les
  * définit — et **aucun de plus**.
  *
- * Il n'y a délibérément pas de champ d'origine : le message n'en a pas, et en
- * inventer un que le relais devrait ignorer serait un faux contrat. Conséquence
- * assumée et documentée en docs/extension.md §3 : l'agent renvoie les
- * métadonnées de tout le coffre, et le tri par origine a lieu dans l'extension.
- * Un champ `origin` côté agent réduirait ce que la classe la moins fiable du
- * système reçoit, et c'est demandé là-bas plutôt que simulé ici.
+ * ~~Il n'y a délibérément pas de champ d'origine : le message n'en a pas, et
+ * en inventer un que le relais devrait ignorer serait un faux contrat.
+ * Conséquence assumée et documentée en docs/extension.md §3 : l'agent
+ * renvoie les métadonnées de tout le coffre, et le tri par origine a lieu
+ * dans l'extension. Un champ `origin` côté agent réduirait ce que la classe
+ * la moins fiable du système reçoit, et c'est demandé là-bas plutôt que
+ * simulé ici.~~ **Fait** : `ListArgs` porte maintenant `origin`
+ * (`crates/sidvault-proto/src/message.rs`), et c'est l'agent qui filtre
+ * (`crates/sidvault-agent/src/actor.rs::handle_list_entries`,
+ * `crates/sidvault-agent/src/origin.rs::est_voisine`), avant que la classe
+ * `Browser` ne voie quoi que ce soit — voir `docs/extension.md` §12. Ce
+ * n'était plus une constante figée que ce changement pouvait laisser telle
+ * quelle : l'origine varie par onglet, donc `ARGS_LISTE` devient une fonction
+ * qui la reçoit.
+ *
+ * `origine` peut être `null` — page non remplissable, origine indisponible —
+ * auquel cas la chaîne vide part sur le fil, ce que `ListArgs::origin`
+ * interprète comme « non déclarée » : l'agent rend alors tout le coffre,
+ * exactement le comportement d'avant ce champ. `classerEntrees` continue par
+ * ailleurs de trier ce que l'agent renvoie, ce qui reste correct que l'agent
+ * ait déjà filtré ou non — voir la note dans son en-tête.
  */
-const ARGS_LISTE = Object.freeze({ folder: null, tag: null, search: null });
+function argsListe(origine) {
+  return {
+    folder: null,
+    tag: null,
+    search: null,
+    origin: typeof origine === "string" ? origine : "",
+  };
+}
 
 /**
  * Envoie une requête au relais et normalise l'échec.
@@ -241,7 +263,7 @@ async function etatComplet(demande) {
 
   if (etat !== ETATS.deverrouille || !examen.remplissable) return resultat;
 
-  const entrees = await demander(REQUETES.listerEntrees, ARGS_LISTE);
+  const entrees = await demander(REQUETES.listerEntrees, argsListe(examen.origine));
   if (!entrees.ok) {
     return { ...resultat, texteEchec: texteEchec(entrees.code), codeEchec: entrees.code };
   }
@@ -650,7 +672,7 @@ async function decisionPourLOrigine(origine, identifiant) {
     return { action: ACTIONS.creation, verrouille: true };
   }
 
-  const entrees = await demander(REQUETES.listerEntrees, ARGS_LISTE);
+  const entrees = await demander(REQUETES.listerEntrees, argsListe(origine));
   if (!entrees.ok) return null;
 
   const { exactes } = classerEntrees(origine, entrees.trame.entries ?? []);
@@ -829,7 +851,7 @@ async function enregistrer(message, expediteur) {
     };
   }
 
-  const entrees = await demander(REQUETES.listerEntrees, ARGS_LISTE);
+  const entrees = await demander(REQUETES.listerEntrees, argsListe(examen.origine));
   if (!entrees.ok) return { ok: false, texte: texteEchec(entrees.code) };
 
   // Le nom d'utilisateur vient de l'invite, où le propriétaire a pu le corriger —

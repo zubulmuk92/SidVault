@@ -182,6 +182,43 @@ pub struct UnlockArgs {
 }
 
 /// Champs de `ListEntries`.
+///
+/// # Pourquoi `origin`, et pourquoi si tard
+///
+/// Jusqu'ici ce message rendait toujours les métadonnées de **tout** le
+/// coffre — réduites par `folder`, `tag` et `search`, jamais par origine — et
+/// un client `Browser` triait lui-même côté extension
+/// (`extension/src/commun/origine.js::classerEntrees`). `docs/extension.md`
+/// §12 documentait cet écart comme délibéré et non résolu : rien de secret ne
+/// fuyait par ce chemin, `EntrySummary` n'en porte pas, mais l'inventaire
+/// complet du coffre — titres, noms d'utilisateur, URLs — atteignait à chaque
+/// ouverture de la fenêtre le composant le moins fiable du système
+/// (`docs/design.md` §7.1). Ce champ ferme l'écart : c'est maintenant l'agent
+/// qui filtre (`sidvault_agent::actor::handle_list_entries`), avant que la
+/// classe `Browser` ne voie quoi que ce soit.
+///
+/// # Pourquoi `#[serde(default)]`, et ce que l'absence veut dire
+///
+/// Même leçon que [`TotpArgs::origin`] et [`FillArgs::origin`] : un client
+/// compilé avant ce champ ne l'émet pas, et doit continuer à se décoder. Un
+/// champ absent donne donc la chaîne **vide**, que l'agent traite comme « non
+/// déclarée » — jamais comblée par une autre valeur, jamais interprétée comme
+/// « aucune restriction ». Pour `Terminal` et `Renderer`, qui n'ont pas de
+/// page, c'est la seule valeur honnête ; l'agent refuse une origine non vide
+/// venue d'elles, comme il le fait déjà pour `TotpCode`
+/// (`sidvault_agent::actor::handle_totp`).
+///
+/// # Pourquoi ce n'est pas un secret, ni un verdict pré-calculé
+///
+/// `origin`, ici comme sur `FillArgs` et `TotpArgs`, est un **fait** rapporté
+/// par le navigateur pour l'onglet courant — jamais une valeur calculée par un
+/// script de page (`docs/design.md` §6.2 point 3) — et non une capacité :
+/// elle ne fait que réduire ce que l'agent renvoie, elle n'ouvre l'accès à
+/// rien que la classe `Browser` n'obtenait déjà en listant tout le coffre.
+/// Et comme sur ces deux messages, il n'existe ici aucun champ où un client
+/// écrirait un tri ou un verdict déjà calculé (`docs/design.md` §7.1) : le
+/// classement — exact, voisin, ou hors de propos — est entièrement recalculé
+/// par l'agent, sur `EntrySummary::origin_match`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListArgs {
     /// Filtre sur le dossier.
@@ -190,6 +227,10 @@ pub struct ListArgs {
     pub tag: Option<String>,
     /// Recherche libre sur le titre, le nom d'utilisateur et les URLs.
     pub search: Option<String>,
+    /// Origine déclarée par le client, pour un tri côté agent. Chaîne vide :
+    /// non déclarée — jamais « aucune restriction ».
+    #[serde(default)]
+    pub origin: String,
 }
 
 /// Champs de `RevealSecret`.
@@ -586,6 +627,7 @@ mod tests {
                 folder: Some("Finance".to_owned()),
                 tag: None,
                 search: Some("banque".to_owned()),
+                origin: "https://banque.example".to_owned(),
             }),
             Request::ListKeyslots,
             Request::RevealSecret(RevealArgs {
@@ -826,6 +868,42 @@ mod tests {
         let sans = TotpArgs::without_origin("0102030405060708090a0b0c0d0e0f10".to_owned());
         assert_eq!(sans.origin, "");
         assert_eq!(sans.top_origin, "");
+    }
+
+    /// Un client compilé avant `origin` sur `ListArgs` ne l'émet pas — c'est le
+    /// cas de tous les clients livrés jusqu'ici. Le décodage doit alors rendre
+    /// une chaîne **vide**, jamais interprétée comme « aucune restriction » :
+    /// même leçon protocolaire que pour `TotpArgs` et `FillArgs`.
+    #[test]
+    fn une_origine_omise_sur_list_entries_se_decode_vide() {
+        let mut octets = Vec::new();
+        ciborium::into_writer(
+            &ciborium::Value::Map(vec![
+                (
+                    ciborium::Value::Text("folder".to_owned()),
+                    ciborium::Value::Null,
+                ),
+                (
+                    ciborium::Value::Text("tag".to_owned()),
+                    ciborium::Value::Null,
+                ),
+                (
+                    ciborium::Value::Text("search".to_owned()),
+                    ciborium::Value::Null,
+                ),
+            ]),
+            &mut octets,
+        )
+        .unwrap();
+
+        let args: ListArgs = ciborium::from_reader(&octets[..]).unwrap();
+        assert_eq!(args.folder, None);
+        assert_eq!(args.tag, None);
+        assert_eq!(args.search, None);
+        assert_eq!(
+            args.origin, "",
+            "un champ absent ne doit jamais être comblé"
+        );
     }
 
     /// `RequestUnlockWindow` ne doit porter aucun champ : son corps encodé

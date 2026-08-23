@@ -118,6 +118,10 @@ impl AgentSession {
             folder: None,
             tag: None,
             search: None,
+            // `sidvault-cli` est un client `Terminal` : aucune page dont il
+            // pourrait honnêtement déclarer l'origine (`docs/j2a-spec.md`
+            // §5.2).
+            origin: String::new(),
         });
         match self.appeler(requete)? {
             Response::Entries(entrees) => Ok(entrees),
@@ -451,6 +455,7 @@ mod tests {
             created_at: 0,
             updated_at: 0,
             has_totp: true,
+            origin_match: None,
         }];
         let resume = resume_pour_affichage(&entrees);
         assert_eq!(resume.len(), 1);

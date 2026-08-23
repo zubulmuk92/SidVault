@@ -311,6 +311,66 @@ pub fn parse_stored_url_origin(texte: &str) -> Option<Origin> {
     origine_depuis(schema, autorite)
 }
 
+/// Une origine enregistrée est-elle « voisine » d'une origine déclarée ?
+///
+/// Port de `estVoisine` (`extension/src/commun/origine.js`), à l'identique :
+/// un hôte est voisin d'un autre à la frontière d'une étiquette —
+/// `guichet.exemple.fr` est voisine de `exemple.fr`, et
+/// `exemple.fr.malveillant.net` ne l'est **pas**, parce que
+/// `malveillant.net` n'est pas un suffixe d'étiquette de `exemple.fr`, et
+/// l'inverse non plus. **Ce n'est pas un domaine enregistrable** : aucune
+/// Public Suffix List n'est consultée ici, pas plus que côté extension (voir
+/// l'écart assumé en tête de module) — `exemple.co.uk` et `autre.co.uk` ne
+/// sont donc pas voisines, alors qu'un calcul eTLD+1 les rapprocherait de
+/// `co.uk`.
+///
+/// # Ce que cette relation autorise, et ce qu'elle n'autorise pas
+///
+/// **Rien.** `ListEntries` (`sidvault_agent::actor::handle_list_entries`)
+/// s'en sert pour **montrer** à un client `Browser` qu'une entrée a un
+/// rapport visible avec la page courante, jamais pour la lui **remplir** :
+/// [`verdict`] reste seul à décider d'un remplissage, et il n'appelle jamais
+/// cette fonction — l'égalité exacte de [`Origin`], via `PartialEq`, y
+/// suffit toujours.
+///
+/// # Pourquoi elle prend deux [`Origin`] déjà analysées
+///
+/// Toute la sévérité de l'analyse — y compris l'absence, volontaire, d'un
+/// filtre HTTPS ici : contrairement à [`verdict`], `ListEntries` ne restreint
+/// pas à un schéma, puisqu'il ne s'agit que de montrer une entrée, jamais de
+/// remplir un secret — vit dans [`parse_declared_origin`] et
+/// [`parse_stored_url_origin`], une fois pour toutes. Cette fonction ne
+/// réanalyse rien : elle compare deux hôtes déjà normalisés (minuscules
+/// ASCII, sans point final), ce qui la rend aussi simple à lire que triviale
+/// à tester.
+///
+/// # Le cas d'un hôte identique mais d'un schéma ou d'un port différent
+///
+/// Compte comme voisin, pas comme égal — exactement le comportement de
+/// `estVoisine`, qui exclut de ce panier la seule origine **entièrement**
+/// égale et range tout le reste, hôte identique compris, dans « voisine » dès
+/// lors qu'il ne s'agit pas de la même origine. L'égalité complète (schéma et
+/// port compris) est une question à part, que l'appelant tranche par ailleurs
+/// — typiquement avant même d'appeler cette fonction, pour ne rapporter une
+/// entrée qu'une fois. Une entrée `http://x` ou `https://x:8443` n'est donc
+/// jamais confondue avec `https://x`, mais reste signalée comme apparentée.
+pub fn est_voisine(origine_declaree: &Origin, stockee: &Origin) -> bool {
+    hotes_apparentes(origine_declaree.host(), stockee.host())
+}
+
+/// Un hôte est-il, à la frontière d'une étiquette, un suffixe de l'autre —
+/// ou le même hôte ?
+///
+/// **Pas une comparaison de sous-chaîne.** `a.ends_with(b)` sans la frontière
+/// de point confondrait `malveillant-exemple.fr` avec un suffixe de
+/// `exemple.fr` ; le point ajouté devant le suffixe est ce qui empêche cette
+/// confusion — `exemple.fr.malveillant.net` ne se termine ni par
+/// `.exemple.fr`, ni `exemple.fr` par `.malveillant.net`, donc aucun des deux
+/// n'est voisin de l'autre.
+fn hotes_apparentes(a: &str, b: &str) -> bool {
+    a == b || a.ends_with(&format!(".{b}")) || b.ends_with(&format!(".{a}"))
+}
+
 /// Découpe `schéma://autorité<reste>`, où `<reste>` commence au premier `/`,
 /// `?` ou `#` et vaut la chaîne vide s'il n'y en a aucun.
 ///
@@ -976,6 +1036,156 @@ mod tests {
             // Le libellé qualifie la règle, jamais la valeur qui l'a
             // déclenchée : l'origine est journalisée à part, assainie.
             assert!(!libelle.contains("://"), "{libelle}");
+        }
+    }
+
+    /// Petits constructeurs pour les tests de [`est_voisine`] : ces tests-ci ne
+    /// portent que sur cette fonction, pas sur l'analyse — déjà couverte plus
+    /// haut — donc paniquer sur une origine attendue lisible fait apparaître
+    /// une erreur de test plutôt qu'un faux « pas voisine ».
+    fn origine(texte: &str) -> Origin {
+        parse_declared_origin(texte).unwrap_or_else(|| panic!("origine attendue lisible : {texte}"))
+    }
+
+    fn stockee(texte: &str) -> Origin {
+        parse_stored_url_origin(texte)
+            .unwrap_or_else(|| panic!("URL stockée attendue lisible : {texte}"))
+    }
+
+    /// **Le test qui compte pour `est_voisine`**, miroir de celui qui compte
+    /// pour [`verdict`] : la frontière d'étiquette gouverne, jamais une
+    /// sous-chaîne. Ce sont les mêmes cas que `extension/tests/origine.test.js`
+    /// couvre pour `estVoisine`, tenus ici à la même exigence — un défaut
+    /// permissif ici ferait passer pour « apparentée » une entrée qui n'a rien
+    /// à voir avec la page.
+    #[test]
+    fn la_frontiere_d_etiquette_gouverne_le_voisinage_pas_la_sous_chaine() {
+        let page = origine("https://exemple.fr");
+
+        // Un sous-domaine, dans les deux sens.
+        assert!(est_voisine(&page, &stockee("https://guichet.exemple.fr")));
+        assert!(est_voisine(
+            &origine("https://guichet.exemple.fr"),
+            &stockee("https://exemple.fr")
+        ));
+
+        // Le cœur du hameçonnage par nom de domaine : ni un nom qui engloberait
+        // `exemple.fr` comme préfixe d'un autre domaine, ni l'inverse.
+        assert!(!est_voisine(
+            &page,
+            &stockee("https://exemple.fr.malveillant.net")
+        ));
+        assert!(!est_voisine(&page, &stockee("https://malveillant.net")));
+
+        // Une simple concaténation lexicale n'est pas une frontière
+        // d'étiquette : `malveillant-exemple.fr` ne se termine pas par
+        // `.exemple.fr`.
+        assert!(!est_voisine(
+            &page,
+            &stockee("https://malveillant-exemple.fr")
+        ));
+
+        // Deux hôtes sans rapport.
+        assert!(!est_voisine(&page, &stockee("https://autre.test")));
+    }
+
+    /// Un hôte identique, sans que l'origine complète le soit (schéma ou port
+    /// différent), reste signalé comme voisin — jamais comme sans rapport.
+    /// C'est le comportement exact de `estVoisine` : seule l'égalité
+    /// **complète** est exclue de ce panier, et elle l'est par l'appelant, pas
+    /// par cette fonction (voir sa doc).
+    #[test]
+    fn un_hote_identique_a_schema_ou_port_different_reste_voisin() {
+        let page = origine("https://exemple.fr");
+        let port_different = stockee("https://exemple.fr:8443");
+        assert_ne!(
+            page, port_different,
+            "prémisse : ce cas doit être une origine différente"
+        );
+        assert!(est_voisine(&page, &port_different));
+
+        let schema_different = stockee("http://exemple.fr");
+        assert_ne!(page, schema_different);
+        assert!(est_voisine(&page, &schema_different));
+    }
+
+    /// Le port par défaut du schéma normalise à la même origine
+    /// (`origine_depuis`) : `https://exemple.fr` et `https://exemple.fr:443`
+    /// sont **égales**, pas seulement voisines. `est_voisine` ne sait comparer
+    /// que des hôtes ; deux hôtes identiques la rendent donc vraie ici aussi,
+    /// et c'est sans conséquence puisque l'appelant aura déjà classé la paire
+    /// comme exacte avant de songer à consulter cette fonction.
+    #[test]
+    fn le_port_par_defaut_ne_cree_aucune_origine_distincte() {
+        let a = origine("https://exemple.fr");
+        let b = stockee("https://exemple.fr:443");
+        assert_eq!(a, b);
+        assert!(est_voisine(&a, &b));
+    }
+
+    /// Un point final unique désigne le même nom DNS (décision 4 en tête de
+    /// module) : le voisinage n'y voit donc aucune différence de préfixe.
+    #[test]
+    fn un_point_final_unique_ne_change_rien_au_voisinage() {
+        assert!(est_voisine(
+            &origine("https://exemple.fr"),
+            &stockee("https://guichet.exemple.fr.")
+        ));
+    }
+
+    /// Une URL stockée sans schéma explicite est refusée par
+    /// `parse_stored_url_origin` avant même d'atteindre `est_voisine` : aucune
+    /// entrée de ce genre ne peut donc jamais être rapportée comme voisine,
+    /// seulement absente — la même règle, et la même raison, que pour une
+    /// correspondance exacte.
+    #[test]
+    fn une_url_stockee_sans_schema_n_est_jamais_analysable() {
+        assert_eq!(parse_stored_url_origin("exemple.fr"), None);
+        assert_eq!(parse_stored_url_origin("guichet.exemple.fr"), None);
+    }
+
+    /// Une origine exactement égale a, par construction, un hôte égal : posée
+    /// à `est_voisine`, elle rendrait donc vrai elle aussi. **C'est voulu, et
+    /// c'est à l'appelant de ne jamais poser la question** : une entrée classée
+    /// exacte ne doit jamais être reclassée voisine — le même choix que
+    /// `classerEntrees` (`extension/src/commun/origine.js`), qui écarte
+    /// `correspondExactement` avant de tenter `estVoisine`. Ce test épingle la
+    /// prémisse dont dépend cet ordre, pas le comportement de l'appelant —
+    /// voir `sidvault_agent::actor::handle_list_entries` et ses propres tests
+    /// pour la garantie que les deux catégories ne se recouvrent jamais en
+    /// pratique.
+    #[test]
+    fn une_origine_exactement_egale_serait_aussi_techniquement_voisine() {
+        let a = origine("https://exemple.fr");
+        let b = stockee("https://exemple.fr");
+        assert_eq!(a, b, "prémisse : ces deux origines sont bien égales");
+        assert!(
+            est_voisine(&a, &b),
+            "est_voisine n'exclut pas elle-même l'égalité complète — c'est le rôle de l'appelant"
+        );
+    }
+
+    /// Même discipline que pour [`verdict`] : aucune paire d'entrées, aussi
+    /// tordue soit-elle, ne doit faire paniquer `est_voisine`
+    /// (`docs/design.md` §8, `panic = "abort"`).
+    #[test]
+    fn aucune_entree_ne_fait_paniquer_est_voisine() {
+        let tordues = [
+            String::new(),
+            "https://".to_owned(),
+            "https://.".to_owned(),
+            "https://".to_owned() + &"a".repeat(4_000),
+            "https://[".to_owned() + &":".repeat(300) + "]",
+            "https://exemple.fr".to_owned(),
+        ];
+        for a in &tordues {
+            for b in &tordues {
+                if let (Some(origine_a), Some(origine_b)) =
+                    (parse_declared_origin(a), parse_stored_url_origin(b))
+                {
+                    let _ = est_voisine(&origine_a, &origine_b);
+                }
+            }
         }
     }
 }

@@ -236,6 +236,9 @@ mod tests {
             created_at: 1_787_048_130_000,
             updated_at: 1_787_048_130_000,
             has_totp: true,
+            // `sidvault-ui` est `Renderer` : jamais d'origine déclarée, donc
+            // jamais de rapport d'origine calculé par l'agent.
+            origin_match: None,
         }
     }
 
