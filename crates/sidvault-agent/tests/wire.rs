@@ -1561,3 +1561,110 @@ async fn une_origine_illisible_ne_rend_jamais_le_coffre_entier() {
         Response::Entries(Vec::new())
     );
 }
+
+/* ------------------------------------------------------------------ *
+ * `ExportVault`
+ * ------------------------------------------------------------------ */
+
+use sidvault_proto::message::ExportVaultArgs;
+
+fn exporter(destination: &std::path::Path) -> Request {
+    Request::ExportVault(ExportVaultArgs {
+        destination: destination.to_string_lossy().into_owned(),
+    })
+}
+
+/// Le cas nominal : le fichier copié est identique, à l'octet près, au
+/// fichier coffre sur disque.
+#[tokio::test]
+async fn un_terminal_exporte_le_coffre_a_l_identique() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = VaultPaths::at_root(dir.path().to_path_buf());
+    ecrire_un_coffre(&paths);
+    let source = std::fs::read(paths.vault()).unwrap();
+
+    let handle = spawn_actor(dir.path());
+    let mut terminal = connecter(handle.clone(), TrustClass::Terminal).await;
+
+    let destination = tempfile::tempdir().unwrap().path().join("copie.svault");
+    assert_eq!(terminal.call(&exporter(&destination)).await, Response::Ok);
+    assert_eq!(std::fs::read(&destination).unwrap(), source);
+}
+
+/// Copier des octets chiffrés n'exige aucune clé : l'export réussit sur un
+/// coffre **verrouillé**, ce qui est précisément la propriété que justifie
+/// `RequiredState::Any` (`crates/sidvault-proto/src/policy.rs`).
+#[tokio::test]
+async fn un_coffre_verrouille_s_exporte_quand_meme() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = VaultPaths::at_root(dir.path().to_path_buf());
+    ecrire_un_coffre(&paths);
+
+    let handle = spawn_actor(dir.path());
+    let mut terminal = connecter(handle.clone(), TrustClass::Terminal).await;
+    // Jamais de `Unlock` envoyé : le coffre reste verrouillé tout du long.
+
+    let destination = tempfile::tempdir().unwrap().path().join("copie.svault");
+    assert_eq!(terminal.call(&exporter(&destination)).await, Response::Ok);
+    assert!(destination.exists());
+}
+
+/// Un `Renderer` peut exporter, un `Browser` non.
+#[tokio::test]
+async fn export_vault_est_refuse_a_browser_mais_ouvert_a_renderer() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = VaultPaths::at_root(dir.path().to_path_buf());
+    ecrire_un_coffre(&paths);
+    let handle = spawn_actor(dir.path());
+
+    let destination_renderer = tempfile::tempdir().unwrap().path().join("copie.svault");
+    let mut renderer = connecter(handle.clone(), TrustClass::Renderer).await;
+    assert_eq!(
+        renderer.call(&exporter(&destination_renderer)).await,
+        Response::Ok
+    );
+
+    let destination_browser = tempfile::tempdir().unwrap().path().join("copie.svault");
+    let mut navigateur = connecter(handle.clone(), TrustClass::Browser).await;
+    assert_eq!(
+        navigateur.call(&exporter(&destination_browser)).await,
+        Response::Error(ErrorKind::ClientNotAllowed)
+    );
+    assert!(!destination_browser.exists());
+}
+
+/// Sans fichier coffre, l'export échoue explicitement plutôt que de créer
+/// un fichier vide ou de paniquer.
+#[tokio::test]
+async fn export_vault_sans_coffre_repond_novault() {
+    let dir = tempfile::tempdir().unwrap();
+    // Aucun `ecrire_un_coffre` : le fichier n'existe pas.
+    let handle = spawn_actor(dir.path());
+    let mut terminal = connecter(handle.clone(), TrustClass::Terminal).await;
+
+    let destination = tempfile::tempdir().unwrap().path().join("copie.svault");
+    assert_eq!(
+        terminal.call(&exporter(&destination)).await,
+        Response::Error(ErrorKind::NoVault)
+    );
+    assert!(!destination.exists());
+}
+
+/// Le contenu n'est jamais interprété : un fichier coffre volontairement
+/// corrompu s'exporte tout de même, ce qui prouve qu'aucun déchiffrement
+/// n'est tenté en chemin.
+#[tokio::test]
+async fn un_coffre_corrompu_s_exporte_quand_meme_sans_tentative_de_dechiffrement() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = VaultPaths::at_root(dir.path().to_path_buf());
+    let octets_corrompus = vec![0xFFu8; 128];
+    sidvault_agent::store::write_vault_atomically(&paths, &octets_corrompus, 1_700_000_000_000)
+        .unwrap();
+
+    let handle = spawn_actor(dir.path());
+    let mut terminal = connecter(handle.clone(), TrustClass::Terminal).await;
+
+    let destination = tempfile::tempdir().unwrap().path().join("copie.svault");
+    assert_eq!(terminal.call(&exporter(&destination)).await, Response::Ok);
+    assert_eq!(std::fs::read(&destination).unwrap(), octets_corrompus);
+}
