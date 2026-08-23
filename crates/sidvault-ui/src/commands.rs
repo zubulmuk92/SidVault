@@ -41,7 +41,7 @@ use crate::clipboard::Clipboard;
 use crate::errors::UiError;
 use crate::etat::AgentStatus;
 use crate::saisie::{self, EntryForm, PassphraseFormOptions, PasswordFormOptions};
-use crate::vue::{CopyReceipt, EntryList, EntryRow, MachineRow, SecretFieldUi, TotpRow};
+use crate::vue::{CopyReceipt, EntryList, EntryRow, MachineRow, SecretFieldUi, TotpRow, WalletRow};
 use crate::{filtre, moniteur};
 
 /// État partagé par toutes les commandes.
@@ -403,6 +403,14 @@ pub fn ouvrir_ajout_portefeuille() -> Result<bool, UiError> {
 pub fn ouvrir_revelation_portefeuille(id: String) -> Result<(), UiError> {
     lancer("sidvault", &["reveal-wallet-seed", &id, "--fenetre"])?;
     Ok(())
+}
+
+/// Portefeuilles crypto du coffre. **Jamais la phrase mnémonique** : voir
+/// `crate::vue::WalletRow`.
+#[tauri::command(async)]
+pub fn lister_portefeuilles(etat: State<'_, Etat>) -> Result<Vec<WalletRow>, UiError> {
+    let entrees = etat.liaison().list_entries()?;
+    Ok(crate::vue::portefeuilles(&entrees))
 }
 
 /// Traduit une notification du fil de surveillance en événement pour la page.

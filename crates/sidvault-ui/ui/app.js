@@ -702,14 +702,16 @@ async function tirerUnMotDePasse() {
 async function ouvrirParametres() {
   $("voile-parametres").hidden = false;
   await rafraichirMachines();
+  await rafraichirPortefeuilles();
 }
 
 function fermerParametres() {
   $("voile-parametres").hidden = true;
   // Sans ça, une réouverture ultérieure afficherait un instant les machines
-  // du coffre déverrouillé précédent, le temps que `rafraichirMachines`
-  // reçoive la vraie liste.
+  // et les portefeuilles du coffre déverrouillé précédent, le temps que
+  // `rafraichirMachines`/`rafraichirPortefeuilles` reçoivent la vraie liste.
   $("liste-machines").textContent = "";
+  $("liste-portefeuilles").textContent = "";
 }
 
 async function rafraichirMachines() {
@@ -723,6 +725,32 @@ async function rafraichirMachines() {
   for (const machine of machines) {
     const item = document.createElement("li");
     item.textContent = `Machine ${machine.label_id}`;
+    liste.append(item);
+  }
+}
+
+async function rafraichirPortefeuilles() {
+  const portefeuilles = await appeler("lister_portefeuilles");
+  if (portefeuilles === undefined) return;
+
+  const liste = $("liste-portefeuilles");
+  liste.textContent = "";
+  $("portefeuilles-vide").hidden = portefeuilles.length > 0;
+
+  for (const portefeuille of portefeuilles) {
+    const item = document.createElement("li");
+    const libelle = document.createElement("span");
+    libelle.textContent = portefeuille.address
+      ? `${portefeuille.title} — ${portefeuille.address}`
+      : portefeuille.title;
+    const boutonReveler = document.createElement("button");
+    boutonReveler.type = "button";
+    boutonReveler.className = "discret";
+    boutonReveler.textContent = "Révéler la phrase…";
+    boutonReveler.addEventListener("click", () =>
+      appeler("ouvrir_revelation_portefeuille", { id: portefeuille.id })
+    );
+    item.append(libelle, boutonReveler);
     liste.append(item);
   }
 }
@@ -789,6 +817,13 @@ function cabler() {
   $("bouton-parametres").addEventListener("click", ouvrirParametres);
   $("bouton-fermer-parametres").addEventListener("click", fermerParametres);
   $("bouton-exporter-coffre").addEventListener("click", exporterLeCoffre);
+
+  $("bouton-ajouter-portefeuille").addEventListener("click", async () => {
+    const cree = await appeler("ouvrir_ajout_portefeuille");
+    if (cree === undefined) return;
+    if (cree) annoncer("Portefeuille ajouté.");
+    await rafraichirPortefeuilles();
+  });
 
   $("bouton-nouvelle").addEventListener("click", () => ouvrirFormulaire(null));
   $("bouton-annuler").addEventListener("click", fermerFormulaire);

@@ -130,6 +130,7 @@ pub fn run() {
             commands::exporter_coffre,
             commands::ouvrir_ajout_portefeuille,
             commands::ouvrir_revelation_portefeuille,
+            commands::lister_portefeuilles,
         ])
         .setup(move |app| {
             // Le fil de surveillance apprend les verrouillages venus d'ailleurs
