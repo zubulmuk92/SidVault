@@ -367,6 +367,44 @@ pub fn exporter_coffre(etat: State<'_, Etat>, destination: String) -> Result<(),
     etat.liaison().export_vault(&destination)
 }
 
+/// Lance `programme` avec `args`, attend sa fermeture, et rend `true` si son
+/// code de sortie signale un succès.
+///
+/// Point d'extension testable : le nom du binaire est en dur (`"sidvault"`)
+/// dans les commandes publiques ci-dessous, mais un test peut appeler cette
+/// fonction avec un autre programme pour contrôler le code de sortie sans
+/// dépendre du vrai `sidvault.exe`.
+fn lancer(programme: &str, args: &[&str]) -> Result<bool, UiError> {
+    let statut = std::process::Command::new(programme)
+        .args(args)
+        .status()
+        .map_err(|e| UiError::Transport(e.to_string()))?;
+    Ok(statut.success())
+}
+
+/// Lance `sidvault add-wallet --fenetre` en sous-processus, attend sa
+/// fermeture, et rend `true` si un portefeuille a été créé.
+///
+/// Ne parle ni à l'agent ni au pipe : la fenêtre ouverte par ce
+/// sous-processus est la seule à jamais voir un mot de passe maître ou une
+/// phrase mnémonique de portefeuille (`docs/design.md` §7.1). Le résultat
+/// que cette commande apprend se limite au code de sortie du processus —
+/// jamais son contenu.
+#[tauri::command(async)]
+pub fn ouvrir_ajout_portefeuille() -> Result<bool, UiError> {
+    lancer("sidvault", &["add-wallet", "--fenetre"])
+}
+
+/// Lance `sidvault reveal-wallet-seed <id> --fenetre` en sous-processus et
+/// attend sa fermeture. `id` n'est jamais un secret (même statut qu'un
+/// identifiant d'entrée partout ailleurs dans ce protocole) — c'est la
+/// fenêtre native, jamais cette commande, qui affiche la phrase.
+#[tauri::command(async)]
+pub fn ouvrir_revelation_portefeuille(id: String) -> Result<(), UiError> {
+    lancer("sidvault", &["reveal-wallet-seed", &id, "--fenetre"])?;
+    Ok(())
+}
+
 /// Traduit une notification du fil de surveillance en événement pour la page.
 ///
 /// Vit ici, à côté des commandes, parce que c'est la même frontière : ce qui
@@ -469,5 +507,39 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(json, r#"{"kind":"etat","screen":"unlocked"}"#);
+    }
+
+    /// `lancer` traduit un code de sortie `0` en `true`, sans dépendre du
+    /// vrai `sidvault.exe` : `cmd /C exit 0` en tient lieu.
+    #[test]
+    fn un_code_de_sortie_zero_devient_vrai() {
+        let succes = lancer("cmd", &["/C", "exit", "0"]).expect("cmd doit se lancer");
+        assert!(succes);
+    }
+
+    /// Un code de sortie non nul (échec ou annulation dans la fenêtre
+    /// native) devient `false`, sans distinction de la raison précise.
+    #[test]
+    fn un_code_de_sortie_non_nul_devient_faux() {
+        let succes = lancer("cmd", &["/C", "exit", "1"]).expect("cmd doit se lancer");
+        assert!(!succes);
+    }
+
+    /// Le code d'annulation documenté pour la fenêtre native
+    /// (`CliError::FenetrePortefeuilleAnnulee`, code `2`) se traduit lui
+    /// aussi en `false`, exactement comme n'importe quel autre échec.
+    #[test]
+    fn le_code_d_annulation_devient_aussi_faux() {
+        let succes = lancer("cmd", &["/C", "exit", "2"]).expect("cmd doit se lancer");
+        assert!(!succes);
+    }
+
+    /// Un binaire introuvable est la seule vraie erreur `UiError` : c'est
+    /// l'échec du lancement lui-même, pas du sous-processus lancé.
+    #[test]
+    fn un_binaire_introuvable_devient_une_erreur_transport() {
+        let erreur = lancer("sidvault-binaire-qui-n-existe-pas", &[])
+            .expect_err("le lancement doit échouer");
+        assert!(matches!(erreur, UiError::Transport(_)));
     }
 }
