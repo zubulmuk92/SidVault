@@ -126,6 +126,7 @@ async function rafraichirEtat() {
   // volet de détail et ce qu'il montrait disparaissent.
   fermerDetail();
   fermerFormulaire();
+  fermerParametres();
   $("coffre").hidden = true;
   $("accueil").hidden = false;
 
@@ -705,6 +706,10 @@ async function ouvrirParametres() {
 
 function fermerParametres() {
   $("voile-parametres").hidden = true;
+  // Sans ça, une réouverture ultérieure afficherait un instant les machines
+  // du coffre déverrouillé précédent, le temps que `rafraichirMachines`
+  // reçoive la vraie liste.
+  $("liste-machines").textContent = "";
 }
 
 async function rafraichirMachines() {

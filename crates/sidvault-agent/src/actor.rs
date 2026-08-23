@@ -565,6 +565,16 @@ impl Actor {
         if !store::vault_exists(&self.paths) {
             return Response::Error(ErrorKind::NoVault);
         }
+        if crate::export::est_dans_la_racine_du_coffre(
+            std::path::Path::new(&args.destination),
+            &self.paths,
+        ) {
+            journal::error_correlated(
+                correlation_id,
+                "ExportVault : destination dans la racine du coffre, refusée",
+            );
+            return Response::Error(ErrorKind::Internal);
+        }
         let bytes = match store::read_vault_bytes(&self.paths) {
             Ok(bytes) => bytes,
             Err(_) => {

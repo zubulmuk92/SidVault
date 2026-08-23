@@ -492,6 +492,17 @@ pub struct DeleteArgs {
 /// transporte jamais la clé de coffre. `docs/design.md` §7.1 n'a donc rien
 /// à dire sur ce message, à la différence de `Unlock` ou d'un futur
 /// `ChangeMasterPassword`.
+///
+/// # La portée réelle de `destination`
+///
+/// `Terminal` et `Renderer` peuvent tous deux écrire, via ce message,
+/// n'importe où sur le disque où le processus agent a le droit d'écrire —
+/// borné aux octets du coffre chiffré lui-même, jamais une valeur fournie
+/// par le client. C'est une capacité d'écriture délibérément large pour un
+/// message qui ne transporte qu'un chemin, en échange de laquelle l'agent
+/// refuse toute destination qui résoudrait à l'intérieur de sa propre racine
+/// de coffre (`sidvault_agent::export::est_dans_la_racine_du_coffre`) — la
+/// seule destination qu'un export n'a jamais de raison légitime de viser.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportVaultArgs {
     /// Chemin de destination absolu, choisi par l'utilisateur.

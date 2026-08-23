@@ -1586,7 +1586,8 @@ async fn un_terminal_exporte_le_coffre_a_l_identique() {
     let handle = spawn_actor(dir.path());
     let mut terminal = connecter(handle.clone(), TrustClass::Terminal).await;
 
-    let destination = tempfile::tempdir().unwrap().path().join("copie.svault");
+    let dossier_destination = tempfile::tempdir().unwrap();
+    let destination = dossier_destination.path().join("copie.svault");
     assert_eq!(terminal.call(&exporter(&destination)).await, Response::Ok);
     assert_eq!(std::fs::read(&destination).unwrap(), source);
 }
@@ -1604,7 +1605,8 @@ async fn un_coffre_verrouille_s_exporte_quand_meme() {
     let mut terminal = connecter(handle.clone(), TrustClass::Terminal).await;
     // Jamais de `Unlock` envoyé : le coffre reste verrouillé tout du long.
 
-    let destination = tempfile::tempdir().unwrap().path().join("copie.svault");
+    let dossier_destination = tempfile::tempdir().unwrap();
+    let destination = dossier_destination.path().join("copie.svault");
     assert_eq!(terminal.call(&exporter(&destination)).await, Response::Ok);
     assert!(destination.exists());
 }
@@ -1617,14 +1619,16 @@ async fn export_vault_est_refuse_a_browser_mais_ouvert_a_renderer() {
     ecrire_un_coffre(&paths);
     let handle = spawn_actor(dir.path());
 
-    let destination_renderer = tempfile::tempdir().unwrap().path().join("copie.svault");
+    let dossier_renderer = tempfile::tempdir().unwrap();
+    let destination_renderer = dossier_renderer.path().join("copie.svault");
     let mut renderer = connecter(handle.clone(), TrustClass::Renderer).await;
     assert_eq!(
         renderer.call(&exporter(&destination_renderer)).await,
         Response::Ok
     );
 
-    let destination_browser = tempfile::tempdir().unwrap().path().join("copie.svault");
+    let dossier_browser = tempfile::tempdir().unwrap();
+    let destination_browser = dossier_browser.path().join("copie.svault");
     let mut navigateur = connecter(handle.clone(), TrustClass::Browser).await;
     assert_eq!(
         navigateur.call(&exporter(&destination_browser)).await,
@@ -1650,6 +1654,27 @@ async fn export_vault_sans_coffre_repond_novault() {
     assert!(!destination.exists());
 }
 
+/// Une destination à l'intérieur de la racine du coffre — ici le fichier
+/// `vault.svault` lui-même — est refusée plutôt qu'écrasée : un export n'a
+/// jamais de raison légitime de viser ce dossier, écrasement du coffre
+/// courant ou d'une de ses sauvegardes.
+#[tokio::test]
+async fn exporter_vers_la_racine_du_coffre_est_refuse_sans_rien_ecraser() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = VaultPaths::at_root(dir.path().to_path_buf());
+    ecrire_un_coffre(&paths);
+    let contenu_avant = std::fs::read(paths.vault()).unwrap();
+
+    let handle = spawn_actor(dir.path());
+    let mut terminal = connecter(handle.clone(), TrustClass::Terminal).await;
+
+    assert_eq!(
+        terminal.call(&exporter(&paths.vault())).await,
+        Response::Error(ErrorKind::Internal)
+    );
+    assert_eq!(std::fs::read(paths.vault()).unwrap(), contenu_avant);
+}
+
 /// Le contenu n'est jamais interprété : un fichier coffre volontairement
 /// corrompu s'exporte tout de même, ce qui prouve qu'aucun déchiffrement
 /// n'est tenté en chemin.
@@ -1664,7 +1689,8 @@ async fn un_coffre_corrompu_s_exporte_quand_meme_sans_tentative_de_dechiffrement
     let handle = spawn_actor(dir.path());
     let mut terminal = connecter(handle.clone(), TrustClass::Terminal).await;
 
-    let destination = tempfile::tempdir().unwrap().path().join("copie.svault");
+    let dossier_destination = tempfile::tempdir().unwrap();
+    let destination = dossier_destination.path().join("copie.svault");
     assert_eq!(terminal.call(&exporter(&destination)).await, Response::Ok);
     assert_eq!(std::fs::read(&destination).unwrap(), octets_corrompus);
 }
