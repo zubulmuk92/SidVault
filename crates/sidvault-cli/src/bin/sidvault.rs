@@ -66,7 +66,7 @@ use sidvault_cli::errors::CliError;
 use sidvault_cli::paths::VaultPaths;
 use sidvault_cli::{
     agent, argon2_calib, atomic_write, clipboard, commands, master_password, recovery_kit,
-    selector, terminal, time_fmt, vault_ops,
+    selector, terminal, time_fmt, vault_ops, wallet_window,
 };
 use sidvault_core::rng::OsRng;
 use sidvault_core::vault::backup::{DEFAULT_MAX_AGE_MS, DEFAULT_MAX_COUNT};
@@ -1657,7 +1657,14 @@ fn run_add(contexte: &Contexte, generer: bool, longueur: Option<usize>) -> Resul
 /// saisie — une entrée de portefeuille peut exister sans graine enregistrée.
 fn run_add_wallet(contexte: &Contexte, fenetre: bool) -> Result<(), CliError> {
     if fenetre {
-        return Err(CliError::FenetrePortefeuilleAnnulee); // provisoire : branché par une tâche ultérieure
+        let mut vault = match wallet_window::ouverture::afficher(&contexte.paths)? {
+            Some(vault) => vault,
+            None => return Err(CliError::FenetrePortefeuilleAnnulee),
+        };
+        return match wallet_window::ajout::afficher(&mut vault, &contexte.paths)? {
+            true => Ok(()),
+            false => Err(CliError::FenetrePortefeuilleAnnulee),
+        };
     }
     let mut vault = ouvrir_en_direct(contexte)?;
 
