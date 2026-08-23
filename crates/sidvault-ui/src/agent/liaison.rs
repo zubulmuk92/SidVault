@@ -25,10 +25,10 @@
 use zeroize::Zeroizing;
 
 use sidvault_proto::message::{
-    DeleteArgs, EntryDraft, GeneratePassphraseArgs, GeneratePasswordArgs, ListArgs, RevealArgs,
-    RevealReason, TotpArgs,
+    DeleteArgs, EntryDraft, ExportVaultArgs, GeneratePassphraseArgs, GeneratePasswordArgs,
+    ListArgs, RevealArgs, RevealReason, TotpArgs,
 };
-use sidvault_proto::response::{EntrySummary, SecretField, StatusInfo, TotpAnswer};
+use sidvault_proto::response::{EntrySummary, KeyslotSummary, SecretField, StatusInfo, TotpAnswer};
 use sidvault_proto::{ErrorKind, Request, Response};
 
 use crate::agent::client::AgentClient;
@@ -166,6 +166,36 @@ impl Liaison {
         match self.appeler(requete)? {
             Response::Entries(entrees) => Ok(entrees),
             autre => Err(Self::refus(autre, "ListEntries")),
+        }
+    }
+
+    /// Métadonnées de tous les keyslots — dont ceux de type `Machine`, qui
+    /// donnent la liste des machines enrôlées (`docs/design.md` §11).
+    ///
+    /// **Jamais un secret** : `KeyslotSummary` ne porte ni le sel, ni la clé
+    /// enveloppée, ni aucun matériau cryptographique — voir sa
+    /// documentation dans `sidvault_proto::response`.
+    pub fn list_keyslots(&mut self) -> Result<Vec<KeyslotSummary>, UiError> {
+        match self.appeler(Request::ListKeyslots)? {
+            Response::Keyslots(slots) => Ok(slots),
+            autre => Err(Self::refus(autre, "ListKeyslots")),
+        }
+    }
+
+    /// Copie le fichier coffre chiffré vers `destination`, choisie par
+    /// l'utilisateur via une boîte de dialogue native.
+    ///
+    /// **Jamais un secret en transit** : le fichier copié reste chiffré à
+    /// chaque étape, et cette méthode ne lit ni ne transporte son contenu —
+    /// c'est l'agent qui lit le fichier et écrit la copie
+    /// (`crates/sidvault-agent/src/actor.rs::handle_export_vault`).
+    pub fn export_vault(&mut self, destination: &str) -> Result<(), UiError> {
+        let requete = Request::ExportVault(ExportVaultArgs {
+            destination: destination.to_owned(),
+        });
+        match self.appeler(requete)? {
+            Response::Ok => Ok(()),
+            autre => Err(Self::refus(autre, "ExportVault")),
         }
     }
 
@@ -389,6 +419,8 @@ mod tests {
             RequestKind::CreateEntry,
             RequestKind::UpdateEntry,
             RequestKind::DeleteEntry,
+            RequestKind::ListKeyslots,
+            RequestKind::ExportVault,
         ] {
             assert!(
                 policy::is_allowed(kind, TrustClass::Renderer),
@@ -416,6 +448,20 @@ mod tests {
         let erreur = liaison.status().unwrap_err();
         assert_eq!(erreur, UiError::AgentAbsent, "{}", erreur.message());
         assert!(erreur.ramene_a_l_accueil());
+    }
+
+    /// Sans agent, l'export comme la liste des machines sont des refus
+    /// racontés, pas des paniques — même exigence que les autres méthodes de
+    /// ce fichier.
+    #[test]
+    fn sans_agent_l_export_et_les_machines_sont_des_refus_racontes() {
+        let mut liaison =
+            Liaison::new(r"\\.\pipe\sidvault-aucun-agent-ne-porte-ce-nom-9f2b7c1e".to_owned());
+        assert_eq!(
+            liaison.export_vault(r"D:\copie.svault").unwrap_err(),
+            UiError::AgentAbsent
+        );
+        assert_eq!(liaison.list_keyslots().unwrap_err(), UiError::AgentAbsent);
     }
 
     /// Après un échec, la liaison n'a pas gardé de connexion à moitié ouverte :
