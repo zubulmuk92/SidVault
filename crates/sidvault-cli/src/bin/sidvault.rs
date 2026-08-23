@@ -1743,8 +1743,9 @@ fn enregistrer_la_graine(
 /// terminal la conserverait indéfiniment. `--afficher` retrouve l'ancien
 /// comportement pour qui préfère recopier à la main plutôt que coller.
 /// `--fenetre` ouvre à la place une fenêtre native séparée, comme le kit de
-/// récupération (`crate::wallet_window::revelation` — pas encore branchée à
-/// ce stade du plan).
+/// récupération (`sidvault_cli::wallet_window::revelation`) : l'affichage en
+/// clair y est borné à la durée de vie de la fenêtre, là où l'historique de
+/// défilement d'une console conserverait la phrase indéfiniment.
 fn run_reveal_wallet_seed(
     contexte: &Contexte,
     selecteur: &str,
@@ -1752,7 +1753,20 @@ fn run_reveal_wallet_seed(
     fenetre: bool,
 ) -> Result<(), CliError> {
     if fenetre {
-        return Err(CliError::FenetrePortefeuilleAnnulee); // provisoire : branché par une tâche ultérieure
+        let vault = match wallet_window::ouverture::afficher(&contexte.paths)? {
+            Some(vault) => vault,
+            None => return Err(CliError::FenetrePortefeuilleAnnulee),
+        };
+        // Le sélecteur est résolu **après** l'écran d'ouverture : celui-ci ne
+        // connaît pas l'entrée visée, et il n'y a pas d'index à consulter
+        // avant que le coffre ne soit déchiffré. Un sélecteur qui ne désigne
+        // rien est donc rapporté sur le terminal, une fois la fenêtre
+        // refermée — pas dans une fenêtre qui ne saurait qu'en faire.
+        let id = selector::resolve(vault.list(), selecteur)?.id;
+        return match wallet_window::revelation::afficher(&vault, &contexte.paths, id)? {
+            true => Ok(()),
+            false => Err(CliError::FenetrePortefeuilleAnnulee),
+        };
     }
     let vault = ouvrir_en_direct(contexte)?;
     let entree = selector::resolve(vault.list(), selecteur)?;

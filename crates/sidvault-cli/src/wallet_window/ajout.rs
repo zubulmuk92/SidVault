@@ -130,7 +130,9 @@ const ID_CHAMP_GRAINE: usize = 104;
 const MAX_TITRE: usize = 256;
 const MAX_ADRESSE: usize = 256;
 const MAX_NOTE: usize = 1_024;
-const MAX_GRAINE: usize = 1_024;
+/// `pub(crate)` : [`super::revelation`] borne son propre champ de phrase à la
+/// même valeur — voir [`ETIQUETTE_GRAINE`] pour la raison de ce partage.
+pub(crate) const MAX_GRAINE: usize = 1_024;
 
 /// Disposition, en pixels de la zone client.
 const MARGE: i32 = 16;
@@ -153,9 +155,30 @@ const ETAT_CREATION: &str = "Enregistrement en cours…";
 const ETAT_CREE: &str = "Portefeuille enregistré. La phrase mnémonique est facultative : \
                          saisissez-la maintenant, ou terminez sans elle.";
 const ETAT_GRAINE_VIDE: &str = "Saisissez la phrase, ou terminez sans elle.";
-const ETAT_GRAINE_REFUSEE: &str = "Phrase refusée : 12 ou 24 mots de la liste BIP-39 anglaise, \
-                                   séparés par des espaces. Rien n'a été enregistré.";
-const ETAT_GRAINE_EN_COURS: &str = "Enregistrement de la phrase…";
+/// `pub(crate)` : voir [`ETIQUETTE_GRAINE`].
+pub(crate) const ETAT_GRAINE_REFUSEE: &str =
+    "Phrase refusée : 12 ou 24 mots de la liste BIP-39 anglaise, séparés par des espaces. \
+     Rien n'a été enregistré.";
+/// `pub(crate)` : voir [`ETIQUETTE_GRAINE`].
+pub(crate) const ETAT_GRAINE_EN_COURS: &str = "Enregistrement de la phrase…";
+
+/// Vocabulaire de la saisie d'une phrase mnémonique, **partagé** avec
+/// [`super::revelation`], qui propose la même saisie quand aucune graine n'est
+/// encore enregistrée pour l'entrée consultée.
+///
+/// Ce qui est mis en commun ici est le **contenu** — ce que la fenêtre dit du
+/// format attendu, de ce qu'un refus signifie, de l'endroit où la phrase
+/// finit —, pas la disposition : chaque écran place ses contrôles lui-même,
+/// comme [`super::ouverture`] et ce module le font déjà chacun de leur côté.
+/// La raison est étroite et vérifiable : deux écrans qui valident la même
+/// chose par le même `WalletSeed::parse` ne doivent pas décrire deux formats
+/// différents, sans quoi l'un des deux finirait par mentir.
+pub(crate) const ETIQUETTE_GRAINE: &str =
+    "Phrase mnémonique (12 ou 24 mots séparés par des espaces)";
+/// `pub(crate)` : voir [`ETIQUETTE_GRAINE`].
+pub(crate) const ETIQUETTE_AVERTISSEMENT_GRAINE: &str =
+    "La saisie reste masquée. La phrase est scellée dans un fichier distinct du coffre, \
+     que ni l'agent ni sidvault-ui ne savent lire.";
 
 /// État affiché par la fenêtre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -413,7 +436,11 @@ fn titre_utilisable(brut: &str) -> bool {
 /// sur le chemin terminal : séparation sur les espaces (quels qu'ils soient,
 /// y compris multiples) et passage en minuscules, `WalletSeed::parse`
 /// n'admettant aucune correction automatique.
-fn mots_de_la_phrase(phrase: &str) -> Vec<String> {
+///
+/// `pub(crate)` : [`super::revelation`] découpe la sienne exactement pareil —
+/// c'est la même saisie, remise au même validateur (voir
+/// [`ETIQUETTE_GRAINE`]).
+pub(crate) fn mots_de_la_phrase(phrase: &str) -> Vec<String> {
     phrase
         .split_whitespace()
         .map(|mot| mot.to_lowercase())
@@ -562,20 +589,9 @@ pub fn afficher(vault: &mut UnlockedVault, paths: &VaultPaths) -> Result<bool, C
     let champ_note = creer_champ(fenetre, 176, ID_CHAMP_NOTE, false, MAX_NOTE);
 
     // Étape 2 — la phrase mnémonique, créée masquée.
-    let etiquette_graine = creer_etiquette(
-        fenetre,
-        "Phrase mnémonique (12 ou 24 mots séparés par des espaces)",
-        52,
-        18,
-    );
+    let etiquette_graine = creer_etiquette(fenetre, ETIQUETTE_GRAINE, 52, 18);
     let champ_graine = creer_champ(fenetre, 72, ID_CHAMP_GRAINE, true, MAX_GRAINE);
-    let etiquette_avertissement = creer_etiquette(
-        fenetre,
-        "La saisie reste masquée. La phrase est scellée dans un fichier distinct du coffre, \
-         que ni l'agent ni sidvault-ui ne savent lire.",
-        104,
-        48,
-    );
+    let etiquette_avertissement = creer_etiquette(fenetre, ETIQUETTE_AVERTISSEMENT_GRAINE, 104, 48);
 
     let etiquette_statut = creer_etiquette(fenetre, "", 212, 44);
     let bouton_ok = creer_controle(
@@ -1025,6 +1041,8 @@ mod tests {
             BOUTON_ANNULER,
             BOUTON_GRAINE,
             BOUTON_TERMINER,
+            ETIQUETTE_GRAINE,
+            ETIQUETTE_AVERTISSEMENT_GRAINE,
             TITRE,
         ] {
             assert!(!message.contains('{'), "message paramétré : {message}");
