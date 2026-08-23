@@ -16,7 +16,9 @@
 //! n'existe pas est une capacité qu'aucune erreur de code ne peut réclamer.
 
 use serde::{Deserialize, Serialize};
-use sidvault_proto::response::{EntryKindWire, EntrySummary, SecretField, TotpAnswer};
+use sidvault_proto::response::{
+    EntryKindWire, EntrySummary, KeyslotKindWire, KeyslotSummary, SecretField, TotpAnswer,
+};
 
 use crate::format;
 
@@ -128,6 +130,28 @@ impl EntryRow {
             updated_at: format::format_datetime_utc(resume.updated_at),
         }
     }
+}
+
+/// Une machine enrôlée, telle qu'affichée dans la page Paramètres.
+///
+/// Projection délibérément minimale : le format `.svault` ne porte aucun nom
+/// lisible pour une machine enrôlée, seulement `label_id`
+/// (`docs/conception/specs/2026-08-23-parametres-phase1-design.md` §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct MachineRow {
+    /// Identifiant technique du keyslot machine.
+    pub label_id: u64,
+}
+
+/// Filtre les keyslots de type `Machine` parmi tous ceux du coffre.
+pub fn machines_enrolees(slots: &[KeyslotSummary]) -> Vec<MachineRow> {
+    slots
+        .iter()
+        .filter(|s| s.kind == KeyslotKindWire::Machine)
+        .map(|s| MachineRow {
+            label_id: s.label_id,
+        })
+        .collect()
 }
 
 /// Réponse à une demande de liste.
@@ -315,5 +339,50 @@ mod tests {
         assert!(recu.message.contains("20 secondes"));
         assert!(recu.message.contains("historique"));
         assert_eq!(recu.clear_after_secs, 20);
+    }
+
+    #[test]
+    fn seuls_les_keyslots_machine_apparaissent_dans_les_machines_enrolees() {
+        use sidvault_proto::response::{KeyslotKindWire, KeyslotSummary};
+
+        let slots = vec![
+            KeyslotSummary {
+                index: 0,
+                kind: KeyslotKindWire::PasswordKeyfile,
+                label_id: 0,
+            },
+            KeyslotSummary {
+                index: 1,
+                kind: KeyslotKindWire::Recovery,
+                label_id: 0,
+            },
+            KeyslotSummary {
+                index: 2,
+                kind: KeyslotKindWire::Machine,
+                label_id: 42,
+            },
+            KeyslotSummary {
+                index: 3,
+                kind: KeyslotKindWire::Machine,
+                label_id: 43,
+            },
+        ];
+
+        let machines = machines_enrolees(&slots);
+        assert_eq!(machines.len(), 2);
+        assert_eq!(machines[0].label_id, 42);
+        assert_eq!(machines[1].label_id, 43);
+    }
+
+    #[test]
+    fn aucun_keyslot_machine_rend_une_liste_vide() {
+        use sidvault_proto::response::{KeyslotKindWire, KeyslotSummary};
+
+        let slots = vec![KeyslotSummary {
+            index: 0,
+            kind: KeyslotKindWire::PasswordKeyfile,
+            label_id: 0,
+        }];
+        assert!(machines_enrolees(&slots).is_empty());
     }
 }

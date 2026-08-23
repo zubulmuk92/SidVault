@@ -41,7 +41,7 @@ use crate::clipboard::Clipboard;
 use crate::errors::UiError;
 use crate::etat::AgentStatus;
 use crate::saisie::{self, EntryForm, PassphraseFormOptions, PasswordFormOptions};
-use crate::vue::{CopyReceipt, EntryList, EntryRow, SecretFieldUi, TotpRow};
+use crate::vue::{CopyReceipt, EntryList, EntryRow, MachineRow, SecretFieldUi, TotpRow};
 use crate::{filtre, moniteur};
 
 /// État partagé par toutes les commandes.
@@ -350,6 +350,21 @@ pub fn demander_deverrouillage(etat: State<'_, Etat>) -> UnlockOutcome {
             message: erreur.message(),
         },
     }
+}
+
+/// Machines enrôlées du coffre. **Jamais un secret** : voir
+/// `crate::vue::MachineRow`.
+#[tauri::command(async)]
+pub fn lister_machines(etat: State<'_, Etat>) -> Result<Vec<MachineRow>, UiError> {
+    let slots = etat.liaison().list_keyslots()?;
+    Ok(crate::vue::machines_enrolees(&slots))
+}
+
+/// Copie le fichier coffre chiffré vers `destination`, choisie par
+/// l'utilisateur via une boîte de dialogue native côté page.
+#[tauri::command(async)]
+pub fn exporter_coffre(etat: State<'_, Etat>, destination: String) -> Result<(), UiError> {
+    etat.liaison().export_vault(&destination)
 }
 
 /// Traduit une notification du fil de surveillance en événement pour la page.
