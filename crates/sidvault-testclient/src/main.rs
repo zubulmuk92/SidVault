@@ -148,6 +148,10 @@ fn traiter_ligne(client: &mut Client, ligne: &str) -> std::io::Result<bool> {
             folder: None,
             tag: None,
             search: None,
+            // Ce client outil sert à parler à l'agent depuis n'importe quelle
+            // classe passée en ligne de commande ; ne pas déclarer d'origine
+            // reste correct dans tous les cas, `Browser` compris.
+            origin: String::new(),
         }))?,
 
         "list-keyslots" => client.call(&Request::ListKeyslots)?,

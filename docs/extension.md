@@ -231,11 +231,17 @@ reste dans « voisines » : à la première intégration, la fenêtre aurait aff
 coffre entier sous ce libellé. Corrigé du côté de l'extension : elle envoie les
 trois champs que `ListArgs` définit et trie elle-même (§8).
 
-Le coût reste réel et n'est pas réparable ici : l'agent renvoie les
+~~Le coût reste réel et n'est pas réparable ici : l'agent renvoie les
 métadonnées de **toutes** les entrées du coffre — titres, noms d'utilisateur,
 URLs — au composant le moins fiable du système, à chaque ouverture de la fenêtre.
 Un champ `origin` sur `ListEntries`, filtré côté agent, réduirait cet inventaire
-à ce que la page concerne. C'est demandé au §12 plutôt que simulé ici.
+à ce que la page concerne. C'est demandé au §12 plutôt que simulé ici.~~ **Fait**
+(§12) : `ListArgs` porte `origin`, et `sidvault_agent::actor::handle_list_entries`
+filtre lui-même — exact ou voisin, étiqueté sur `EntrySummary::origin_match`. Le
+tri décrit ci-dessus (`classerEntrees`, envoi des trois champs d'origine) n'a pas
+disparu pour autant : `argsListe` (`extension/src/arriere-plan/service.js`) y
+ajoute désormais un quatrième champ, `origin`, et `classerEntrees` continue de
+trier ce que l'agent renvoie — correctement, qu'il ait déjà filtré ou non.
 
 **2. `UpdateEntry` est un remplacement complet, pas une mise à jour partielle.**
 `sidvault_agent::actor::handle_upsert` reconstruit l'entrée entière depuis le
@@ -422,10 +428,12 @@ est le minimum qu'il impose, et tout le reste est refermé.
    `postMessage` n'entrent dans ce calcul.
 3. Le service worker en tire l'origine canonique — schéma, hôte en punycode,
    port — et refuse tout ce qui n'est pas https.
-4. Il demande à l'agent les métadonnées des entrées — `ListEntries` n'a pas de
-   champ d'origine, donc il les reçoit toutes (§3) — puis les range en deux
-   paniers : celles dont l'origine correspond **exactement**, et les voisines
-   (§8).
+4. Il demande à l'agent les métadonnées des entrées, en déclarant cette
+   origine sur `ListEntries` (§3) : l'agent ne rend plus que les entrées
+   exactes et voisines, étiquetées comme telles. Le service worker les range
+   malgré tout en deux paniers avec `classerEntrees`, qui recalcule le même
+   tri à partir des URLs brutes (§8) — un repli qui reste correct, et sert
+   aussi au transport de démonstration.
 5. Il sonde la page pour savoir si un remplissage a une cible. Le sondage ne
    remplit rien et ne renvoie **aucune valeur de champ** — seulement quels rôles
    ont été trouvés.
@@ -661,10 +669,11 @@ place.
 Le faux agent ne contient **aucun** mot de passe maître, fichier-clé, clé de
 récupération ni graine TOTP : il n'en a pas besoin, et les y écrire donnerait
 l'exemple inverse de celui que tient le reste de cette extension. Il imite en
-revanche délibérément deux comportements de l'agent : `FillCredential` ne répond
-que sur une origine exactement égale, et `ListEntries` élargit au sous-domaine
-comme `docs/design.md` §6.2 point 1 le prévoit — ce qui rend visible le désaccord
-décrit au §8.
+revanche délibérément trois comportements de l'agent : `FillCredential` ne répond
+que sur une origine exactement égale ; `ListEntries`, quand une origine est
+déclarée, ne rend plus que les entrées exactes et voisines — étiquetées comme
+telles — exactement comme `sidvault_agent::actor::handle_list_entries` ; et sans
+origine déclarée, il rend le coffre entier, comportement inchangé.
 
 Pour repasser au transport réel : cliquer **Quitter la démo**, ou simplement
 laisser le service worker s'arrêter.
@@ -718,8 +727,12 @@ n'étant qu'un nom d'utilisateur. La table d'asymétrie en tête de `origin.rs`
 
 ### Le tri, et le panier des voisines
 
-`ListEntries` n'a pas de champ d'origine (§3) : l'agent renvoie tout le coffre, et
-le tri a lieu dans l'extension.
+`ListEntries` porte un champ `origin` (§3), et l'agent ne rend plus, pour un
+onglet remplissable, que les entrées exactes et voisines. Le tri a néanmoins
+toujours lieu dans l'extension : `classerEntrees` recalcule la même
+classification à partir des URLs brutes que l'agent a renvoyées, ce qui reste
+correct même sur un résultat déjà filtré, et sert de repli complet au
+transport de démonstration.
 
 - `exactes` — ce que l'agent acceptera de remplir. Bouton **Remplir**.
 - `voisines` — un sous-ensemble strict du reste : les entrées dont l'hôte a un
@@ -1203,9 +1216,20 @@ addition au protocole ou un composant qui n'existe pas.
   mise à jour partielle sur `EntryDraft`, soit un champ `has_note` sur
   `EntrySummary` qui permettrait au moins d'avertir. Sans cela, §9 restera
   informatif et `docs/design.md` §6.5 restera à moitié livré.
-- **Un champ `origin` sur `ListEntries`**, pour que le filtrage ait lieu côté
+- ~~**Un champ `origin` sur `ListEntries`**, pour que le filtrage ait lieu côté
   agent plutôt que sous les yeux de la classe `Browser`, qui reçoit aujourd'hui
-  l'inventaire complet des métadonnées du coffre (§3).
+  l'inventaire complet des métadonnées du coffre (§3).~~ **Fait** : `ListArgs`
+  porte `origin` (`crates/sidvault-proto/src/message.rs`), et
+  `sidvault_agent::actor::handle_list_entries` filtre désormais lui-même —
+  exact ou voisin (`sidvault_agent::origin::est_voisine`, le port agent
+  d'`estVoisine`), étiqueté sur `EntrySummary::origin_match` — avant que la
+  classe `Browser` ne voie quoi que ce soit. `extension/src/arriere-plan/service.js`
+  déclare cette origine à chaque appel (`argsListe`), et
+  `extension/src/arriere-plan/transport-factice.js` imite le même filtrage
+  pour que le transport de démonstration reste fidèle à l'agent réel. Le tri
+  côté extension (`classerEntrees`) n'a pas été retiré : il continue de
+  fonctionner à partir des URLs brutes, ce qui reste correct que l'agent ait
+  déjà filtré ou non, et sert toujours de repli pour `transport-factice.js`.
 - ~~**De quoi appliquer `docs/design.md` §6.2 point 4 côté agent.**~~ **Fait** :
   `FillArgs` porte `top_origin` en plus de `origin`, et l'agent refuse dès que
   les deux diffèrent. La décision est passée du côté qui a autorité.

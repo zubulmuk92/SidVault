@@ -25,7 +25,7 @@ use sidvault_core::rng::OsRng;
 use sidvault_core::totp;
 use sidvault_core::{LockedVault, UnlockedVault};
 use sidvault_proto::message::{EntryDraft, EntrySecretDraft, RevealReason};
-use sidvault_proto::response::{RevealedSecret, SecretField, StatusInfo, TotpAnswer};
+use sidvault_proto::response::{OriginMatch, RevealedSecret, SecretField, StatusInfo, TotpAnswer};
 use sidvault_proto::{
     ErrorKind, ManifestMode, Request, Response, SecretText, TrustClass, VaultState,
 };
@@ -199,6 +199,35 @@ fn nom_classe(classe: TrustClass) -> &'static str {
     }
 }
 
+/// Classe une entrée contre une origine déclarée déjà analysée, pour
+/// `handle_list_entries` : `Exact` si l'une de ses URLs a exactement cette
+/// origine, `Neighbor` si aucune n'est exacte mais qu'au moins une est
+/// apparentée (`origin::est_voisine`), `None` si aucune des deux.
+///
+/// **Une entrée exacte n'est jamais aussi rapportée comme voisine** — le même
+/// choix que `classerEntrees` (`extension/src/commun/origine.js`), qui écarte
+/// `correspondExactement` avant de tenter `estVoisine`. Une URL illisible
+/// parmi plusieurs est ignorée plutôt que fatale, comme dans `origin::verdict`.
+fn classer_par_origine(declaree: &origin::Origin, urls: &[String]) -> Option<OriginMatch> {
+    let mut voisine = false;
+    for url in urls {
+        let Some(stockee) = origin::parse_stored_url_origin(url) else {
+            continue;
+        };
+        if stockee == *declaree {
+            return Some(OriginMatch::Exact);
+        }
+        if !voisine && origin::est_voisine(declaree, &stockee) {
+            voisine = true;
+        }
+    }
+    if voisine {
+        Some(OriginMatch::Neighbor)
+    } else {
+        None
+    }
+}
+
 struct Actor {
     paths: VaultPaths,
     manifest_mode: ManifestMode,
@@ -369,11 +398,83 @@ impl Actor {
         }
     }
 
-    fn handle_list_entries(&self, args: sidvault_proto::message::ListArgs) -> Response {
+    /// Sert un `ListEntries` : les métadonnées d'entrées, réduites par
+    /// `folder`/`tag`/`search` comme toujours, et désormais aussi par
+    /// `origin` pour un client `Browser`.
+    ///
+    /// # L'écart que cette fonction ferme
+    ///
+    /// Jusqu'ici ce message rendait toujours l'inventaire complet du coffre
+    /// — après `folder`/`tag`/`search`, jamais par origine — à la classe
+    /// `Browser`, qui triait elle-même côté extension
+    /// (`extension/src/commun/origine.js::classerEntrees`,
+    /// `docs/extension.md` §12). Rien de secret ne fuyait par ce chemin —
+    /// `EntrySummary` n'en porte pas — mais titres, noms d'utilisateur et
+    /// URLs de tout le coffre atteignaient le composant le moins fiable du
+    /// système à chaque ouverture de la fenêtre. Le tri vit maintenant ici,
+    /// exactement comme `docs/design.md` §7.1 l'exige déjà pour un
+    /// remplissage.
+    ///
+    /// # Ce que la classe du demandeur décide
+    ///
+    /// Le même partage que `handle_totp` sur `TotpArgs::origin`, et pour la
+    /// même raison : seul `Browser` a une page dont il peut honnêtement
+    /// déclarer l'origine (`docs/j2a-spec.md` §5.2). Une origine déclarée par
+    /// `Terminal` ou `Renderer` est donc **refusée**, jamais ignorée — voir la
+    /// documentation de `handle_totp` pour pourquoi ignorer serait le choix
+    /// plus permissif sans être plus utile.
+    ///
+    /// # Origine déclarée mais illisible
+    ///
+    /// Traitée comme « aucune entrée ne correspond », jamais comme « aucune
+    /// restriction » : élargir le résultat au coffre entier sur une origine
+    /// malformée ou hostile serait exactement le défaut que ce champ existe
+    /// pour fermer.
+    ///
+    /// # Exact et voisin
+    ///
+    /// Une entrée dont au moins une URL a exactement l'origine déclarée
+    /// reçoit `OriginMatch::Exact` ; à défaut, une entrée dont au moins une
+    /// URL est apparentée (`origin::est_voisine`) reçoit `OriginMatch::Neighbor` ;
+    /// toute autre entrée est simplement absente du résultat. Jamais les deux
+    /// à la fois pour la même entrée — voir [`classer_par_origine`].
+    fn handle_list_entries(
+        &self,
+        class: TrustClass,
+        args: sidvault_proto::message::ListArgs,
+        correlation_id: u64,
+    ) -> Response {
         let Some(uv) = self.unlocked.as_ref() else {
             return Response::Error(ErrorKind::VaultLocked);
         };
+
+        // Les classes sans page ne déclarent pas d'origine, et une origine
+        // déclarée par elles est refusée plutôt qu'ignorée : voir la
+        // documentation de cette fonction et celle de `handle_totp`.
+        if class != TrustClass::Browser && !args.origin.is_empty() {
+            journal::list_entries_decision(
+                correlation_id,
+                nom_classe(class),
+                Some(&args.origin),
+                0,
+                0,
+                "refusé : origine déclarée par une classe qui n'a pas de page",
+            );
+            return Response::Error(ErrorKind::ClientNotAllowed);
+        }
+
+        // `Some(None)` : origine déclarée mais illisible — aucune entrée
+        // n'est exploitable, jamais « aucune restriction ». `Some(Some(_))` :
+        // origine déclarée et lisible. `None` : non déclarée, comportement
+        // inchangé.
+        let origine: Option<Option<origin::Origin>> = if args.origin.is_empty() {
+            None
+        } else {
+            Some(origin::parse_declared_origin(&args.origin))
+        };
+
         let mut resultats = Vec::new();
+        let mut total_apres_filtres = 0usize;
         for meta in uv.list() {
             if let Some(dossier) = &args.folder {
                 if meta.folder.as_deref() != Some(dossier.as_str()) {
@@ -400,12 +501,37 @@ impl Actor {
                     continue;
                 }
             }
+            total_apres_filtres += 1;
+
+            let origin_match = match &origine {
+                None => None,
+                Some(None) => continue,
+                Some(Some(declaree)) => match classer_par_origine(declaree, &meta.urls) {
+                    Some(rapport) => Some(rapport),
+                    None => continue,
+                },
+            };
+
             let has_totp = uv
                 .reveal(&meta.id)
                 .map(|s| s.totp.is_some())
                 .unwrap_or(false);
-            resultats.push(convert::entry_meta_to_summary(meta, has_totp));
+            let mut sommaire = convert::entry_meta_to_summary(meta, has_totp);
+            sommaire.origin_match = origin_match;
+            resultats.push(sommaire);
         }
+
+        if !args.origin.is_empty() {
+            journal::list_entries_decision(
+                correlation_id,
+                nom_classe(class),
+                Some(&args.origin),
+                total_apres_filtres,
+                resultats.len(),
+                "servi",
+            );
+        }
+
         Response::Entries(resultats)
     }
 
@@ -1032,7 +1158,7 @@ impl Actor {
                 Response::Ok
             }
             Request::Unlock(args) => self.handle_unlock(args, correlation_id, state_tx),
-            Request::ListEntries(args) => self.handle_list_entries(args),
+            Request::ListEntries(args) => self.handle_list_entries(class, args, correlation_id),
             Request::ListKeyslots => self.handle_list_keyslots(),
             Request::RevealSecret(args) => self.handle_reveal(args, correlation_id),
             Request::RevealTotpConfig(args) => self.handle_reveal_totp_config(args, correlation_id),
@@ -1207,6 +1333,7 @@ mod tests {
                     folder: None,
                     tag: None,
                     search: None,
+                    origin: String::new(),
                 }),
                 3,
             )
@@ -1224,6 +1351,7 @@ mod tests {
                     folder: None,
                     tag: None,
                     search: None,
+                    origin: String::new(),
                 }),
                 5,
             )

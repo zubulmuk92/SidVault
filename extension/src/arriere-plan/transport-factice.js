@@ -33,13 +33,20 @@
  *  - la réponse servie est `Secret { field, value, username }`, la forme de
  *    `sidvault_proto::response::RevealedSecret`, et non une variante inventée
  *    pour l'occasion ;
- *  - `ListEntries` **ne filtre rien** : `ListArgs` n'a aucun champ d'origine, et
- *    l'agent renvoie tout le coffre. Le tri appartient à l'extension, et le faux
- *    agent l'oblige à le faire pour de vrai ;
+ *  - `ListEntries` **filtre par origine, comme l'agent réel** — fait
+ *    (`crates/sidvault-agent/src/actor.rs::handle_list_entries`,
+ *    `docs/extension.md` §12). `ListArgs.origin` vide : tout le coffre,
+ *    `origin_match` toujours absent, exactement le comportement livré
+ *    jusqu'ici. `origin` déclaré : seules les entrées exactes et voisines,
+ *    chacune étiquetée en conséquence — via `correspondExactement` et
+ *    `estVoisine` (`../commun/origine.js`), les mêmes fonctions que la fenêtre
+ *    utilise pour son propre tri d'affichage, ce qui évite d'écrire ici une
+ *    troisième version de la même règle ;
  *  - `RevealSecret` n'est **pas** implémenté : la classe `Browser` ne l'a pas.
  */
 
 import { ECHECS, ETATS, REQUETES } from "../commun/protocole.js";
+import { correspondExactement, estVoisine } from "../commun/origine.js";
 
 /** Entrées inventées. Aucune ne correspond à un compte réel. */
 function coffreInitial() {
@@ -191,9 +198,30 @@ export function creerTransportFactice(options = {}) {
 
       case REQUETES.listerEntrees: {
         if (etat !== ETATS.deverrouille) return { ok: false, error: "VaultLocked" };
-        // Aucun filtrage : `ListArgs` n'a pas de champ d'origine, et l'agent
-        // renvoie tout le coffre. C'est l'extension qui trie.
-        return { ok: true, kind: "Entries", entries: entrees.map(metadonnees) };
+        const toutes = entrees.map(metadonnees);
+        const origine = typeof args.origin === "string" ? args.origin : "";
+
+        // Chaîne vide : non déclarée — le comportement livré jusqu'ici, tout
+        // le coffre, aucun `origin_match`. C'est le même choix que l'agent
+        // réel : une chaîne absente ou vide n'est jamais « aucune
+        // restriction ».
+        if (origine.length === 0) {
+          return { ok: true, kind: "Entries", entries: toutes };
+        }
+
+        // Origine déclarée : seules les entrées exactes et voisines, chacune
+        // étiquetée — jamais les deux à la fois, l'exacte l'emporte, comme
+        // `classerEntrees` le fait déjà pour l'affichage.
+        const filtrees = [];
+        for (const entree of toutes) {
+          const urls = Array.isArray(entree.urls) ? entree.urls : [];
+          if (urls.some((u) => correspondExactement(origine, u))) {
+            filtrees.push({ ...entree, origin_match: "Exact" });
+          } else if (urls.some((u) => estVoisine(origine, u))) {
+            filtrees.push({ ...entree, origin_match: "Neighbor" });
+          }
+        }
+        return { ok: true, kind: "Entries", entries: filtrees };
       }
 
       case REQUETES.remplirIdentifiant: {

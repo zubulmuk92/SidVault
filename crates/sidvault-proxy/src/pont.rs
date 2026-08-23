@@ -671,6 +671,7 @@ mod tests {
             created_at: 1,
             updated_at: 2,
             has_totp: false,
+            origin_match: None,
         };
         let trame = json_de_la_reponse(1, &Response::Entries(vec![entree])).unwrap();
         let lue = valeur(&trame);

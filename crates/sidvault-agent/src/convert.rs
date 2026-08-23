@@ -48,6 +48,12 @@ pub fn entry_kind_from_wire(kind: EntryKindWire) -> EntryKind {
 /// Projette des métadonnées d'entrée du noyau vers leur forme sur le fil.
 /// **Ne contient jamais de secret** : ces champs sont déjà ceux que le
 /// noyau garde en clair dans l'index.
+///
+/// `origin_match` vaut toujours `None` ici : cette fonction ne connaît pas
+/// l'origine déclarée par le client, seulement l'entrée. C'est
+/// `sidvault_agent::actor::handle_list_entries`, qui a les deux, qui
+/// renseigne ce champ après coup pour un client `Browser` — voir sa
+/// documentation.
 pub fn entry_meta_to_summary(meta: &EntryMeta, has_totp: bool) -> EntrySummary {
     EntrySummary {
         id: entry_id_to_hex(&meta.id),
@@ -60,6 +66,7 @@ pub fn entry_meta_to_summary(meta: &EntryMeta, has_totp: bool) -> EntrySummary {
         created_at: meta.created_at,
         updated_at: meta.updated_at,
         has_totp,
+        origin_match: None,
     }
 }
 

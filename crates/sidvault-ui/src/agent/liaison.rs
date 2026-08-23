@@ -158,6 +158,10 @@ impl Liaison {
             folder: None,
             tag: None,
             search: None,
+            // `sidvault-ui` linke un moteur de rendu web mais n'a pas de page
+            // dont elle pourrait honnêtement déclarer l'origine : classe
+            // `Renderer`, jamais `Browser` (`docs/j2a-spec.md` §5.2).
+            origin: String::new(),
         });
         match self.appeler(requete)? {
             Response::Entries(entrees) => Ok(entrees),

@@ -143,6 +143,36 @@ pub fn totp_decision(
     ));
 }
 
+/// Journalise une décision de tri par origine sur `ListEntries` : la classe du
+/// demandeur, l'origine qu'il a déclarée, combien d'entrées avaient passé les
+/// filtres `folder`/`tag`/`search` avant ce tri, et combien en ressortent.
+///
+/// **Jamais un titre, un nom d'utilisateur ni une URL.** Ce n'est pas un
+/// secret — `EntrySummary` n'en porte pas — mais ce n'est pas non plus la
+/// place d'un journal local de le répéter : deux comptes suffisent à relire
+/// la décision, une entrée nommée n'apporterait rien. Cette fonction n'est
+/// appelée que lorsqu'une origine a été déclarée ; `origine` n'est donc jamais
+/// `None` en pratique, mais le type le permet plutôt que de forcer l'appelant
+/// à écrire une chaîne vide qu'un lecteur confondrait avec une origine
+/// illisible — la même discipline que [`totp_decision`].
+pub fn list_entries_decision(
+    correlation_id: u64,
+    classe: &'static str,
+    origine: Option<&str>,
+    total: usize,
+    retenues: usize,
+    issue: &'static str,
+) {
+    let origine = match origine {
+        Some(o) => format!("origine=« {} »", origine_affichable(o)),
+        None => "origine=(non déclarée)".to_owned(),
+    };
+    ecrire(&format!(
+        "[sidvault-agent] ListEntries (corr={correlation_id}) classe={classe} {origine} \
+         retenues={retenues}/{total} : {issue}"
+    ));
+}
+
 /// Journalise une révélation de secret : le message qui l'a demandée, l'entrée
 /// visée, le motif déclaré et l'issue. **Jamais la valeur révélée.**
 ///
@@ -279,6 +309,30 @@ mod tests {
         );
         totp_decision(5, "Terminal", None, Some("01ab"), "servi");
         totp_decision(6, "Renderer", None, None, "refusé : entrée inconnue");
+    }
+
+    /// Même exigence pour `ListEntries` : ni panique, ni fuite d'un titre ou
+    /// d'une URL — la signature ne leur laisse d'ailleurs aucune place — et une
+    /// origine hostile passe par le même assainissement que partout ailleurs.
+    #[test]
+    fn une_decision_de_tri_par_origine_se_journalise_sans_titre_ni_url() {
+        list_entries_decision(7, "Browser", Some("https://exemple.fr"), 12, 3, "servi");
+        list_entries_decision(
+            8,
+            "Browser",
+            Some("https://x\n[sidvault-agent] faux"),
+            5,
+            0,
+            "servi",
+        );
+        list_entries_decision(
+            9,
+            "Terminal",
+            Some("https://exemple.fr"),
+            0,
+            0,
+            "refusé : origine déclarée par une classe qui n'a pas de page",
+        );
     }
 
     /// Un hôte non ASCII est refusé par `crate::origin`, mais le journal doit

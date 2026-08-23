@@ -148,6 +148,9 @@ mod tests {
             created_at: 0,
             updated_at: 0,
             has_totp: false,
+            // `sidvault-ui` est `Renderer` : jamais d'origine déclarée, donc
+            // jamais de rapport d'origine calculé par l'agent.
+            origin_match: None,
         }
     }
 

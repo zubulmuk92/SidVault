@@ -326,24 +326,48 @@ describe("transport de démonstration", () => {
     assert.equal(r.error, "VaultLocked");
   });
 
-  it("ne filtre rien sur `ListEntries`, comme l'agent qui n'a pas de champ d'origine", async () => {
+  it("laisse `ListEntries` inchangé sans origine déclarée, comme l'agent réel", async () => {
     const t = await ouvert();
-    const avec = await t.envoyer({
+    const sans = await t.envoyer({
       kind: REQUETES.listerEntrees,
       args: { folder: null, tag: null, search: null },
     });
-    // Un champ d'origine, s'il en arrivait un, ne doit rien changer : le message
-    // n'en a pas, et le faux agent ne doit pas laisser croire le contraire.
-    const sans = await t.envoyer({
+    assert.equal(sans.ok, true);
+    assert.ok(sans.entries.length >= 3);
+    // Aucun rapport d'origine calculé quand rien n'a été déclaré — exactement
+    // le comportement livré avant ce champ.
+    for (const e of sans.entries) {
+      assert.equal(Object.hasOwn(e, "origin_match"), false, e.id);
+    }
+    const urls = sans.entries.flatMap((e) => e.urls);
+    assert.ok(urls.some((u) => u.startsWith("https://guichet.demo.sidvault.invalid")));
+  });
+
+  it("filtre `ListEntries` par origine, comme `sidvault_agent::actor::handle_list_entries`", async () => {
+    const t = await ouvert();
+    const reponse = await t.envoyer({
       kind: REQUETES.listerEntrees,
       args: { origin: "https://demo.sidvault.invalid" },
     });
-    assert.deepEqual(
-      avec.entries.map((e) => e.id),
-      sans.entries.map((e) => e.id),
-    );
-    const urls = avec.entries.flatMap((e) => e.urls);
-    assert.ok(urls.some((u) => u.startsWith("https://guichet.demo.sidvault.invalid")));
+    assert.equal(reponse.ok, true);
+    const parId = Object.fromEntries(reponse.entries.map((e) => [e.id, e]));
+
+    // Les deux comptes de démonstration ont une URL de cette origine exacte.
+    assert.equal(parId["11111111111111111111111111111111"]?.origin_match, "Exact");
+    assert.equal(parId["22222222222222222222222222222222"]?.origin_match, "Exact");
+    // Le troisième n'a qu'un sous-domaine : voisin, jamais exact.
+    assert.equal(parId["33333333333333333333333333333333"]?.origin_match, "Neighbor");
+    assert.equal(reponse.entries.length, 3, "aucune entrée sans rapport ne doit apparaître");
+  });
+
+  it("ne rend jamais le coffre entier pour une origine sans rapport", async () => {
+    const t = await ouvert();
+    const reponse = await t.envoyer({
+      kind: REQUETES.listerEntrees,
+      args: { origin: "https://sans-rapport.invalid" },
+    });
+    assert.equal(reponse.ok, true);
+    assert.deepEqual(reponse.entries, []);
   });
 
   /** Brouillon d'entrée, dans la forme de `sidvault_proto::message::EntryDraft`. */
