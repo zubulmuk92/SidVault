@@ -547,6 +547,54 @@ impl Actor {
         )
     }
 
+    /// Sert un `ExportVault` : copie le fichier coffre chiffré, octet pour
+    /// octet, vers `args.destination` — jamais un déchiffrement, jamais une
+    /// lecture du contenu.
+    ///
+    /// # État requis, et pourquoi ce n'est pas `Unlocked`
+    ///
+    /// `sidvault_proto::policy::required_state(RequestKind::ExportVault)`
+    /// rend `RequiredState::Any`, donc `state_verdict` laisse toujours
+    /// passer : c'est cette fonction, et elle seule, qui vérifie
+    /// l'existence du fichier avant de copier quoi que ce soit.
+    fn handle_export_vault(
+        &self,
+        args: sidvault_proto::message::ExportVaultArgs,
+        correlation_id: u64,
+    ) -> Response {
+        if !store::vault_exists(&self.paths) {
+            return Response::Error(ErrorKind::NoVault);
+        }
+        if crate::export::est_dans_la_racine_du_coffre(
+            std::path::Path::new(&args.destination),
+            &self.paths,
+        ) {
+            journal::error_correlated(
+                correlation_id,
+                "ExportVault : destination dans la racine du coffre, refusée",
+            );
+            return Response::Error(ErrorKind::Internal);
+        }
+        let bytes = match store::read_vault_bytes(&self.paths) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                journal::error_correlated(correlation_id, "ExportVault : lecture du coffre");
+                return Response::Error(ErrorKind::Internal);
+            }
+        };
+        let destination = std::path::Path::new(&args.destination);
+        match crate::export::export_bytes(destination, &bytes) {
+            Ok(()) => Response::Ok,
+            Err(_) => {
+                journal::error_correlated(
+                    correlation_id,
+                    "ExportVault : écriture de la destination",
+                );
+                Response::Error(ErrorKind::Internal)
+            }
+        }
+    }
+
     fn handle_reveal(
         &self,
         args: sidvault_proto::message::RevealArgs,
@@ -1186,6 +1234,7 @@ impl Actor {
                 );
                 Response::Error(ErrorKind::Internal)
             }
+            Request::ExportVault(args) => self.handle_export_vault(args, correlation_id),
         }
     }
 

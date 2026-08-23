@@ -67,6 +67,9 @@
           <button type="button" id="bouton-nouvelle" class="primaire">
             Nouvelle entrée
           </button>
+          <button type="button" id="bouton-parametres" class="secondaire">
+            Paramètres
+          </button>
           <button type="button" id="bouton-verrouiller" class="danger-discret">
             Verrouiller
           </button>
@@ -232,6 +235,49 @@
           </button>
         </div>
       </form>
+    </div>
+
+    <!-- Panneau Paramètres. -->
+    <div id="voile-parametres" class="voile" hidden>
+      <div class="formulaire" id="panneau-parametres">
+        <h2>Paramètres</h2>
+
+        <section class="ligne">
+          <h3>Export du coffre</h3>
+          <p class="aide">
+            Copie le fichier coffre chiffré vers un emplacement de votre
+            choix. Aucun déchiffrement n'a lieu : c'est le même fichier
+            protégé, ailleurs.
+          </p>
+          <button type="button" id="bouton-exporter-coffre" class="secondaire">
+            Exporter le coffre…
+          </button>
+        </section>
+
+        <section class="ligne">
+          <h3>Machines enrôlées</h3>
+          <p class="aide" id="machines-vide" hidden>
+            Aucune machine enrôlée pour l'instant.
+          </p>
+          <ul id="liste-machines" class="liste"></ul>
+        </section>
+
+        <section class="ligne">
+          <h3>À venir</h3>
+          <button type="button" class="secondaire" disabled title="Arrive dans une prochaine version">
+            Changer le mot de passe maître…
+          </button>
+          <button type="button" class="secondaire" disabled title="Arrive dans une prochaine version">
+            Renouveler la clé de récupération…
+          </button>
+        </section>
+
+        <div class="actions-formulaire">
+          <button type="button" class="discret" id="bouton-fermer-parametres">
+            Fermer
+          </button>
+        </div>
+      </div>
     </div>
 
     <div id="messages" class="messages" aria-live="polite"></div>

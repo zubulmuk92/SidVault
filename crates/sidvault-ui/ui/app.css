@@ -545,6 +545,15 @@ textarea {
   margin-bottom: 12px;
 }
 
+#panneau-parametres section.ligne {
+  margin-bottom: 24px;
+}
+
+#panneau-parametres h3 {
+  margin: 0 0 8px;
+  font-size: 0.95rem;
+}
+
 .ligne.deux {
   display: grid;
   gap: 12px;

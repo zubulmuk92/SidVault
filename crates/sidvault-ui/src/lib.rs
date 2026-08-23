@@ -113,6 +113,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(Etat::new(pipe.clone()))
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             commands::etat_agent,
             commands::lister_entrees,
@@ -125,6 +126,8 @@ pub fn run() {
             commands::supprimer_entree,
             commands::verrouiller,
             commands::demander_deverrouillage,
+            commands::lister_machines,
+            commands::exporter_coffre,
         ])
         .setup(move |app| {
             // Le fil de surveillance apprend les verrouillages venus d'ailleurs

@@ -126,6 +126,7 @@ async function rafraichirEtat() {
   // volet de détail et ce qu'il montrait disparaissent.
   fermerDetail();
   fermerFormulaire();
+  fermerParametres();
   $("coffre").hidden = true;
   $("accueil").hidden = false;
 
@@ -695,6 +696,58 @@ async function tirerUnMotDePasse() {
 }
 
 /* ------------------------------------------------------------------ *
+ * Paramètres
+ * ------------------------------------------------------------------ */
+
+async function ouvrirParametres() {
+  $("voile-parametres").hidden = false;
+  await rafraichirMachines();
+}
+
+function fermerParametres() {
+  $("voile-parametres").hidden = true;
+  // Sans ça, une réouverture ultérieure afficherait un instant les machines
+  // du coffre déverrouillé précédent, le temps que `rafraichirMachines`
+  // reçoive la vraie liste.
+  $("liste-machines").textContent = "";
+}
+
+async function rafraichirMachines() {
+  const machines = await appeler("lister_machines");
+  if (machines === undefined) return;
+
+  const liste = $("liste-machines");
+  liste.textContent = "";
+  $("machines-vide").hidden = machines.length > 0;
+
+  for (const machine of machines) {
+    const item = document.createElement("li");
+    item.textContent = `Machine ${machine.label_id}`;
+    liste.append(item);
+  }
+}
+
+async function exporterLeCoffre() {
+  const { save } = window.__TAURI__.dialog;
+  const destination = await save({
+    defaultPath: `sidvault-${nomDeFichierHorodate()}.svault`,
+    filters: [{ name: "Coffre SidVault", extensions: ["svault"] }],
+  });
+  if (!destination) return;
+
+  const fait = await appeler("exporter_coffre", { destination });
+  if (fait === undefined) return;
+  annoncer(`Coffre exporté vers ${destination}.`);
+}
+
+/** Date du jour au format `AAAA-MM-JJ`, pour le nom de fichier suggéré. */
+function nomDeFichierHorodate() {
+  const maintenant = new Date();
+  const deuxChiffres = (n) => String(n).padStart(2, "0");
+  return `${maintenant.getFullYear()}-${deuxChiffres(maintenant.getMonth() + 1)}-${deuxChiffres(maintenant.getDate())}`;
+}
+
+/* ------------------------------------------------------------------ *
  * Câblage
  * ------------------------------------------------------------------ */
 
@@ -733,6 +786,10 @@ function cabler() {
     await rafraichirEtat();
   });
 
+  $("bouton-parametres").addEventListener("click", ouvrirParametres);
+  $("bouton-fermer-parametres").addEventListener("click", fermerParametres);
+  $("bouton-exporter-coffre").addEventListener("click", exporterLeCoffre);
+
   $("bouton-nouvelle").addEventListener("click", () => ouvrirFormulaire(null));
   $("bouton-annuler").addEventListener("click", fermerFormulaire);
   $("formulaire").addEventListener("submit", enregistrer);
@@ -765,7 +822,9 @@ function cabler() {
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
-      if (!$("voile").hidden) {
+      if (!$("voile-parametres").hidden) {
+        fermerParametres();
+      } else if (!$("voile").hidden) {
         fermerFormulaire();
       } else if (etat.selection) {
         fermerDetail();

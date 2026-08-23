@@ -31,6 +31,11 @@ path = "src/bin/sidvault-ui.rs"
 sidvault-proto = { path = "../sidvault-proto", version = "0.1.0" }
 serde = { workspace = true }
 tauri = { version = "2", default-features = false, features = ["wry", "common-controls-v6"] }
+# Boîte de dialogue native « Enregistrer sous », pour choisir la
+# destination d'un export de coffre (`ExportVault`). Fermée par défaut par
+# `capabilities/default.json` avant cette dépendance ; ce fichier est mis à
+# jour dans cette même tâche pour l'ouvrir explicitement.
+tauri-plugin-dialog = "2"
 zeroize = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
