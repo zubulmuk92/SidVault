@@ -61,6 +61,13 @@ pub fn is_allowed(kind: RequestKind, class: TrustClass) -> bool {
         // une page web, sans qu'un secret de classe supérieure soit en jeu.
         K::RevealSecret | K::DeleteEntry => matches!(class, C::Terminal | C::Renderer),
 
+        // Le fichier copié reste chiffré à chaque étape : ce n'est pas le
+        // mot de passe maître qui traverserait `Renderer`, seulement des
+        // octets déjà scellés. `Browser` est exclu parce qu'aucune
+        // extension n'a besoin d'exporter le coffre — ouvrir cette capacité
+        // à une page web serait une surface sans aucun usage en face.
+        K::ExportVault => matches!(class, C::Terminal | C::Renderer),
+
         // **Ouvert à toutes les classes, `Browser` comprise**, et c'est un
         // choix, pas un oubli (`docs/j2a-spec.md` §5.2). Le calcul n'a rien
         // à voir avec celui de `RevealSecret` : le demandeur ne reçoit aucun
@@ -163,9 +170,12 @@ pub fn is_allowed(kind: RequestKind, class: TrustClass) -> bool {
 pub fn required_state(kind: RequestKind) -> RequiredState {
     use RequestKind as K;
     match kind {
-        K::Hello | K::Status | K::Lock | K::GeneratePassword | K::GeneratePassphrase => {
-            RequiredState::Any
-        }
+        K::Hello
+        | K::Status
+        | K::Lock
+        | K::GeneratePassword
+        | K::GeneratePassphrase
+        | K::ExportVault => RequiredState::Any,
         // Même état exigé que `Unlock`, dont il n'est qu'une autre porte
         // d'entrée : sur un coffre déjà déverrouillé, il est idempotent
         // (`StateVerdict::AlreadySatisfied`) plutôt qu'une erreur, et sans
@@ -445,5 +455,19 @@ mod tests {
             assert!(is_allowed(kind, TrustClass::Renderer), "{kind:?}");
             assert!(!is_allowed(kind, TrustClass::Browser), "{kind:?}");
         }
+    }
+
+    #[test]
+    fn export_vault_est_ouvert_a_terminal_et_renderer_mais_pas_a_browser() {
+        use RequestKind as K;
+        use TrustClass as C;
+        assert!(is_allowed(K::ExportVault, C::Terminal));
+        assert!(is_allowed(K::ExportVault, C::Renderer));
+        assert!(!is_allowed(K::ExportVault, C::Browser));
+    }
+
+    #[test]
+    fn export_vault_ne_requiert_aucun_etat() {
+        assert_eq!(required_state(RequestKind::ExportVault), RequiredState::Any);
     }
 }
