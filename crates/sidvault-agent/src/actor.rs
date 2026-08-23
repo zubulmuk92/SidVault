@@ -1186,6 +1186,17 @@ impl Actor {
                 );
                 Response::Error(ErrorKind::Internal)
             }
+            Request::ExportVault(_) => {
+                // Le protocole porte déjà ce message et `crate::export`
+                // sait copier le fichier coffre, mais le câblage ici —
+                // résolution du chemin, vérification que le coffre existe,
+                // journalisation d'un éventuel échec — relève d'une tâche
+                // séparée, tenue d'ajuster cette branche en conséquence.
+                // En l'état, répondre `Internal` referme proprement le
+                // message plutôt que de laisser `dispatch_request` non
+                // exhaustif.
+                Response::Error(ErrorKind::Internal)
+            }
         }
     }
 

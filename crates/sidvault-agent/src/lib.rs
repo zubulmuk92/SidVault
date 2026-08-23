@@ -56,6 +56,7 @@ pub mod actor;
 pub mod clock;
 pub mod convert;
 pub mod dispatch;
+pub mod export;
 pub mod idle;
 pub mod journal;
 pub mod lock;
