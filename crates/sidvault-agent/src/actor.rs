@@ -316,7 +316,13 @@ impl Actor {
             state: self.lock_state,
             protocol_version: sidvault_proto::PROTOCOL_VERSION,
             manifest_mode: self.manifest_mode,
-            vault_present: self.vault_bytes.is_some(),
+            // Vérifié en direct, pas déduit de `self.vault_bytes` : ce champ
+            // ne reflète plus fidèlement l'état du disque une fois `Unlock`
+            // capable de le rafraîchir en cours de vie du processus, et
+            // `Status` doit dire vrai même sans qu'un déverrouillage n'ait
+            // eu lieu depuis qu'un coffre a été créé après le démarrage de
+            // l'agent.
+            vault_present: store::vault_exists(&self.paths),
         }
     }
 
@@ -350,10 +356,16 @@ impl Actor {
         correlation_id: u64,
         state_tx: &broadcast::Sender<VaultState>,
     ) -> Response {
-        let Some(bytes) = self.vault_bytes.clone() else {
+        // 1. Le coffre existe-t-il ? Un simple test de présence, pas une
+        //    lecture — l'ordre documenté ci-dessous reste inchangé.
+        if !store::vault_exists(&self.paths) {
             return Response::Error(ErrorKind::NoVault);
-        };
+        }
 
+        // 2. La temporisation est-elle écoulée ? Toujours avant la lecture
+        //    complète du fichier : un refus ici ne doit coûter ni dérivation
+        //    Argon2id, ni le coût — minime, mais réel — de lire le fichier
+        //    entier.
         let maintenant_ms = self.clock.now_ms();
         if let ThrottleVerdict::Temporisee { reste_ms } =
             self.unlock_throttle.verdict(maintenant_ms)
@@ -366,6 +378,34 @@ impl Actor {
             );
             return Response::Error(ErrorKind::InvalidCredentials);
         }
+
+        // 3. Lecture **à jour** du fichier, pas la copie mise en cache au
+        //    démarrage de l'agent : une écriture externe (fenêtre native de
+        //    portefeuille, `change-mot-de-passe`, restauration d'une
+        //    sauvegarde) doit devenir visible ici, sans redémarrer l'agent
+        //    (`docs/conception/specs/2026-08-24-agent-relit-le-coffre-design.md`).
+        //    Un échec de lecture au-delà de l'absence déjà écartée ci-dessus
+        //    — permission refusée, disque défaillant — est traité comme un
+        //    refus d'identifiants ordinaire : le demandeur n'apprend jamais
+        //    la cause exacte d'un refus de déverrouillage, seul le journal
+        //    local la porte.
+        let bytes = match store::read_vault_bytes(&self.paths) {
+            Ok(bytes) => bytes,
+            Err(erreur) => {
+                journal::error_correlated(
+                    correlation_id,
+                    &format!("Unlock : relecture du coffre impossible : {erreur}"),
+                );
+                journal::unlock_attempt(
+                    correlation_id,
+                    "refusée : relecture du coffre impossible",
+                    self.unlock_throttle.failures(),
+                    0,
+                );
+                return Response::Error(ErrorKind::InvalidCredentials);
+            }
+        };
+        self.vault_bytes = Some(bytes.clone());
 
         let credentials = Credentials::PasswordKeyfile {
             password: args.master_password.expose().as_bytes(),

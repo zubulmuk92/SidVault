@@ -1694,3 +1694,156 @@ async fn un_coffre_corrompu_s_exporte_quand_meme_sans_tentative_de_dechiffrement
     assert_eq!(terminal.call(&exporter(&destination)).await, Response::Ok);
     assert_eq!(std::fs::read(&destination).unwrap(), octets_corrompus);
 }
+
+/* ------------------------------------------------------------------ *
+ * Relecture du coffre à chaque `Unlock`, `Status` vérifie le disque
+ * (`docs/conception/specs/2026-08-24-agent-relit-le-coffre-design.md`)
+ * ------------------------------------------------------------------ */
+
+/// Modifie un coffre déjà écrit sur disque en lui ajoutant une entrée,
+/// **sans passer par l'acteur** : ouvre le fichier, le déchiffre avec les
+/// identifiants de test, ajoute l'entrée, réécrit — exactement ce que fait
+/// `wallet_window::ajout` en mode direct depuis un processus séparé. C'est la
+/// seule façon de simuler une écriture véritablement externe dans ce
+/// harnais de test ; un second client connecté au même acteur (via
+/// `connecter`) ne le fait pas, puisque l'acteur rafraîchit déjà son propre
+/// `vault_bytes`/`unlocked` sur toute écriture qu'il médiatise lui-même,
+/// quel que soit le client qui l'a demandée. Rend l'identifiant hexadécimal
+/// de l'entrée ajoutée, dans la même forme que `EntrySummary::id`.
+fn ecrire_une_entree_hors_de_l_acteur(paths: &VaultPaths, titre: &str) -> String {
+    let bytes = std::fs::read(paths.vault()).unwrap();
+    let credentials = sidvault_core::Credentials::PasswordKeyfile {
+        password: MDP,
+        keyfile: KEYFILE,
+    };
+    let mut coffre = sidvault_core::LockedVault::parse(&bytes)
+        .unwrap()
+        .unlock(&credentials)
+        .unwrap();
+
+    let mut rng = TestRng::new(99);
+    let id = sidvault_core::model::EntryId::generate(&mut rng);
+    let meta = sidvault_core::model::EntryMeta {
+        id,
+        kind: sidvault_core::model::EntryKind::Login,
+        title: titre.to_owned(),
+        urls: vec![],
+        username: None,
+        folder: None,
+        tags: vec![],
+        created_at: 0,
+        updated_at: 0,
+    };
+    let secret = sidvault_core::model::EntrySecret {
+        password: Some("s3cr3t".to_owned()),
+        note: None,
+        totp: None,
+    };
+    coffre
+        .upsert(meta, &secret, 1_700_000_001_000, &mut rng)
+        .unwrap();
+
+    let nouveaux_bytes = coffre.serialize(&mut rng).unwrap();
+    sidvault_agent::store::write_vault_atomically(paths, &nouveaux_bytes, 1_700_000_001_000)
+        .unwrap();
+
+    sidvault_agent::convert::entry_id_to_hex(&id)
+}
+
+/// **Le test qui prouve le symptôme constaté en usage réel** : une écriture
+/// externe du fichier coffre, survenue avant tout déverrouillage sur cet
+/// acteur, doit devenir visible au premier déverrouillage, sans redémarrer
+/// l'agent.
+#[tokio::test]
+async fn un_deverrouillage_relit_le_coffre_modifie_depuis_le_demarrage_de_l_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = VaultPaths::at_root(dir.path().to_path_buf());
+    ecrire_un_coffre(&paths);
+
+    let handle = spawn_actor(dir.path());
+
+    // Écriture véritablement externe : rien de ceci ne passe par l'acteur.
+    let ajoutee = ecrire_une_entree_hors_de_l_acteur(&paths, "Ajoutée après coup");
+
+    let mut terminal = connecter(handle.clone(), TrustClass::Terminal).await;
+    // Le coffre n'a jamais été déverrouillé sur cet acteur avant cet appel,
+    // donc pas besoin de Lock d'abord.
+    assert_eq!(
+        terminal
+            .call(&Request::Unlock(UnlockArgs {
+                master_password: SecretText::new(String::from_utf8(MDP.to_vec()).unwrap()),
+                keyfile: SecretBlob::new(KEYFILE.to_vec()),
+            }))
+            .await,
+        Response::Unlocked
+    );
+
+    let entrees = match terminal.call(&lister("")).await {
+        Response::Entries(e) => e,
+        autre => panic!("réponse inattendue : {autre:?}"),
+    };
+    assert!(
+        entrees.iter().any(|e| e.id == ajoutee),
+        "l'entrée écrite hors de l'acteur avant tout déverrouillage devrait apparaître"
+    );
+}
+
+/// `Status` doit dire vrai sur l'existence du fichier même quand aucun
+/// déverrouillage n'a eu lieu depuis que le coffre a été créé après le
+/// démarrage de l'agent.
+#[tokio::test]
+async fn status_reflete_un_coffre_cree_apres_le_demarrage_de_l_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let handle = spawn_actor(dir.path());
+
+    let mut client = connecter(handle.clone(), TrustClass::Terminal).await;
+    match client.call(&Request::Status).await {
+        Response::Status(info) => assert!(!info.vault_present, "aucun coffre ne devrait exister"),
+        autre => panic!("réponse inattendue : {autre:?}"),
+    }
+
+    let paths = VaultPaths::at_root(dir.path().to_path_buf());
+    ecrire_un_coffre(&paths);
+
+    match client.call(&Request::Status).await {
+        Response::Status(info) => assert!(
+            info.vault_present,
+            "le coffre créé après le démarrage de l'agent devrait être signalé présent"
+        ),
+        autre => panic!("réponse inattendue : {autre:?}"),
+    }
+}
+
+/// Propriété inverse de celle du Step 1 : une session **déjà déverrouillée**
+/// ne doit pas se mettre à jour toute seule quand le fichier change sous
+/// elle — seul un nouveau déverrouillage relit le disque.
+#[tokio::test]
+async fn un_coffre_deja_deverrouille_ne_se_met_pas_a_jour_tout_seul() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = VaultPaths::at_root(dir.path().to_path_buf());
+    ecrire_un_coffre(&paths);
+    let handle = spawn_actor(dir.path());
+
+    let mut terminal = connecter(handle.clone(), TrustClass::Terminal).await;
+    assert_eq!(
+        terminal
+            .call(&Request::Unlock(UnlockArgs {
+                master_password: SecretText::new(String::from_utf8(MDP.to_vec()).unwrap()),
+                keyfile: SecretBlob::new(KEYFILE.to_vec()),
+            }))
+            .await,
+        Response::Unlocked
+    );
+
+    // Écriture externe pendant que cette session reste ouverte.
+    ecrire_une_entree_hors_de_l_acteur(&paths, "Écrite pendant la session");
+
+    let entrees = match terminal.call(&lister("")).await {
+        Response::Entries(e) => e,
+        autre => panic!("réponse inattendue : {autre:?}"),
+    };
+    assert!(
+        !entrees.iter().any(|e| e.title == "Écrite pendant la session"),
+        "une session déjà déverrouillée ne doit pas voir une écriture externe sans se reverrouiller"
+    );
+}
