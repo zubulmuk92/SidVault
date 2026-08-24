@@ -66,7 +66,7 @@ use sidvault_cli::errors::CliError;
 use sidvault_cli::paths::VaultPaths;
 use sidvault_cli::{
     agent, argon2_calib, atomic_write, clipboard, commands, master_password, recovery_kit,
-    selector, terminal, time_fmt, vault_ops,
+    selector, terminal, time_fmt, vault_ops, wallet_window,
 };
 use sidvault_core::rng::OsRng;
 use sidvault_core::vault::backup::{DEFAULT_MAX_AGE_MS, DEFAULT_MAX_COUNT};
@@ -264,7 +264,11 @@ enum Commande {
     /// mode direct : la phrase ne traverse jamais le pipe de l'agent, même
     /// pour cette création (voir `sidvault_core::wallet_seed`).
     #[command(name = "add-wallet")]
-    AddWallet,
+    AddWallet {
+        /// Ouvre une fenêtre native au lieu des invites du terminal.
+        #[arg(long = "fenetre")]
+        fenetre: bool,
+    },
     /// Affiche la phrase mnémonique d'un portefeuille déjà enregistré.
     /// Toujours en mode direct, pour la même raison que `add-wallet`. Copiée
     /// au presse-papiers par défaut, comme un mot de passe avec `show` —
@@ -276,6 +280,9 @@ enum Commande {
         /// Imprime la phrase en clair au lieu de la copier.
         #[arg(long = "afficher")]
         afficher: bool,
+        /// Ouvre une fenêtre native au lieu des invites du terminal.
+        #[arg(long = "fenetre")]
+        fenetre: bool,
     },
     /// Modifie une entrée existante.
     Edit {
@@ -468,11 +475,12 @@ fn run(cli: Cli) -> Result<(), CliError> {
             afficher,
         } => run_show(&contexte, &selecteur, afficher),
         Commande::Add { generer, longueur } => run_add(&contexte, generer, longueur),
-        Commande::AddWallet => run_add_wallet(&contexte),
+        Commande::AddWallet { fenetre } => run_add_wallet(&contexte, fenetre),
         Commande::RevealWalletSeed {
             selecteur,
             afficher,
-        } => run_reveal_wallet_seed(&contexte, &selecteur, afficher),
+            fenetre,
+        } => run_reveal_wallet_seed(&contexte, &selecteur, afficher, fenetre),
         Commande::Edit { selecteur } => run_edit(&contexte, &selecteur),
         Commande::Remove { selecteur, oui } => run_remove(&contexte, &selecteur, oui),
         Commande::Generate {
@@ -1647,7 +1655,17 @@ fn run_add(contexte: &Contexte, generer: bool, longueur: Option<usize>) -> Resul
 /// L'adresse et la note suivent le chemin ordinaire ; la phrase mnémonique,
 /// proposée ensuite, n'est écrite que si l'utilisateur l'a effectivement
 /// saisie — une entrée de portefeuille peut exister sans graine enregistrée.
-fn run_add_wallet(contexte: &Contexte) -> Result<(), CliError> {
+fn run_add_wallet(contexte: &Contexte, fenetre: bool) -> Result<(), CliError> {
+    if fenetre {
+        let mut vault = match wallet_window::ouverture::afficher(&contexte.paths)? {
+            Some(vault) => vault,
+            None => return Err(CliError::FenetrePortefeuilleAnnulee),
+        };
+        return match wallet_window::ajout::afficher(&mut vault, &contexte.paths)? {
+            true => Ok(()),
+            false => Err(CliError::FenetrePortefeuilleAnnulee),
+        };
+    }
     let mut vault = ouvrir_en_direct(contexte)?;
 
     let titre = terminal::read_line("Titre : ")?;
@@ -1724,13 +1742,32 @@ fn enregistrer_la_graine(
 /// qu'imprimée sur la sortie standard, où l'historique de défilement du
 /// terminal la conserverait indéfiniment. `--afficher` retrouve l'ancien
 /// comportement pour qui préfère recopier à la main plutôt que coller.
-/// Pas une fenêtre native séparée comme le kit de récupération : un choix
-/// délibéré de portée pour cette première version, pas un oubli.
+/// `--fenetre` ouvre à la place une fenêtre native séparée, comme le kit de
+/// récupération (`sidvault_cli::wallet_window::revelation`) : l'affichage en
+/// clair y est borné à la durée de vie de la fenêtre, là où l'historique de
+/// défilement d'une console conserverait la phrase indéfiniment.
 fn run_reveal_wallet_seed(
     contexte: &Contexte,
     selecteur: &str,
     afficher: bool,
+    fenetre: bool,
 ) -> Result<(), CliError> {
+    if fenetre {
+        let vault = match wallet_window::ouverture::afficher(&contexte.paths)? {
+            Some(vault) => vault,
+            None => return Err(CliError::FenetrePortefeuilleAnnulee),
+        };
+        // Le sélecteur est résolu **après** l'écran d'ouverture : celui-ci ne
+        // connaît pas l'entrée visée, et il n'y a pas d'index à consulter
+        // avant que le coffre ne soit déchiffré. Un sélecteur qui ne désigne
+        // rien est donc rapporté sur le terminal, une fois la fenêtre
+        // refermée — pas dans une fenêtre qui ne saurait qu'en faire.
+        let id = selector::resolve(vault.list(), selecteur)?.id;
+        return match wallet_window::revelation::afficher(&vault, &contexte.paths, id)? {
+            true => Ok(()),
+            false => Err(CliError::FenetrePortefeuilleAnnulee),
+        };
+    }
     let vault = ouvrir_en_direct(contexte)?;
     let entree = selector::resolve(vault.list(), selecteur)?;
     let id = entree.id;

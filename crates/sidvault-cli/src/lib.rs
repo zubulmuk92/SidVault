@@ -36,6 +36,7 @@ pub mod selector;
 pub mod terminal;
 pub mod time_fmt;
 pub mod vault_ops;
+pub mod wallet_window;
 
 pub use errors::CliError;
 pub use paths::VaultPaths;

@@ -105,6 +105,11 @@ qrcodegen = "1.8"
 #     l'impression, et la touche Échap qui referme la fenêtre.
 #   - `Win32_System_LibraryLoader` : `GetModuleHandleW`, l'instance de module
 #     que réclament `RegisterClassW` et `CreateWindowExW`.
+#
+# `Win32_UI_Controls` s'y ajoute pour `src/wallet_window/` : `EM_SETLIMITTEXT`
+# et le contrôle `EDIT` que réclament ses champs de saisie (mot de passe
+# maître, phrase mnémonique) — même feature que `sidvault-agent` pour sa
+# propre fenêtre de déverrouillage (`crates/sidvault-agent/Cargo.toml`).
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
@@ -118,8 +123,10 @@ windows-sys = { workspace = true, features = [
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_Storage_FileSystem",
+    "Win32_UI_Controls",
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

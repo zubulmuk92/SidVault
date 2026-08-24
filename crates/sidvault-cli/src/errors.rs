@@ -63,6 +63,10 @@ pub enum CliError {
     ClipboardUnavailable(String),
     /// Suppression annulée : confirmation refusée.
     RemovalNotConfirmed,
+    /// La fenêtre native de portefeuille (`--fenetre`) a été fermée sans
+    /// aboutir — Annuler, Alt+F4, Échap. Pas une erreur de saisie : le
+    /// même traitement que refuser une confirmation ailleurs dans ce CLI.
+    FenetrePortefeuilleAnnulee,
     /// `sidvault-devtest` uniquement : `--mot-de-passe` non fourni.
     MissingTestPassword,
     /// Le kit de récupération n'a pas pu être établi : l'encodeur de code QR a
@@ -201,6 +205,7 @@ impl fmt::Display for CliError {
             Self::RemovalNotConfirmed => {
                 write!(f, "suppression annulée : confirmation refusée.")
             }
+            Self::FenetrePortefeuilleAnnulee => write!(f, "fenêtre fermée sans action"),
             Self::MissingTestPassword => write!(
                 f,
                 "--mot-de-passe est requis (sidvault-devtest n'a pas de terminal à interroger)."
@@ -277,6 +282,7 @@ impl CliError {
             | Self::CreationNotConfirmed
             | Self::RenewalNotConfirmed
             | Self::RemovalNotConfirmed
+            | Self::FenetrePortefeuilleAnnulee
             | Self::MissingTestPassword => 2,
             Self::AgentTransport(_)
             | Self::AgentUnexpectedResponse(_)

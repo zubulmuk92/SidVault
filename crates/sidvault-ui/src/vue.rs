@@ -154,6 +154,35 @@ pub fn machines_enrolees(slots: &[KeyslotSummary]) -> Vec<MachineRow> {
         .collect()
 }
 
+/// Un portefeuille crypto, tel qu'affiché dans la page Paramètres.
+///
+/// **Jamais la phrase mnémonique** : voir `EntryKindUi::CryptoWallet` et
+/// `crate::commands::ouvrir_revelation_portefeuille`, seul chemin qui y mène,
+/// via une fenêtre native distincte.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WalletRow {
+    /// Identifiant hexadécimal complet.
+    pub id: String,
+    /// Titre affiché.
+    pub title: String,
+    /// Adresse publique, si l'entrée en porte une (rangée dans `username`,
+    /// comme un identifiant de connexion).
+    pub address: Option<String>,
+}
+
+/// Filtre les entrées de type `CryptoWallet` parmi toutes celles du coffre.
+pub fn portefeuilles(entrees: &[EntrySummary]) -> Vec<WalletRow> {
+    entrees
+        .iter()
+        .filter(|e| e.kind == EntryKindWire::CryptoWallet)
+        .map(|e| WalletRow {
+            id: e.id.clone(),
+            title: e.title.clone(),
+            address: e.username.clone(),
+        })
+        .collect()
+}
+
 /// Réponse à une demande de liste.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EntryList {
@@ -384,5 +413,48 @@ mod tests {
             label_id: 0,
         }];
         assert!(machines_enrolees(&slots).is_empty());
+    }
+
+    #[test]
+    fn seules_les_entrees_portefeuille_apparaissent_dans_les_portefeuilles() {
+        let entrees = vec![
+            resume(),
+            EntrySummary {
+                id: "1112131415161718191a1b1c1d1e1f2".to_owned(),
+                kind: EntryKindWire::SecureNote,
+                title: "Note".to_owned(),
+                username: None,
+                urls: vec![],
+                folder: None,
+                tags: vec![],
+                created_at: 1_787_048_130_000,
+                updated_at: 1_787_048_130_000,
+                has_totp: false,
+                origin_match: None,
+            },
+            EntrySummary {
+                id: "2122232425262728292a2b2c2d2e2f3".to_owned(),
+                kind: EntryKindWire::CryptoWallet,
+                title: "Portefeuille froid".to_owned(),
+                username: Some("bc1qxyz".to_owned()),
+                urls: vec![],
+                folder: None,
+                tags: vec![],
+                created_at: 1_787_048_130_000,
+                updated_at: 1_787_048_130_000,
+                has_totp: false,
+                origin_match: None,
+            },
+        ];
+
+        let portefeuilles = portefeuilles(&entrees);
+        assert_eq!(portefeuilles.len(), 1);
+        assert_eq!(portefeuilles[0].title, "Portefeuille froid");
+        assert_eq!(portefeuilles[0].address.as_deref(), Some("bc1qxyz"));
+    }
+
+    #[test]
+    fn aucune_entree_portefeuille_rend_une_liste_vide() {
+        assert!(portefeuilles(&[resume()]).is_empty());
     }
 }
