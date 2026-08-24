@@ -23,7 +23,13 @@
 //!   ouvre le coffre en mode direct.
 //! - [`ajout`] : écran du flux `add-wallet --fenetre`.
 //! - [`revelation`] : écran du flux `reveal-wallet-seed --fenetre`.
+//! - `win32` : les fondations Win32 que les trois partagent (création de
+//!   contrôles, police, lecture et écriture de texte, mise au premier plan).
+//!   **Privé** : c'est un détail d'implémentation de ce module tree, pas une
+//!   bibliothèque — voir son en-tête pour ce qui y entre et ce qui n'y entre
+//!   pas.
 
 pub mod ajout;
 pub mod ouverture;
 pub mod revelation;
+mod win32;

@@ -31,6 +31,8 @@
 //! interface figée. L'attribut `async` sur une fonction synchrone demande à Tauri
 //! de l'exécuter hors de ce fil.
 
+use std::os::windows::process::CommandExt;
+
 use tauri::State;
 use zeroize::Zeroizing;
 
@@ -367,6 +369,18 @@ pub fn exporter_coffre(etat: State<'_, Etat>, destination: String) -> Result<(),
     etat.liaison().export_vault(&destination)
 }
 
+/// Drapeau de création de processus qui empêche Windows d'allouer une console
+/// au fils. Même valeur et même usage que dans
+/// `crates/sidvault-cli/src/clipboard.rs`.
+///
+/// **Indispensable ici** : cette fenêtre est de sous-système graphique, alors
+/// que `sidvault.exe` est de sous-système console et ne se détache d'aucune
+/// console lui-même. Sans ce drapeau, Windows en alloue une neuve au
+/// sous-processus, et une fenêtre de console noire reste ouverte à côté de la
+/// fenêtre native tout le temps que dure la saisie d'un mot de passe maître
+/// puis, le cas échéant, de vingt-quatre mots.
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// Lance `programme` avec `args`, attend sa fermeture, et rend `true` si son
 /// code de sortie signale un succès.
 ///
@@ -377,6 +391,7 @@ pub fn exporter_coffre(etat: State<'_, Etat>, destination: String) -> Result<(),
 fn lancer(programme: &str, args: &[&str]) -> Result<bool, UiError> {
     let statut = std::process::Command::new(programme)
         .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
         .status()
         .map_err(|e| UiError::Transport(e.to_string()))?;
     Ok(statut.success())
@@ -399,10 +414,16 @@ pub fn ouvrir_ajout_portefeuille() -> Result<bool, UiError> {
 /// attend sa fermeture. `id` n'est jamais un secret (même statut qu'un
 /// identifiant d'entrée partout ailleurs dans ce protocole) — c'est la
 /// fenêtre native, jamais cette commande, qui affiche la phrase.
+///
+/// Rend le verdict de [`lancer`] plutôt que de le jeter, comme le fait déjà
+/// [`ouvrir_ajout_portefeuille`] : un sous-processus qui se termine sur un
+/// code non nul sans avoir rien montré (sélecteur qui ne désigne aucune
+/// entrée, magasin de graines illisible) laisserait sinon la page muette
+/// après un clic. Le code de sortie est tout ce qui traverse — jamais le
+/// contenu de la fenêtre.
 #[tauri::command(async)]
-pub fn ouvrir_revelation_portefeuille(id: String) -> Result<(), UiError> {
-    lancer("sidvault", &["reveal-wallet-seed", &id, "--fenetre"])?;
-    Ok(())
+pub fn ouvrir_revelation_portefeuille(id: String) -> Result<bool, UiError> {
+    lancer("sidvault", &["reveal-wallet-seed", &id, "--fenetre"])
 }
 
 /// Portefeuilles crypto du coffre. **Jamais la phrase mnémonique** : voir

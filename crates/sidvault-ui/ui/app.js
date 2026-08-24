@@ -747,9 +747,18 @@ async function rafraichirPortefeuilles() {
     boutonReveler.type = "button";
     boutonReveler.className = "discret";
     boutonReveler.textContent = "Révéler la phrase…";
-    boutonReveler.addEventListener("click", () =>
-      appeler("ouvrir_revelation_portefeuille", { id: portefeuille.id })
-    );
+    boutonReveler.addEventListener("click", async () => {
+      const ouverte = await appeler("ouvrir_revelation_portefeuille", {
+        id: portefeuille.id,
+      });
+      // `undefined` : l'appel a échoué et `traiterErreur` l'a déjà dit.
+      if (ouverte === undefined) return;
+      // `false` : le sous-processus s'est terminé sur un code non nul. On ne
+      // sait pas lequel — le message ne prétend donc pas connaître la cause.
+      if (!ouverte) {
+        annoncer("La fenêtre de révélation ne s'est pas ouverte comme prévu.", "echec");
+      }
+    });
     item.append(libelle, boutonReveler);
     liste.append(item);
   }

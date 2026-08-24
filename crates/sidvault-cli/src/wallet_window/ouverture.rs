@@ -69,33 +69,20 @@
 //! d'application) : sur un écran à forte densité, Windows met la fenêtre à
 //! l'échelle lui-même. Le rendu y est moins net, jamais tronqué.
 
-use std::ffi::c_void;
 use std::ptr;
 use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{
-    CreateFontIndirectW, DeleteObject, GetStockObject, UpdateWindow, COLOR_BTNFACE,
-    DEFAULT_GUI_FONT, HBRUSH, HFONT, HGDIOBJ,
-};
+use windows_sys::Win32::Graphics::Gdi::{DeleteObject, UpdateWindow, HGDIOBJ};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::UI::Controls::EM_SETLIMITTEXT;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, SetActiveWindow, SetFocus, VK_ESCAPE, VK_RETURN,
-};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRect, BringWindowToTop, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, FlashWindowEx, GetForegroundWindow, GetMessageW, GetSystemMetrics,
-    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-    IsDialogMessageW, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    SystemParametersInfoW, TranslateMessage, CW_USEDEFAULT, ES_AUTOHSCROLL, ES_LEFT, ES_PASSWORD,
-    FLASHWINFO, FLASHW_ALL, FLASHW_TIMERNOFG, GWLP_USERDATA, HWND_NOTOPMOST, HWND_TOPMOST,
-    IDCANCEL, IDC_ARROW, IDOK, MSG, NONCLIENTMETRICSW, SM_CXSCREEN, SM_CYSCREEN,
-    SPI_GETNONCLIENTMETRICS, SWP_NOMOVE, SWP_NOSIZE, SW_SHOW, WM_CLOSE, WM_COMMAND, WM_DESTROY,
-    WM_KEYDOWN, WM_SETFOCUS, WM_SETFONT, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_OVERLAPPED,
-    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    AdjustWindowRect, CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics,
+    GetWindowLongPtrW, PostQuitMessage, SendMessageW, SetWindowLongPtrW, CW_USEDEFAULT,
+    ES_AUTOHSCROLL, ES_LEFT, ES_PASSWORD, GWLP_USERDATA, IDCANCEL, IDOK, SM_CXSCREEN, SM_CYSCREEN,
+    WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_SETFOCUS, WS_BORDER, WS_CAPTION, WS_OVERLAPPED,
+    WS_SYSMENU, WS_TABSTOP,
 };
 use zeroize::Zeroizing;
 
@@ -104,6 +91,11 @@ use sidvault_core::UnlockedVault;
 use crate::errors::CliError;
 use crate::paths::VaultPaths;
 use crate::vault_ops;
+
+use super::win32::{
+    amener_au_premier_plan, appliquer_police, creer_controle, definir_texte, ligne, lire_texte,
+    police_systeme, pomper_les_messages, to_wide_null, Place, LARGEUR_CLIENT, MARGE,
+};
 
 /// Nom de classe de fenêtre. Propre à cet écran, pour ne jamais entrer en
 /// collision avec celle d'un autre programme — ni avec les deux autres classes
@@ -127,11 +119,9 @@ const ID_CHAMP_FICHIER_CLE: usize = 102;
 const MAX_MOT_DE_PASSE: usize = 512;
 const MAX_CHEMIN: usize = 4_096;
 
-/// Disposition, en pixels de la zone client.
-const MARGE: i32 = 16;
-const LARGEUR_CLIENT: i32 = 468;
+/// Hauteur de la zone client, en pixels. La marge et la largeur sont celles
+/// des trois écrans : voir [`super::win32::MARGE`].
 const HAUTEUR_CLIENT: i32 = 236;
-const LARGEUR_CHAMP: i32 = LARGEUR_CLIENT - 2 * MARGE;
 
 /// Messages d'état : des constantes, jamais un format. Aucun ne porte de
 /// secret, et aucun ne recopie le chemin saisi — un chemin de fichier-clé
@@ -169,220 +159,9 @@ struct Etat {
     issue: Option<UnlockedVault>,
 }
 
-fn to_wide_null(s: &str) -> Vec<u16> {
-    let mut wide: Vec<u16> = s.encode_utf16().collect();
-    wide.push(0);
-    wide
-}
-
 fn register_class() -> bool {
     static ENREGISTREE: OnceLock<bool> = OnceLock::new();
-    *ENREGISTREE.get_or_init(|| {
-        let nom = to_wide_null(CLASSE);
-        // SAFETY: `GetModuleHandleW(null)` rend le module de l'exécutable
-        // courant, toujours valide ; `IDC_ARROW` est un curseur système, à
-        // charger avec une instance nulle comme le documente `LoadCursorW` ;
-        // `classe` et les tampons qu'elle pointe vivent pour la durée de
-        // l'appel, `RegisterClassW` recopiant ce dont il a besoin.
-        unsafe {
-            let classe = WNDCLASSW {
-                style: 0,
-                lpfnWndProc: Some(wnd_proc),
-                cbClsExtra: 0,
-                cbWndExtra: 0,
-                hInstance: GetModuleHandleW(ptr::null()),
-                hIcon: ptr::null_mut(),
-                hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW),
-                hbrBackground: ((COLOR_BTNFACE + 1) as isize) as HBRUSH,
-                lpszMenuName: ptr::null(),
-                lpszClassName: nom.as_ptr(),
-            };
-            RegisterClassW(&classe) != 0
-        }
-    })
-}
-
-/// Police de message du système — Segoe UI sur Windows 11 — plutôt que la
-/// police bitmap par défaut des contrôles, qui daterait la fenêtre de trente
-/// ans.
-fn police_systeme() -> HFONT {
-    let mut metriques = std::mem::MaybeUninit::<NONCLIENTMETRICSW>::zeroed();
-    let taille = std::mem::size_of::<NONCLIENTMETRICSW>() as u32;
-    // SAFETY: le champ `cbSize` est renseigné avant l'appel, comme l'exige
-    // `SystemParametersInfoW` ; le tampon est de la taille annoncée.
-    unsafe {
-        (*metriques.as_mut_ptr()).cbSize = taille;
-        if SystemParametersInfoW(
-            SPI_GETNONCLIENTMETRICS,
-            taille,
-            metriques.as_mut_ptr() as *mut c_void,
-            0,
-        ) != 0
-        {
-            let police = CreateFontIndirectW(&(*metriques.as_ptr()).lfMessageFont);
-            if !police.is_null() {
-                return police;
-            }
-        }
-        // Repli : une police est toujours mieux qu'aucune, et ce chemin ne
-        // change rien à la sécurité de la saisie.
-        GetStockObject(DEFAULT_GUI_FONT) as HFONT
-    }
-}
-
-/// Emplacement d'un contrôle dans la zone client, en pixels.
-#[derive(Debug, Clone, Copy)]
-struct Place {
-    x: i32,
-    y: i32,
-    largeur: i32,
-    hauteur: i32,
-}
-
-fn creer_controle(
-    parent: HWND,
-    classe: &str,
-    texte: &str,
-    style: u32,
-    place: Place,
-    id: usize,
-) -> HWND {
-    let classe_large = to_wide_null(classe);
-    let texte_large = to_wide_null(texte);
-    // SAFETY: les deux chaînes larges restent vivantes pour la durée de
-    // l'appel ; `parent` est une fenêtre valide ; `id` transite comme
-    // identifiant de contrôle, usage documenté du paramètre `hMenu` pour une
-    // fenêtre fille.
-    unsafe {
-        CreateWindowExW(
-            0,
-            classe_large.as_ptr(),
-            texte_large.as_ptr(),
-            WS_CHILD | WS_VISIBLE | style,
-            place.x,
-            place.y,
-            place.largeur,
-            place.hauteur,
-            parent,
-            id as *mut c_void,
-            GetModuleHandleW(ptr::null()),
-            ptr::null(),
-        )
-    }
-}
-
-/// Emplacement d'une ligne pleine largeur, à l'ordonnée donnée.
-fn ligne(y: i32, hauteur: i32) -> Place {
-    Place {
-        x: MARGE,
-        y,
-        largeur: LARGEUR_CHAMP,
-        hauteur,
-    }
-}
-
-fn appliquer_police(controle: HWND, police: HFONT) {
-    // SAFETY: `controle` est une fenêtre valide et `police` un HFONT valide ;
-    // `WM_SETFONT` avec `lParam = 1` demande un redessin immédiat.
-    unsafe {
-        SendMessageW(controle, WM_SETFONT, police as WPARAM, 1);
-    }
-}
-
-fn definir_texte(controle: HWND, texte: &str) {
-    if controle.is_null() {
-        return;
-    }
-    let large = to_wide_null(texte);
-    // SAFETY: chaîne large valide et vivante pour la durée de l'appel.
-    unsafe {
-        SetWindowTextW(controle, large.as_ptr());
-    }
-}
-
-/// Lit le texte d'un contrôle dans un tampon qui s'effacera à sa destruction.
-fn lire_texte(controle: HWND) -> Zeroizing<Vec<u16>> {
-    // SAFETY: `controle` est une fenêtre valide.
-    let longueur = unsafe { GetWindowTextLengthW(controle) };
-    if longueur <= 0 {
-        return Zeroizing::new(Vec::new());
-    }
-    let mut tampon = vec![0u16; longueur as usize + 1];
-    // SAFETY: le tampon a la capacité annoncée, `GetWindowTextW` écrit au plus
-    // `nmaxcount` unités, zéro final compris.
-    let ecrits = unsafe { GetWindowTextW(controle, tampon.as_mut_ptr(), tampon.len() as i32) };
-    tampon.truncate(ecrits.max(0) as usize);
-    Zeroizing::new(tampon)
-}
-
-/// Ramène la fenêtre au premier plan et donne le focus clavier au champ de mot
-/// de passe.
-///
-/// Porté tel quel de la fenêtre de l'agent, y compris l'emprunt temporaire du
-/// droit de premier plan par `AttachThreadInput`. Ce processus-ci possède le
-/// plus souvent déjà la fenêtre de premier plan — la console d'où `sidvault` a
-/// été lancé —, cas où l'emprunt ne change rien ; mais `--fenetre` peut aussi
-/// être lancé sans console visible (raccourci, tâche planifiée), et les trois
-/// mesures ci-dessous sont alors ce qui évite qu'une fenêtre de saisie
-/// apparaisse derrière tout le reste.
-///
-/// 1. **`AttachThreadInput` vers le fil de la fenêtre de premier plan**, le
-///    temps de l'appel : attaché à sa file d'entrée, notre fil hérite de son
-///    droit de premier plan. L'attachement est défait immédiatement après — un
-///    attachement durable ferait dépendre notre file de messages de celle d'un
-///    tiers.
-/// 2. **Passage bref par `HWND_TOPMOST` puis retour à `HWND_NOTOPMOST`**, qui
-///    relève la fenêtre dans l'ordre de profondeur sans l'y épingler : une
-///    fenêtre de saisie de mot de passe définitivement au-dessus de tout serait
-///    une nuisance, et n'ajouterait aucune sécurité.
-/// 3. **`FlashWindowEx` en dernier recours**, si le premier plan n'a malgré
-///    tout pas été obtenu : l'utilisateur voit alors clignoter le bouton de la
-///    barre des tâches plutôt que rien du tout.
-fn amener_au_premier_plan(fenetre: HWND, focus: HWND) {
-    // SAFETY: tous les appels ci-dessous prennent des fenêtres valides et des
-    // identifiants de fil obtenus juste avant ; aucun ne déréférence de
-    // pointeur fourni par nous.
-    unsafe {
-        let precedente = GetForegroundWindow();
-        let tid_precedent = if precedente.is_null() {
-            0
-        } else {
-            GetWindowThreadProcessId(precedente, ptr::null_mut())
-        };
-        let tid_nous = GetCurrentThreadId();
-        let attache = tid_precedent != 0
-            && tid_precedent != tid_nous
-            && AttachThreadInput(tid_nous, tid_precedent, 1) != 0;
-
-        // Deux `ShowWindow`, et le premier n'est pas redondant : Windows ignore
-        // le `nCmdShow` du tout premier appel d'un processus et applique à la
-        // place le `wShowWindow` du `STARTUPINFO` que son lanceur a fourni —
-        // « minimisé » ou « masqué » pour un raccourci. Le premier appel
-        // consomme l'état hérité, le second impose le nôtre.
-        ShowWindow(fenetre, SW_SHOW);
-        ShowWindow(fenetre, SW_SHOW);
-        SetWindowPos(fenetre, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-        SetWindowPos(fenetre, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-        BringWindowToTop(fenetre);
-        SetForegroundWindow(fenetre);
-        SetActiveWindow(fenetre);
-        SetFocus(focus);
-
-        if attache {
-            AttachThreadInput(tid_nous, tid_precedent, 0);
-        }
-
-        if GetForegroundWindow() != fenetre {
-            let clignotement = FLASHWINFO {
-                cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
-                hwnd: fenetre,
-                dwFlags: FLASHW_ALL | FLASHW_TIMERNOFG,
-                uCount: 0,
-                dwTimeout: 0,
-            };
-            FlashWindowEx(&clignotement);
-        }
-    }
+    *ENREGISTREE.get_or_init(|| super::win32::enregistrer_classe(CLASSE, Some(wnd_proc)))
 }
 
 /// Affiche l'écran d'ouverture et **bloque** jusqu'à sa fermeture.
@@ -598,46 +377,6 @@ fn chemin_propose(paths: &VaultPaths) -> String {
     paths.keyfile().display().to_string()
 }
 
-fn pomper_les_messages(fenetre: HWND) {
-    // SAFETY: `MSG` est une structure POD ; la remplir de zéros est un état
-    // initial valide, `GetMessageW` l'écrit entièrement avant tout usage.
-    let mut msg: MSG = unsafe { std::mem::zeroed() };
-    loop {
-        // SAFETY: `msg` est valide et mutable pour la durée de l'appel.
-        let resultat = unsafe { GetMessageW(&mut msg, ptr::null_mut(), 0, 0) };
-        // `0` : `WM_QUIT`. Négatif : erreur — dans les deux cas on sort, sans
-        // jamais interpréter le contenu d'un `MSG` non renseigné.
-        if resultat <= 0 {
-            return;
-        }
-
-        // Entrée et Échap traitées explicitement plutôt que confiées à
-        // `IsDialogMessageW` : cette fonction ne les traduit en `IDOK` /
-        // `IDCANCEL` que pour une vraie boîte de dialogue, qui seule répond à
-        // `DM_GETDEFID`. Cette fenêtre n'en est pas une.
-        if msg.message == WM_KEYDOWN {
-            let touche = (msg.wParam & 0xFFFF) as u16;
-            if touche == VK_RETURN || touche == VK_ESCAPE {
-                let commande = if touche == VK_RETURN { IDOK } else { IDCANCEL };
-                // SAFETY: fenêtre valide, message standard.
-                unsafe {
-                    PostMessageW(fenetre, WM_COMMAND, commande as WPARAM, 0);
-                }
-                continue;
-            }
-        }
-
-        // SAFETY: `msg` est renseignée par `GetMessageW` ; `IsDialogMessageW`
-        // assure la navigation au clavier (tabulation) entre les contrôles.
-        unsafe {
-            if IsDialogMessageW(fenetre, &msg) == 0 {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        }
-    }
-}
-
 /// Récupère le pointeur d'état d'une fenêtre. Nul avant son installation, ce
 /// qui est un cas normal : les premiers messages arrivent pendant
 /// `CreateWindowExW`.
@@ -812,6 +551,8 @@ unsafe fn tenter_ouverture(fenetre: HWND, etat: *mut Etat) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 
     use sidvault_core::crypto::kdf::Argon2Params;
     use sidvault_core::rng::TestRng;
