@@ -121,7 +121,7 @@ le coffre est verrouillé et offre de le déverrouiller, de le verrouiller ou
 d'ouvrir la fenêtre. Elle réapparaît d'elle-même après un redémarrage de
 l'Explorateur, qui emporte sinon toutes les icônes de la zone de notification.
 
-Et une **extension pour Chrome et Edge**, avec son relais `sidvault-proxy` :
+Et une **extension pour Chrome, Edge et Opera**, avec son relais `sidvault-proxy` :
 liste des entrées correspondant à l'onglet, remplissage sur geste explicite
 seulement, et proposition d'enregistrer un identifiant à la soumission d'un
 formulaire.

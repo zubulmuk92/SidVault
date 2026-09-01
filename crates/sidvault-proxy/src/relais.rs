@@ -516,7 +516,7 @@ mod tests {
     fn un_parent_qui_n_est_pas_un_navigateur_est_refuse_meme_avec_une_origine_valide() {
         // Le test d'intrusion de ce jalon a exploité exactement ce cas :
         // origine bien formée, manifeste bien renseigné, mais processus lancé
-        // directement plutôt que par Chrome ou Edge (`crate::parent`).
+        // directement plutôt que par un navigateur connu (`crate::parent`).
         let (_dossier, mut config) = config_autorisee();
         config.parent_navigateur = false;
         let entree = message(r#"{"pont":1,"id":1,"kind":"Status","args":{}}"#);

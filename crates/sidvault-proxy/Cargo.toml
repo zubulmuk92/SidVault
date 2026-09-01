@@ -68,6 +68,11 @@ windows-sys = { workspace = true, features = [
     # `Process32*W`, qui donnent le PID du processus parent — Windows n'a pas
     # d'appel direct « qui m'a lancé » (`crate::parent`).
     "Win32_System_Diagnostics_ToolHelp",
+    # `Win32_System_SystemInformation` : `GetSystemDirectoryW`, qui donne le
+    # seul `cmd.exe` que `crate::parent` accepte comme interposition de
+    # Chromium — un `cmd.exe` déposé ailleurs par un attaquant n'ouvrirait
+    # sinon la remontée d'un rang qu'au prix d'une copie de fichier.
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
 
