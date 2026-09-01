@@ -1,5 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Bricolage_Grotesque, IBM_Plex_Sans, IBM_Plex_Mono } from "next/font/google";
+import { AmbientGlow } from "@/components/AmbientGlow";
+import { MotionPreferences } from "@/components/MotionPreferences";
 import "./globals.css";
 
 const bricolage = Bricolage_Grotesque({
@@ -114,7 +116,15 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
         />
       </head>
-      <body className="bg-graphite font-body text-ink antialiased">{children}</body>
+      <body className="bg-graphite font-body text-ink antialiased">
+        {/* Une seule enveloppe pour toute la page, halo ambiant compris : le
+            respect de `prefers-reduced-motion` est une propriété du document,
+            pas une option que chaque composant animé devrait re-déclarer. */}
+        <MotionPreferences>
+          <AmbientGlow />
+          {children}
+        </MotionPreferences>
+      </body>
     </html>
   );
 }

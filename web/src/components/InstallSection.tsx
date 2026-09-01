@@ -1,3 +1,6 @@
+"use client";
+
+import { motion } from "motion/react";
 import { Reveal } from "./Reveal";
 
 export function InstallSection() {
@@ -20,7 +23,7 @@ export function InstallSection() {
           <div className="flex flex-wrap gap-3.5">
             <a
               href="https://github.com/zubulmuk92/SidVault/releases"
-              className="inline-flex items-center gap-2 rounded-md bg-linear-to-br from-[#74c9b5] to-teal px-6.5 py-3.5 text-[.92rem] font-semibold text-graphite shadow-[0_1px_0_rgba(255,255,255,.3)_inset,0_10px_24px_-14px_rgba(95,184,163,.6)] transition-transform duration-200 hover:-translate-y-0.5 hover:shadow-[0_1px_0_rgba(255,255,255,.35)_inset,0_16px_30px_-12px_rgba(95,184,163,.55)] active:translate-y-0"
+              className="inline-flex items-center gap-2 rounded-md bg-linear-to-br from-teal-bright to-teal px-6.5 py-3.5 text-[.92rem] font-semibold text-graphite shadow-[0_1px_0_rgba(255,255,255,.3)_inset,0_10px_24px_-14px_rgba(95,184,163,.6)] transition-transform duration-200 hover:-translate-y-0.5 hover:shadow-[0_1px_0_rgba(255,255,255,.35)_inset,0_16px_30px_-12px_rgba(95,184,163,.55)] active:translate-y-0"
             >
               Dernière release ↓
             </a>
@@ -32,7 +35,17 @@ export function InstallSection() {
             </a>
           </div>
         </Reveal>
-        <Reveal delay={0.15}>
+        {/* La perspective doit être portée par la transformation elle-même :
+            en CSS, `perspective` ne cadre que les enfants de son porteur, pas
+            son propre `rotateX`. `transformPerspective` la place au bon
+            endroit — le terminal se redresse alors avec un point de fuite. */}
+        <motion.div
+          initial={{ opacity: 0, rotateX: 22, y: 24 }}
+          whileInView={{ opacity: 1, rotateX: 0, y: 0 }}
+          viewport={{ once: true, margin: "-80px" }}
+          transition={{ duration: 0.7, delay: 0.15, ease: [0.2, 0.65, 0.3, 0.9] }}
+          style={{ transformOrigin: "50% 0%", transformPerspective: 1400 }}
+        >
           <div className="overflow-hidden rounded-xl border border-hairline bg-[#0d1210] shadow-[0_30px_60px_-30px_rgba(0,0,0,.7)]">
             <div className="flex items-center gap-1.5 border-b border-hairline bg-steel-2 px-4 py-3">
               <span className="h-2.5 w-2.5 rounded-full bg-[#d97a5f]/60" />
@@ -55,10 +68,11 @@ export function InstallSection() {
                 <span className="text-teal">sidvault</span> init
                 {"\n\n"}
                 <span className="text-ink-faint"># tout reste sur cette machine</span>
+                <span className="code-cursor" aria-hidden />
               </code>
             </pre>
           </div>
-        </Reveal>
+        </motion.div>
       </div>
     </section>
   );

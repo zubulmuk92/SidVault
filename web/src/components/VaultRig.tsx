@@ -44,6 +44,7 @@ export function VaultRig() {
         className="vault-rig relative h-[280px] w-[280px]"
         style={{ rotateX, rotateZ }}
       >
+        <div className="vault-ring" />
         {PLATES.map(({ n, label, Icon, cls }) => (
           <div
             key={n}

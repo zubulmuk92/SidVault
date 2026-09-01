@@ -60,7 +60,7 @@ export function ComparisonTable() {
                   <th className="p-4 font-technical text-[.72rem] font-medium tracking-wide text-ink-faint uppercase">
                     Fonctionnalité
                   </th>
-                  <th className="p-4 font-technical text-[.72rem] font-semibold tracking-wide text-teal uppercase">
+                  <th className="column-raised p-4 font-technical text-[.72rem] font-semibold tracking-wide text-teal uppercase">
                     SidVault
                   </th>
                   <th className="p-4 font-technical text-[.72rem] font-medium tracking-wide text-ink-faint uppercase">
@@ -81,7 +81,7 @@ export function ComparisonTable() {
                     className={i !== ROWS.length - 1 ? "border-b border-hairline" : ""}
                   >
                     <td className="p-4 text-ink">{row.feature}</td>
-                    <td className="bg-teal/[.04] p-4">
+                    <td className="column-raised bg-teal/[.04] p-4">
                       <CellValue value={row.sidvault} />
                     </td>
                     <td className="p-4">

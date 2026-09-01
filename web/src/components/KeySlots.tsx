@@ -1,5 +1,6 @@
 import { PasswordIcon, RecoveryIcon, TpmIcon, YubikeyIcon } from "./icons";
 import { Reveal, RevealGroup, RevealItem } from "./Reveal";
+import { TiltCard } from "./TiltCard";
 
 const SLOTS = [
   {
@@ -45,16 +46,22 @@ export function KeySlots() {
         </Reveal>
         <RevealGroup className="grid grid-cols-1 gap-px overflow-hidden rounded-[10px] border border-hairline bg-hairline sm:grid-cols-2 lg:grid-cols-4">
           {SLOTS.map(({ Icon, title, body }) => (
-            <RevealItem
-              key={title}
-              className="group relative flex flex-col gap-4 bg-steel-2 p-7 pb-6.5 transition-colors duration-250 hover:bg-[#1c2622]"
-            >
-              <span className="absolute top-0 left-0 right-0 h-0.5 origin-left scale-x-0 bg-teal transition-transform duration-300 group-hover:scale-x-100" />
-              <div className="flex h-10 w-10 items-center justify-center rounded-[9px] border border-hairline bg-linear-to-br from-teal/16 to-teal/2 text-teal">
-                <Icon className="h-[19px] w-[19px]" />
-              </div>
-              <h3 className="font-body text-[1.02rem] font-semibold">{title}</h3>
-              <p className="text-[.86rem] leading-relaxed text-ink-dim">{body}</p>
+            <RevealItem key={title}>
+              <TiltCard
+                max={5}
+                className="group flex h-full flex-col gap-4 bg-steel-2 p-7 pb-6.5 transition-colors duration-250 hover:bg-[#1c2622]"
+              >
+                <span className="absolute top-0 left-0 right-0 h-0.5 origin-left scale-x-0 bg-teal transition-transform duration-300 group-hover:scale-x-100" />
+                <div className="flex h-10 w-10 items-center justify-center rounded-[9px] border border-hairline bg-linear-to-br from-teal/16 to-teal/2 text-teal [transform:translateZ(18px)]">
+                  <Icon className="h-[19px] w-[19px]" />
+                </div>
+                <h3 className="font-body text-[1.02rem] font-semibold [transform:translateZ(18px)]">
+                  {title}
+                </h3>
+                <p className="text-[.86rem] leading-relaxed text-ink-dim [transform:translateZ(12px)]">
+                  {body}
+                </p>
+              </TiltCard>
             </RevealItem>
           ))}
         </RevealGroup>

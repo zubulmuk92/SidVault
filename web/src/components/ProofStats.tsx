@@ -1,4 +1,5 @@
 import { Reveal, RevealGroup, RevealItem } from "./Reveal";
+import { TiltCard } from "./TiltCard";
 
 const STATS = [
   { value: "0", unit: "octet", label: "envoyé sur le réseau" },
@@ -27,16 +28,18 @@ export function ProofStats() {
         </Reveal>
         <RevealGroup className="grid grid-cols-1 gap-px overflow-hidden rounded-[10px] border border-hairline bg-hairline sm:grid-cols-2 lg:grid-cols-4">
           {STATS.map(({ value, unit, label }) => (
-            <RevealItem key={label} className="bg-steel-2 p-7">
-              <div className="mb-1.5 font-display text-[2rem] font-bold text-teal sm:text-[2.3rem]">
-                {value}
-                {unit && (
-                  <span className="ml-1.5 font-technical text-[.9rem] font-normal text-ink-faint">
-                    {unit}
-                  </span>
-                )}
-              </div>
-              <p className="text-[.86rem] text-ink-dim">{label}</p>
+            <RevealItem key={label}>
+              <TiltCard max={5} className="h-full bg-steel-2 p-7">
+                <div className="engraved mb-1.5 font-display text-[2rem] font-bold text-teal [transform:translateZ(16px)] sm:text-[2.3rem]">
+                  {value}
+                  {unit && (
+                    <span className="ml-1.5 font-technical text-[.9rem] font-normal text-ink-faint">
+                      {unit}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[.86rem] text-ink-dim [transform:translateZ(8px)]">{label}</p>
+              </TiltCard>
             </RevealItem>
           ))}
         </RevealGroup>

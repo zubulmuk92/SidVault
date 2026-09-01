@@ -20,7 +20,7 @@ export function Hero() {
         <div className="mb-10 flex flex-wrap gap-3.5">
           <a
             href="#installer"
-            className="inline-flex items-center gap-2 rounded-md bg-linear-to-br from-[#74c9b5] to-teal px-6.5 py-3.5 text-[.92rem] font-semibold text-graphite shadow-[0_1px_0_rgba(255,255,255,.3)_inset,0_10px_24px_-14px_rgba(95,184,163,.6)] transition-transform duration-200 hover:-translate-y-0.5 hover:shadow-[0_1px_0_rgba(255,255,255,.35)_inset,0_16px_30px_-12px_rgba(95,184,163,.55)] active:translate-y-0"
+            className="inline-flex items-center gap-2 rounded-md bg-linear-to-br from-teal-bright to-teal px-6.5 py-3.5 text-[.92rem] font-semibold text-graphite shadow-[0_1px_0_rgba(255,255,255,.3)_inset,0_10px_24px_-14px_rgba(95,184,163,.6)] transition-transform duration-200 hover:-translate-y-0.5 hover:shadow-[0_1px_0_rgba(255,255,255,.35)_inset,0_16px_30px_-12px_rgba(95,184,163,.55)] active:translate-y-0"
           >
             Installer sur Windows
           </a>

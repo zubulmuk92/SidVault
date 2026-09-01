@@ -1,4 +1,5 @@
 import Image from "next/image";
+import { ScrollProgress } from "./ScrollProgress";
 
 const LINKS = [
   { href: "#serrures", label: "Serrures" },
@@ -10,6 +11,7 @@ const LINKS = [
 export function Nav() {
   return (
     <header className="sticky top-0 z-50 border-b border-hairline bg-graphite/80 backdrop-blur-md">
+      <ScrollProgress />
       <div className="mx-auto flex max-w-6xl items-center justify-between px-8 py-4">
         <a
           href="#"

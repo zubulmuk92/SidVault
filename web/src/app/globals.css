@@ -10,6 +10,10 @@
   --ink-faint: #5f7269;
   --teal: #5fb8a3;
   --teal-dim: #3a7a6a;
+  /* Point haut du dégradé de la palette teal : sert d'amorce aux boutons
+     pleins et de crête au liseré de progression. Nommé plutôt que répété en
+     littéral dans trois composants. */
+  --teal-bright: #74c9b5;
   --brass: #c9a24d;
   --brass-dim: #8a7238;
   --danger: #d97a5f;
@@ -25,6 +29,7 @@
   --color-ink-faint: var(--ink-faint);
   --color-teal: var(--teal);
   --color-teal-dim: var(--teal-dim);
+  --color-teal-bright: var(--teal-bright);
   --color-brass: var(--brass);
   --color-brass-dim: var(--brass-dim);
   --color-danger: var(--danger);
@@ -49,13 +54,80 @@ body {
 }
 
 /* Trame fine, à l'échelle du sujet : un coffre est une pièce mécanique, pas
-   un dégradé décoratif. Basse opacité — elle se sent avant de se voir. */
+   un dégradé décoratif. Basse opacité — elle se sent avant de se voir.
+   Dérive lente en boucle : la trame d'un instrument de précision n'est
+   jamais parfaitement figée. Coupée sous `prefers-reduced-motion`. */
 .blueprint {
   background-image:
     linear-gradient(rgba(159, 176, 170, 0.05) 1px, transparent 1px),
     linear-gradient(90deg, rgba(159, 176, 170, 0.05) 1px, transparent 1px);
   background-size: 44px 44px;
   background-position: center top;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .blueprint {
+    animation: blueprint-drift 90s linear infinite;
+  }
+}
+@keyframes blueprint-drift {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 44px 44px;
+  }
+}
+
+/* Halo ambiant plein écran, fixé derrière le contenu, dérive très
+   doucement avec le scroll (piloté par `AmbientGlow.tsx`). Une seule
+   instance pour toute la page : l'atmosphère se sent, elle ne s'annonce
+   pas section par section. Variable préfixée `--ambient-` : les custom
+   properties héritent, un nom générique finirait tôt ou tard par entrer en
+   collision avec celles injectées plus bas dans l'arbre. */
+.ambient-glow {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 900px 600px at 18% var(--ambient-y, 10%), rgba(95, 184, 163, 0.1), transparent 60%),
+    radial-gradient(ellipse 700px 500px at 86% calc(var(--ambient-y, 10%) + 38%), rgba(201, 162, 77, 0.06), transparent 65%);
+}
+
+/* ---------- cartes à bascule légère (KeySlots, ProofStats) ----------
+   Même principe que `.vault-rig` mais pour une seule plaque plane. La
+   perspective n'est pas ici : `TiltCard` la porte lui-même via
+   `transformPerspective`, car `perspective` ne cadre que les enfants
+   directs et un composant de révélation s'intercale entre la grille et la
+   carte. Reste ici ce que Tailwind n'exprime pas : le contexte 3D pour les
+   `translateZ` internes, et la lueur spéculaire qui suit le curseur. */
+.tilt-card {
+  transform-style: preserve-3d;
+}
+/* Promotion en couche de composition seulement pendant le survol : une
+   grille en compte huit, les garder toutes promues en permanence — y
+   compris hors écran — coûte de la mémoire graphique pour une animation
+   qui ne joue que sous le curseur. */
+.tilt-card:hover {
+  will-change: transform;
+}
+.tilt-card-glow {
+  background: radial-gradient(
+    260px circle at var(--tilt-glow-x, 50%) var(--tilt-glow-y, 50%),
+    rgba(255, 255, 255, 0.07),
+    transparent 70%
+  );
+}
+.tilt-card:hover .tilt-card-glow {
+  opacity: 1;
+}
+
+/* Chiffre gravé : léger relief plutôt qu'un aplat, comme une plaque
+   estampée. */
+.engraved {
+  text-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.12),
+    0 -1px 1px rgba(0, 0, 0, 0.55);
 }
 
 /* ---------- pile de serrures 3D (hero) ----------
@@ -133,4 +205,114 @@ body {
   inset: 14px;
   border-radius: 50%;
   border: 1.5px solid rgba(10, 14, 12, 0.5);
+}
+
+/* Anneau de laiton sous la pile — un plateau qui tourne lentement,
+   toujours en mouvement même quand la souris ne touche à rien. Le
+   masque radial ne garde que la couronne, pour qu'il se lise comme un
+   disque mécanique et non une tache. */
+.vault-ring {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 340px;
+  height: 340px;
+  margin-left: -170px;
+  margin-top: -170px;
+  border-radius: 50%;
+  transform: translateZ(-30px);
+  border: 1px solid rgba(201, 162, 77, 0.22);
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    rgba(201, 162, 77, 0.4) 8deg,
+    transparent 22deg,
+    transparent 158deg,
+    rgba(95, 184, 163, 0.32) 172deg,
+    transparent 192deg,
+    transparent 360deg
+  );
+  -webkit-mask: radial-gradient(circle, transparent 61%, #000 63%, #000 100%);
+  mask: radial-gradient(circle, transparent 61%, #000 63%, #000 100%);
+  opacity: 0.85;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .vault-ring {
+    animation: vault-ring-spin 24s linear infinite;
+  }
+}
+@keyframes vault-ring-spin {
+  from {
+    transform: translateZ(-30px) rotate(0deg);
+  }
+  to {
+    transform: translateZ(-30px) rotate(360deg);
+  }
+}
+
+/* Balayage périodique sur chaque plaque — un reflet qui traverse la pile
+   toutes les quelques secondes, comme une lecture d'authentification.
+   Même timing sur les quatre plaques : la parallaxe de profondeur suffit
+   à donner l'impression d'un seul passage à travers l'empilement. */
+.vault-plate::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-image: linear-gradient(
+    115deg,
+    transparent 42%,
+    rgba(255, 255, 255, 0.16) 50%,
+    transparent 58%
+  );
+  background-size: 260% 100%;
+  background-position: -130% 0;
+  mix-blend-mode: overlay;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .vault-plate::after {
+    animation: vault-sweep 6s ease-in-out infinite;
+    animation-delay: 1.2s;
+  }
+}
+@keyframes vault-sweep {
+  0%,
+  70% {
+    background-position: -130% 0;
+  }
+  100% {
+    background-position: 130% 0;
+  }
+}
+
+/* Colonne SidVault du comparatif : embossée plutôt que simplement teintée,
+   pour rester l'ancre de lecture sans qu'aucune ligne n'ait besoin de 3D. */
+.column-raised {
+  box-shadow:
+    inset 1px 0 0 rgba(95, 184, 163, 0.18),
+    inset -1px 0 0 rgba(95, 184, 163, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+/* Curseur clignotant en fin de bloc de code. Le clignotement est coupé sous
+   `prefers-reduced-motion`, comme les trois autres boucles de cette feuille :
+   c'est justement le type de scintillement répété que le réglage vise. */
+.code-cursor {
+  display: inline-block;
+  width: 0.5em;
+  height: 1em;
+  margin-left: 2px;
+  background: var(--teal);
+  vertical-align: text-bottom;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .code-cursor {
+    animation: code-blink 1.1s step-end infinite;
+  }
+}
+@keyframes code-blink {
+  50% {
+    opacity: 0;
+  }
 }
