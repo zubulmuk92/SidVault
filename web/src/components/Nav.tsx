@@ -1,4 +1,5 @@
 import Image from "next/image";
+import { cheminPublic } from "@/lib/site";
 import { ScrollProgress } from "./ScrollProgress";
 
 const LINKS = [
@@ -18,7 +19,7 @@ export function Nav() {
           className="flex items-center gap-2.5 font-display text-lg font-bold tracking-tight"
         >
           <Image
-            src="/logo.png"
+            src={cheminPublic("/logo.png")}
             alt=""
             width={40}
             height={40}

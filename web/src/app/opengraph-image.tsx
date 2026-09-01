@@ -2,8 +2,13 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ImageResponse } from "next/og";
 
+// L'image est la même à chaque requête : en export statique, Next exige que
+// la route le déclare pour l'écrire une fois sur disque au lieu de la rendre
+// à la demande.
+export const dynamic = "force-static";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
+export const alt = "SidVault";
 
 export default async function Image() {
   const logo = await readFile(join(process.cwd(), "public", "logo.png"));

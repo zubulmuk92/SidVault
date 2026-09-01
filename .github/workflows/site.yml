@@ -1,0 +1,72 @@
+name: Site
+
+on:
+  push:
+    branches: [main]
+    # Le site est une partie du dépôt parmi d'autres : sans ce filtre, chaque
+    # commit sur les crates Rust ou l'extension redéploierait à l'identique.
+    paths:
+      - "web/**"
+      - ".github/workflows/site.yml"
+  workflow_dispatch:
+
+# Pages n'a qu'un état publié : deux exécutions concurrentes se marcheraient
+# dessus. `cancel-in-progress: false` laisse la publication en cours se
+# terminer, un déploiement interrompu à mi-chemin étant plus difficile à
+# rattraper qu'un déploiement en retard.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+# Le jeton fourni aux workflows est en lecture seule par défaut. `deploy-pages`
+# a besoin d'écrire sur Pages, et de `id-token` pour signer l'artefact qu'il
+# publie. Rien de plus : ce workflow ne pousse aucun commit.
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # `enablement: true` active Pages avec la source « GitHub Actions » si ce
+      # n'est pas déjà fait, ce qui évite d'avoir à le régler à la main dans les
+      # paramètres du dépôt. Sur un dépôt déjà configuré, l'étape ne fait rien.
+      - uses: actions/configure-pages@v5
+        with:
+          enablement: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # `npm ci` et non `npm install` : ce qui est publié doit être construit
+      # avec exactement les versions du `package-lock.json` commis.
+      - run: npm ci
+        working-directory: web
+      # Produit `web/out` : le script `build` enchaîne `next build`
+      # (`output: "export"`) et `scripts/finaliser-export.mjs`. `next build`
+      # type-vérifie le projet au passage, un `tsc --noEmit` séparé serait
+      # redondant — et devrait de toute façon passer *après* lui, les types
+      # générés par Next (`LayoutProps`) n'existant pas avant.
+      - run: npm run build
+        working-directory: web
+      # ESLint n'arrête pas `next build` : sans cette étape, une règle violée
+      # partirait en production sans un mot.
+      - run: npm run lint
+        working-directory: web
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/out
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

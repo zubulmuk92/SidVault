@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Bricolage_Grotesque, IBM_Plex_Sans, IBM_Plex_Mono } from "next/font/google";
 import { AmbientGlow } from "@/components/AmbientGlow";
 import { MotionPreferences } from "@/components/MotionPreferences";
+import { SITE_URL } from "@/lib/site";
 import "./globals.css";
 
 const bricolage = Bricolage_Grotesque({
@@ -24,7 +25,6 @@ const plexMono = IBM_Plex_Mono({
   display: "swap",
 });
 
-const SITE_URL = "https://sidvault.app";
 const TITLE = "SidVault — le coffre à mots de passe qui ne parle à personne";
 const DESCRIPTION =
   "SidVault chiffre, déverrouille et génère entièrement sur votre machine Windows. Argon2id, XChaCha20-Poly1305, quatre facteurs de déverrouillage, zéro appel réseau. Logiciel libre.";
@@ -61,13 +61,13 @@ export const metadata: Metadata = {
     siteName: "SidVault",
     title: TITLE,
     description: DESCRIPTION,
-    images: [{ url: "/opengraph-image", width: 1200, height: 630, alt: "SidVault" }],
+    images: [{ url: "/opengraph-image.png", width: 1200, height: 630, alt: "SidVault" }],
   },
   twitter: {
     card: "summary_large_image",
     title: TITLE,
     description: DESCRIPTION,
-    images: ["/opengraph-image"],
+    images: ["/opengraph-image.png"],
   },
   robots: {
     index: true,

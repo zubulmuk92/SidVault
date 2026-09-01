@@ -1,4 +1,5 @@
 import Image from "next/image";
+import { cheminPublic } from "@/lib/site";
 
 export function Footer() {
   return (
@@ -9,7 +10,7 @@ export function Footer() {
           className="flex items-center gap-2.5 font-display text-base font-bold tracking-tight"
         >
           <Image
-            src="/logo.png"
+            src={cheminPublic("/logo.png")}
             alt=""
             width={34}
             height={34}
