@@ -104,6 +104,19 @@ pub enum CliError {
     /// d'une sauvegarde — y compris toute forme qui tenterait de sortir de ce
     /// répertoire.
     BackupNotFound(String),
+    /// L'argument de « declarer-extension » n'est pas un identifiant
+    /// d'extension Chromium.
+    IdentifiantExtensionInvalide,
+    /// « declarer-extension » a été lancée sans élévation. Le manifeste vit
+    /// sous %ProgramFiles%, inscriptible aux seuls administrateurs — c'est la
+    /// propriété de sécurité, pas un obstacle à contourner.
+    ElevationRequise,
+    /// Le manifeste d'hôte natif n'a pas pu être lu, compris, ou réécrit.
+    /// `cause` est une constante du programme, jamais une donnée lue.
+    ManifesteHoteNatif {
+        chemin: std::path::PathBuf,
+        cause: &'static str,
+    },
 }
 
 impl fmt::Display for CliError {
@@ -259,6 +272,25 @@ impl fmt::Display for CliError {
                 "« {nom} » ne correspond à aucune sauvegarde de ce coffre. Utilisez « sidvault \
                  lister-sauvegardes » pour voir les noms exacts."
             ),
+            Self::IdentifiantExtensionInvalide => write!(
+                f,
+                "identifiant d'extension invalide : attendu 32 lettres de « a » à « p », ou \
+                 « chrome-extension://<identifiant>/ ». Il se lit dans chrome://extensions \
+                 après avoir chargé l'extension"
+            ),
+            Self::ElevationRequise => write!(
+                f,
+                "cette commande écrit le manifeste d'hôte natif sous %ProgramFiles%, et exige \
+                 donc un terminal administrateur. Ce répertoire n'est pas inscriptible par \
+                 votre compte, et c'est délibéré : c'est ce qui empêche un programme \
+                 quelconque d'y déclarer sa propre extension"
+            ),
+            Self::ManifesteHoteNatif { chemin, cause } => write!(
+                f,
+                "manifeste d'hôte natif inutilisable ({cause}) : {}. Rien n'a été écrit. \
+                 Réinstallez SidVault, ou relancez scripts/install.ps1",
+                chemin.display()
+            ),
         }
     }
 }
@@ -294,7 +326,10 @@ impl CliError {
             // ce n'est pas une erreur de saisie de l'utilisateur.
             Self::VaultCorrupted | Self::VaultUnreadable(_) | Self::RewrapVerificationFailed => 7,
             Self::NoTotp => 8,
-            Self::InvalidGeneratorParams | Self::InvalidTotpSecret | Self::EmptyTitle => 9,
+            Self::InvalidGeneratorParams
+            | Self::InvalidTotpSecret
+            | Self::EmptyTitle
+            | Self::IdentifiantExtensionInvalide => 9,
             Self::ImportUnreadable(_) | Self::InvalidColumnMapping(_) => 10,
             Self::VaultNotFound(_)
             | Self::VaultAlreadyExists(_)
@@ -304,8 +339,14 @@ impl CliError {
             | Self::ClipboardUnavailable(_)
             | Self::AgentNoVault
             | Self::RecoveryKitUnbuildable
-            | Self::AgentBusiness(_) => 1,
+            | Self::AgentBusiness(_)
+            | Self::ManifesteHoteNatif { .. } => 1,
             Self::BackupNotFound(_) => 11,
+            // Ne rejoint aucun groupe existant : contrairement aux erreurs
+            // ci-dessus, ce n'est ni une saisie invalide, ni un fichier
+            // illisible — c'est un préalable manquant, que l'utilisateur lève
+            // en relançant depuis un terminal administrateur.
+            Self::ElevationRequise => 12,
         }
     }
 
