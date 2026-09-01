@@ -79,18 +79,38 @@ que vous venez de recompiler.** `SHA256SUMS.txt` nomme les quatre binaires
 par leur nom de fichier nu (`sidvault.exe`, `sidvault-agent.exe`, …), mais
 ces quatre fichiers ne sont publiés **qu'à l'intérieur** de l'archive
 `SidVault-<version>-binaires-x86_64.zip` — ils n'existent pas tels quels dans
-votre dossier de téléchargements. Lancer
+votre dossier de téléchargements.
+
+`sha256sum` n'existe pas sous Windows PowerShell — l'environnement que ce
+document, comme `docs/installation.md`, suppose partout ailleurs. Voici
+l'équivalent en PowerShell : une ligne de `SHA256SUMS.txt` par entrée
+(`<empreinte><deux espaces><nom de fichier>`), le fichier nommé haché à son
+tour, et un verdict qui distingue explicitement le fichier absent :
 
 ```powershell
-sha256sum -c SHA256SUMS.txt
+Get-Content SHA256SUMS.txt | ForEach-Object {
+  $empreinte, $fichier = $_ -split '  ', 2
+  if (-not (Test-Path $fichier)) {
+    "MANQUANT   $fichier"
+  } elseif ((Get-FileHash $fichier -Algorithm SHA256).Hash -ieq $empreinte) {
+    "OK         $fichier"
+  } else {
+    "ECHEC      $fichier"
+  }
+}
 ```
 
-directement à côté du `.zip` encore fermé vérifie seulement les deux lignes
-de l'installeur et de l'archive elle-même, et rend quatre lignes « fichier
-introuvable » pour les quatre binaires qu'elle nomme. Ce n'est pas la release
-qui est cassée : **extrayez d'abord l'archive à côté de `SHA256SUMS.txt`**,
-puis relancez la commande — les sept lignes (installeur, archive, quatre
-binaires) se vérifient alors toutes.
+Lancé directement à côté du `.zip` encore fermé, ce script rend `OK` pour
+l'installeur et l'archive elle-même, et **`MANQUANT` pour les quatre
+binaires** qu'elle nomme — précisément le cas annoncé ci-dessus, pas une
+release cassée. **Extrayez d'abord l'archive à côté de `SHA256SUMS.txt`**,
+puis relancez : les six lignes du fichier (installeur, archive, quatre
+binaires) rendent alors toutes `OK`.
+
+Si vous disposez de Git Bash ou de WSL, la forme `sha256sum -c
+SHA256SUMS.txt` fait la même vérification en une commande — mais ce n'est
+pas ce que ce document ni `docs/installation.md` supposent disponible par
+défaut, d'où la forme PowerShell ci-dessus en premier.
 
 ## Ce que ceci ne couvre pas encore
 

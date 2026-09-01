@@ -52,10 +52,10 @@ Aucune étape de compilation. Un répertoire de l'extension est chargé tel
 quel : ce que vous auditez est ce que le navigateur exécute.
 
 Lequel dépend de comment SidVault est arrivé sur la machine. Si vous êtes
-passé par l'installeur `.exe` (`docs/installation.md`), il a déjà déposé ce
-répertoire à `%ProgramFiles%\SidVault\extension` — inutile de cloner le
-dépôt. Si vous travaillez depuis les sources, c'est le répertoire
-`extension/` du dépôt.
+passé par l'installeur `.exe` ([`docs/installation.md`](installation.md)),
+il a déjà déposé ce répertoire à `%ProgramFiles%\SidVault\extension` —
+inutile de cloner le dépôt. Si vous travaillez depuis les sources, c'est le
+répertoire `extension/` du dépôt.
 
 **Edge**
 
