@@ -26,6 +26,7 @@ pub mod argon2_calib;
 pub mod atomic_write;
 pub mod clipboard;
 pub mod commands;
+pub mod elevation;
 pub mod entry_input;
 pub mod errors;
 pub mod keyfile;
