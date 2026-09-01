@@ -111,6 +111,43 @@ pub fn fusionner_origines(
     Ok(rendu)
 }
 
+/// Ce qui peut faire échouer une déclaration, une fois l'identifiant validé.
+#[derive(Debug)]
+pub enum DeclarationEchec {
+    /// Le manifeste n'a pas pu être lu — absent, ou droits insuffisants.
+    Lecture(std::io::Error),
+    /// Il a été lu mais n'est pas exploitable.
+    Manifeste(ErreurManifeste),
+    /// La réécriture a échoué. Le fichier en place est intact.
+    Ecriture(std::io::Error),
+}
+
+/// Chemin du manifeste installé : le répertoire de l'exécutable courant, joint
+/// au nom du manifeste.
+///
+/// Même règle que `sidvault_ui::registre::chemin_manifeste`, et pour la même
+/// raison : l'installeur copie les binaires et le manifeste ensemble. Dérivé de
+/// l'exécutable et **jamais** du `PATH` — c'est ce qui garantit qu'une
+/// installation sous `%ProgramFiles%` écrit bien son propre manifeste.
+pub fn chemin_manifeste_installe() -> std::io::Result<PathBuf> {
+    let executable = std::env::current_exe()?;
+    let dossier = executable.parent().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "l'exécutable courant n'a pas de répertoire parent",
+        )
+    })?;
+    Ok(dossier.join(NOM_MANIFESTE))
+}
+
+/// Lit le manifeste, y fusionne `origine`, et le réécrit atomiquement.
+pub fn declarer(chemin: &Path, origine: &str, remplacer: bool) -> Result<(), DeclarationEchec> {
+    let texte = std::fs::read_to_string(chemin).map_err(DeclarationEchec::Lecture)?;
+    let rendu =
+        fusionner_origines(&texte, origine, remplacer).map_err(DeclarationEchec::Manifeste)?;
+    crate::atomic_write::write_text_atomically(chemin, &rendu).map_err(DeclarationEchec::Ecriture)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,7 +178,10 @@ mod tests {
 
     #[test]
     fn une_longueur_autre_que_32_est_refusée() {
-        assert_eq!(normaliser_identifiant("abcdefghijklmnopabcdefghijklmno"), None);
+        assert_eq!(
+            normaliser_identifiant("abcdefghijklmnopabcdefghijklmno"),
+            None
+        );
         assert_eq!(
             normaliser_identifiant("abcdefghijklmnopabcdefghijklmnopq"),
             None
@@ -152,13 +192,22 @@ mod tests {
     fn une_lettre_hors_de_a_p_est_refusée() {
         // Les identifiants Chromium n'emploient que les seize premières
         // lettres : « q » et « z » n'y apparaissent jamais.
-        assert_eq!(normaliser_identifiant("qbcdefghijklmnopabcdefghijklmnop"), None);
-        assert_eq!(normaliser_identifiant("zbcdefghijklmnopabcdefghijklmnop"), None);
+        assert_eq!(
+            normaliser_identifiant("qbcdefghijklmnopabcdefghijklmnop"),
+            None
+        );
+        assert_eq!(
+            normaliser_identifiant("zbcdefghijklmnopabcdefghijklmnop"),
+            None
+        );
     }
 
     #[test]
     fn les_majuscules_sont_refusées() {
-        assert_eq!(normaliser_identifiant("ABCDEFGHIJKLMNOPABCDEFGHIJKLMNOP"), None);
+        assert_eq!(
+            normaliser_identifiant("ABCDEFGHIJKLMNOPABCDEFGHIJKLMNOP"),
+            None
+        );
     }
 
     #[test]
@@ -280,5 +329,37 @@ mod tests {
         let objet = r#"{"name": "ch.sidvault.proxy"}"#;
         let rendu = fusionner_origines(objet, ORIGINE_A, false).expect("fusion");
         assert_eq!(origines_de(&rendu), vec![ORIGINE_A.to_owned()]);
+    }
+
+    #[test]
+    fn declarer_ecrit_le_fichier_et_refuse_un_manifeste_absent() {
+        let dir = tempfile::tempdir().expect("répertoire temporaire");
+        let chemin = dir.path().join(NOM_MANIFESTE);
+
+        // Absent : refusé, et rien n'est créé. Écrire un manifeste neuf
+        // par-dessus une absence masquerait une installation cassée.
+        assert!(matches!(
+            declarer(&chemin, ORIGINE_A, false),
+            Err(DeclarationEchec::Lecture(_))
+        ));
+        assert!(!chemin.exists(), "aucun manifeste ne doit être créé");
+
+        std::fs::write(&chemin, manifeste("")).expect("écriture du manifeste d'essai");
+        declarer(&chemin, ORIGINE_A, false).expect("déclaration");
+        let relu = std::fs::read_to_string(&chemin).expect("relecture");
+        assert_eq!(origines_de(&relu), vec![ORIGINE_A.to_owned()]);
+    }
+
+    #[test]
+    fn le_nom_du_manifeste_est_epingle_a_son_litteral() {
+        // Ce nom vit à trois endroits : ici, `sidvault_ui::registre::NOM_MANIFESTE`
+        // et `packaging/sidvault.iss`. Chacun l'épingle à ce même littéral dans
+        // son propre crate plutôt que de l'importer d'un autre — `sidvault-ui`
+        // ne peut pas dépendre de `sidvault-cli` (`docs/design.md` §3) — et
+        // c'est ce triple épinglage, pas un partage de code, qui les tient
+        // d'accord : un changement ici sans le répercuter aux deux autres
+        // romprait silencieusement `declarer-extension` face à ce que
+        // l'installeur pose et que `sidvault-ui` relit.
+        assert_eq!(NOM_MANIFESTE, "ch.sidvault.proxy.json");
     }
 }
