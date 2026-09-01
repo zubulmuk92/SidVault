@@ -96,6 +96,28 @@ export function creerJournalDesPropositions(options = {}) {
   const vie = options.vie ?? VIE_PROPOSITION;
 
   /**
+   * Estimation grossière de force, en 0 (très faible) à 4 (très fort) — bits
+   * d'entropie approximatifs, seuil par seuil. Même construction que
+   * `sidvault-ui` (`crates/sidvault-ui/ui/app.js`, `calculerForce`) : une
+   * heuristique locale, pas un calcul d'entropie réel — elle mesure une
+   * taille d'espace de recherche, pas la présence d'un mot du dictionnaire.
+   *
+   * Vit ici, et nulle part ailleurs dans l'extension : `apercu()` en rend le
+   * résultat, jamais le mot de passe qui l'a produit. Un entier de 0 à 4 ne
+   * permet de reconstruire aucun caractère de ce qu'il note.
+   */
+  function forceApproximative(motDePasse) {
+    let bassin = 0;
+    if (/[a-z]/.test(motDePasse)) bassin += 26;
+    if (/[A-Z]/.test(motDePasse)) bassin += 26;
+    if (/[0-9]/.test(motDePasse)) bassin += 10;
+    if (/[^a-zA-Z0-9]/.test(motDePasse)) bassin += 33;
+    const bits = motDePasse.length * Math.log2(Math.max(bassin, 2));
+    const SEUILS = [28, 36, 60, 80];
+    return SEUILS.filter((seuil) => bits >= seuil).length;
+  }
+
+  /**
    * @type {Map<unknown, {origine: string, identifiant: string, motDePasse: string,
    *                      provisoire: boolean, expire: number, minuteur: unknown}>}
    */
@@ -212,12 +234,20 @@ export function creerJournalDesPropositions(options = {}) {
      * L'origine rendue est celle où la saisie a eu lieu, jamais celle de la page
      * qui affiche l'invite : c'est tout l'objet de ce registre.
      *
-     * @returns {{origine: string, identifiant: string} | null}
+     * `forceMotDePasse` (0 à 4) est la seule chose que ce mot de passe laisse
+     * deviner ici : un entier qui ne permet de reconstruire aucun de ses
+     * caractères, voir `forceApproximative` ci-dessus.
+     *
+     * @returns {{origine: string, identifiant: string, forceMotDePasse: number} | null}
      */
     apercu(tabId) {
       const proposition = vivante(tabId);
       if (proposition === null || proposition.provisoire) return null;
-      return { origine: proposition.origine, identifiant: proposition.identifiant };
+      return {
+        origine: proposition.origine,
+        identifiant: proposition.identifiant,
+        forceMotDePasse: forceApproximative(proposition.motDePasse),
+      };
     },
 
     /**

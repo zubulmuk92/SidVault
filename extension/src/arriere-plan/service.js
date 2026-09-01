@@ -48,6 +48,7 @@ import {
   REQUETES,
   SUJETS_DE_CADRE,
   SUJETS_DE_PROPOSITION,
+  SUJETS_DE_REMPLISSAGE_RAPIDE,
   SUJET_RECLAMATION,
   libelleEtat,
   texteEchec,
@@ -78,9 +79,67 @@ function transportActif() {
   if (transport === null || transport.maquette !== maquetteDemandee) {
     transport?.fermer?.();
     transport = maquetteDemandee ? creerTransportFactice() : creerTransportNatif();
+    // Un seul abonnement par instance de transport : la pastille d'état
+    // écoute ce que l'agent pousse déjà, elle ne sonde rien de plus.
+    transport.surEvenement((trame) => {
+      if (trame?.event === "StateChanged") mettreAJourBadgeVerrouillage(trame.state);
+    });
   }
   return transport;
 }
+
+/**
+ * Pastille globale disant si le coffre est déverrouillé, à l'instant présent
+ * — et rien d'autre.
+ *
+ * **Pourquoi une pastille globale, et pas un compte par onglet.** Un badge
+ * qui compterait les entrées correspondant à l'onglet actif exigerait
+ * d'interroger l'agent à chaque changement d'onglet ou de page — exactement
+ * ce que `majBadge`/`ajusterLEcouteDesOnglets` évitent délibérément pour la
+ * proposition d'enregistrement (voir leur documentation), pour ne pas
+ * réveiller le service worker en permanence. Celle-ci ne coûte rien de plus :
+ * elle ne réagit qu'aux événements que l'agent pousse déjà sur une connexion
+ * qui, si elle est ouverte, l'est pour une autre raison.
+ *
+ * **Pourquoi seulement « déverrouillé », jamais « verrouillé ».** Verrouillé
+ * est l'état de repos : ne rien montrer alors est cohérent avec le reste de
+ * l'extension, qui ne signale que ce qui est actionnable. Un point plein
+ * quand le coffre est ouvert rappelle qu'il l'est encore, sans laisser un
+ * indicateur affiché en permanence.
+ *
+ * Sans `tabId` : c'est l'apparence par défaut de l'icône. `majBadge`, posé
+ * avec un `tabId`, continue de primer sur l'onglet qui porte une proposition
+ * d'enregistrement en attente — les deux pastilles ne se disputent donc rien.
+ */
+function mettreAJourBadgeVerrouillage(state) {
+  const deverrouille = state === ETATS.deverrouille;
+  try {
+    sansSuite(chrome.action.setBadgeText({ text: deverrouille ? "●" : "" }));
+    if (deverrouille) sansSuite(chrome.action.setBadgeBackgroundColor({ color: "#5fb8a3" }));
+  } catch {
+    // Ce n'est qu'un indicateur passif ; son absence ne prive de rien.
+  }
+}
+
+/*
+ * **La pastille est effacée au démarrage du module, avant tout événement.**
+ *
+ * Le texte de badge vit dans le navigateur, pas dans ce module : il survit à
+ * l'arrêt du service worker que Manifest V3 provoque à la moindre inactivité.
+ * L'abonnement ci-dessus meurt avec le module, lui. Si l'agent verrouille
+ * pendant cet arrêt, le `StateChanged` n'atteint personne et le « ● » reste
+ * affiché : la pastille annonce alors un coffre ouvert qui est fermé, soit le
+ * mauvais sens de l'erreur pour un indicateur dont la raison d'être est de
+ * montrer que SidVault tient encore quelque chose.
+ *
+ * Ce qui la repose : le `Status` que ce fichier demande déjà — à l'ouverture de
+ * la fenêtre (`etatComplet`) et à celle de la bulle de remplissage rapide
+ * (`candidatsRemplissageRapide`). **Aucun sondage périodique et aucun écouteur
+ * d'onglet** ne sont ajoutés pour elle : la règle de ce fichier, qui vaut pour
+ * la proposition d'enregistrement (voir `ajusterLEcouteDesOnglets`), vaut aussi
+ * ici. Entre deux `Status`, ne rien afficher est le pire qui puisse arriver.
+ */
+mettreAJourBadgeVerrouillage(null);
 
 /**
  * Champs de `ListEntries`, tels que `sidvault_proto::message::ListArgs` les
@@ -250,6 +309,9 @@ async function etatComplet(demande) {
   }
 
   const etat = statut.trame.state;
+  // Une occasion de remettre la pastille d'accord avec le coffre, sans rien
+  // demander de plus à l'agent : ce `Status` vient d'être obtenu.
+  mettreAJourBadgeVerrouillage(etat);
   const resultat = {
     ...base,
     joignable: true,
@@ -364,6 +426,103 @@ async function remplir(demande) {
     id: demande.id,
     genre: GENRES.identifiant,
     origine: origine.examen.origine,
+  });
+}
+
+/**
+ * De quoi peupler la bulle de remplissage rapide (`SUJETS_DE_REMPLISSAGE_RAPIDE.candidats`) :
+ * l'état du coffre, et les entrées qui correspondent à l'origine du cadre qui
+ * a cliqué l'icône. Cette origine vient de `expediteur` — jamais du message
+ * — exactement comme `servirLeSecret` : une page ne peut pas prétendre
+ * réclamer pour une origine qui n'est pas la sienne.
+ *
+ * **Ne rend jamais d'erreur.** Un agent injoignable, un coffre verrouillé,
+ * ou une origine non remplissable sont des états que la bulle doit afficher,
+ * pas des pannes de cette commande — même raisonnement que `etat_agent` côté
+ * `sidvault-ui`.
+ *
+ * **Chaque état sans entrées porte son `texte`.** Sans lui, la bulle affichait
+ * « Agent SidVault injoignable » pour trois causes distinctes — origine non
+ * remplissable, agent muet, coffre qui refuse la requête — et un dépannage
+ * partait donc chercher un agent qui allait très bien. Nommer la cause est la
+ * même exigence que celle de `crates/sidvault-ui/src/diagnostic.rs` : un
+ * verdict vague se paie en temps perdu.
+ */
+async function candidatsRemplissageRapide(expediteur) {
+  const origine = origineDeLExpediteur(expediteur);
+  if (origine === null) {
+    return {
+      ok: true,
+      etat: null,
+      entrees: [],
+      texte: texteEchec(ECHECS.origineNonRemplissable),
+    };
+  }
+
+  const statut = await demander(REQUETES.statut, {});
+  if (!statut.ok) {
+    return { ok: true, etat: null, entrees: [], texte: texteEchec(statut.code) };
+  }
+
+  const etat = statut.trame.state;
+  // Même occasion que dans `etatComplet`, et le second des deux seuls endroits
+  // où la pastille se remet d'accord avec le coffre.
+  mettreAJourBadgeVerrouillage(etat);
+  if (etat !== ETATS.deverrouille) return { ok: true, etat, entrees: [] };
+
+  const entrees = await demander(REQUETES.listerEntrees, argsListe(origine));
+  if (!entrees.ok) return { ok: true, etat, entrees: [] };
+
+  const classees = classerEntrees(origine, entrees.trame.entries ?? []);
+  const visibles = [...classees.exactes, ...classees.voisines].map((e) => ({
+    id: e.id,
+    title: e.title,
+    username: e.username ?? "",
+  }));
+  return { ok: true, etat, entrees: visibles };
+}
+
+/**
+ * Réveille la fenêtre de déverrouillage de l'agent, sur demande d'une page —
+ * le même message que le popup envoie déjà avec « demanderDeverrouillage »,
+ * juste un second déclencheur pour lui.
+ */
+async function deverrouillerDepuisPage() {
+  const reponse = await demander(REQUETES.fenetreDeverrouillage, {});
+  return reponse.ok ? { ok: true } : { ok: false, texte: texteEchec(reponse.code) };
+}
+
+/**
+ * Remplit depuis un choix fait dans la bulle de remplissage rapide.
+ *
+ * **N'ajoute aucun mécanisme.** `autoriserPuisRemplir` est la fonction que
+ * [`remplir`] appelle déjà pour le popup ; celle-ci ne fait que lui fournir
+ * la même chose depuis une source différente — `tabId` et l'origine viennent
+ * du navigateur (`expediteur`), jamais du message, contrairement au popup qui
+ * les tient de `chrome.tabs.query`. Le chemin du secret ne change pas d'un
+ * octet : diffusion à tous les cadres de l'onglet, réclamation par le seul
+ * cadre capable et autorisé, exactement comme avant.
+ *
+ * **L'origine de l'expéditeur ne peut valoir origine de premier niveau que
+ * parce que le routage a déjà exigé `frameId === 0`** (voir
+ * `SUJETS_DU_CADRE_PRINCIPAL`). Sans cette exigence, ce qui part vers l'agent
+ * est l'origine du cadre annoncée comme celle de l'onglet : dans une iframe
+ * tierce, `origin` et `top_origin` seraient égales, et le refus
+ * `ThirdPartyFrame` que docs/design.md §6.2 point 4 impose ne se déclencherait
+ * jamais. Les deux valeurs viennent du navigateur, mais dire *de quel* cadre
+ * elles viennent est le contrôle, pas leur provenance.
+ */
+async function remplirDepuisPage(message, expediteur) {
+  const tabId = expediteur?.tab?.id;
+  const origine = origineDeLExpediteur(expediteur);
+  if (tabId === undefined || origine === null) {
+    return { ok: false, texte: texteEchec(ECHECS.origineNonRemplissable) };
+  }
+  return await autoriserPuisRemplir({
+    tabId,
+    id: message.id,
+    genre: GENRES.identifiant,
+    origine,
   });
 }
 
@@ -650,7 +809,13 @@ async function servirLaProposition(expediteur) {
   const decision = await decisionPourLOrigine(apercu.origine, apercu.identifiant);
   if (decision === null) return { ok: false };
 
-  return { ok: true, origine: apercu.origine, identifiant: apercu.identifiant, ...decision };
+  return {
+    ok: true,
+    origine: apercu.origine,
+    identifiant: apercu.identifiant,
+    forceMotDePasse: apercu.forceMotDePasse,
+    ...decision,
+  };
 }
 
 /**
@@ -936,7 +1101,36 @@ async function enregistrer(message, expediteur) {
  * la réponse est le registre d'autorisations, et lui ne regarde que ce que le
  * navigateur dit de l'expéditeur.
  */
-const SUJETS_DE_PAGE = new Set([...Object.values(SUJETS_DE_PROPOSITION), SUJET_RECLAMATION]);
+const SUJETS_DE_PAGE = new Set([
+  ...Object.values(SUJETS_DE_PROPOSITION),
+  ...Object.values(SUJETS_DE_REMPLISSAGE_RAPIDE),
+  SUJET_RECLAMATION,
+]);
+
+/**
+ * Sujets qui n'ont de sens que dans le **cadre principal** d'un onglet.
+ *
+ * Les trois sujets du remplissage rapide, et c'est le verrou qui compte pour
+ * eux (docs/design.md §6.2 point 4, docs/extension.md §6).
+ *
+ * **Pourquoi la garde du script de contenu ne suffit pas.** Elle vit dans la
+ * page : un cadre qui saute sa propre vérification — script modifié, monde
+ * isolé compromis, extension elle-même compromise — parle quand même au service
+ * worker. C'est exactement le raisonnement qui fait exister `servirLeSecret` :
+ * une demande refusée côté page reste une demande, et la seule barrière qui
+ * tienne est celle que le cadre ne peut pas contourner. Ici c'est
+ * `expediteur.frameId`, que le navigateur remplit et qui vaut zéro pour le seul
+ * cadre dont l'origine est celle de la barre d'adresse.
+ *
+ * **Ce que sa mise en place ferme.** Le remplissage rapide prenait l'origine du
+ * **cadre** et l'annonçait comme origine de premier niveau : dans une iframe
+ * d'origine tierce, `FillCredential` partait avec `origin` et `top_origin`
+ * égales, donc le refus `ThirdPartyFrame` de l'agent ne se déclenchait jamais.
+ * Les deux autres sujets ouvraient la même porte plus discrètement : lister les
+ * entrées d'une origine, et faire surgir la fenêtre native de mot de passe
+ * maître, depuis une iframe que le propriétaire du coffre n'a pas visée.
+ */
+const SUJETS_DU_CADRE_PRINCIPAL = new Set(Object.values(SUJETS_DE_REMPLISSAGE_RAPIDE));
 
 /** Préfixe des URLs de cette extension, calculé une fois. */
 const PREFIXE_EXTENSION = chrome.runtime.getURL("");
@@ -963,12 +1157,27 @@ async function router(message, expediteur) {
     return { ok: false, texte: texteEchec(ECHECS.messageInconnu) };
   }
 
+  if (SUJETS_DU_CADRE_PRINCIPAL.has(message.sujet) && expediteur?.frameId !== 0) {
+    // Le refus est le même que pour un sujet inconnu : un cadre imbriqué n'a pas
+    // à apprendre qu'il existe une fonction dont il est exclu.
+    return { ok: false, texte: texteEchec(ECHECS.messageInconnu) };
+  }
+
   switch (message.sujet) {
     case "etat":
       return etatComplet(message);
 
     case "remplir":
       return remplir(message);
+
+    case SUJETS_DE_REMPLISSAGE_RAPIDE.candidats:
+      return candidatsRemplissageRapide(expediteur);
+
+    case SUJETS_DE_REMPLISSAGE_RAPIDE.deverrouiller:
+      return deverrouillerDepuisPage();
+
+    case SUJETS_DE_REMPLISSAGE_RAPIDE.remplir:
+      return remplirDepuisPage(message, expediteur);
 
     case "codeTotp":
       return poserLeCodeTotp(message);

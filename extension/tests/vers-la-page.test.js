@@ -29,9 +29,11 @@ import {
   messagePourCadre,
 } from "../src/arriere-plan/vers-la-page.js";
 import {
+  ETATS,
   GENRES,
   SUJETS_DE_CADRE,
   SUJETS_DE_PROPOSITION,
+  SUJETS_DE_REMPLISSAGE_RAPIDE,
   SUJET_RECLAMATION,
 } from "../src/commun/protocole.js";
 
@@ -354,6 +356,13 @@ describe("le script de contenu et le vocabulaire partagé", () => {
       ["SUJET_ABANDONNER", SUJETS_DE_PROPOSITION.abandonner],
       ["GENRE_IDENTIFIANT", GENRES.identifiant],
       ["GENRE_CODE_UNIQUE", GENRES.codeUnique],
+      ["SUJET_CANDIDATS_RAPIDE", SUJETS_DE_REMPLISSAGE_RAPIDE.candidats],
+      ["SUJET_DEVERROUILLER_RAPIDE", SUJETS_DE_REMPLISSAGE_RAPIDE.deverrouiller],
+      ["SUJET_REMPLIR_RAPIDE", SUJETS_DE_REMPLISSAGE_RAPIDE.remplir],
+      // Pas un sujet, mais le même risque de dérive : c'est le seul autre
+      // littéral que ce fichier partage avec `protocole.js`, et il décide si la
+      // bulle de remplissage rapide propose des entrées ou un déverrouillage.
+      ["ETAT_DEVERROUILLE", ETATS.deverrouille],
     ]) {
       assert.ok(
         new RegExp(`const ${nom} = "${valeur}";`).test(contenu),

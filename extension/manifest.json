@@ -45,7 +45,12 @@
   "content_scripts": [
     {
       "matches": ["https://*/*"],
-      "js": ["src/contenu/modele-champs.js", "src/contenu/contenu.js"],
+      "js": [
+        "src/contenu/modele-champs.js",
+        "src/contenu/generateur-mdp.js",
+        "src/contenu/marque-sidvault.js",
+        "src/contenu/contenu.js"
+      ],
       "all_frames": true,
       "run_at": "document_idle"
     }

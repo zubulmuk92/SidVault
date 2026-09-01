@@ -46,10 +46,25 @@
  * quoi.
  */
 
+import nodeCrypto from "node:crypto";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const SOURCE_MODELE = readFileSync(new URL("../src/contenu/modele-champs.js", import.meta.url), "utf8");
+// Chargé dans le même monde isolé que les deux autres, comme le manifeste le
+// fait : sans lui, `afficherSuggestion` sort tout de suite et la bulle de mot de
+// passe fort ne pourrait pas être exercée ici.
+const SOURCE_GENERATEUR = readFileSync(
+  new URL("../src/contenu/generateur-mdp.js", import.meta.url),
+  "utf8",
+);
+// Le logo, dans le même monde isolé et au même rang que le manifeste : sans
+// lui, `poserLaMarque` retomberait sur le cadenas dessiné et les tests ne
+// verraient jamais le chemin normal.
+const SOURCE_MARQUE = readFileSync(
+  new URL("../src/contenu/marque-sidvault.js", import.meta.url),
+  "utf8",
+);
 const SOURCE_CONTENU = readFileSync(new URL("../src/contenu/contenu.js", import.meta.url), "utf8");
 
 /** URL de la fenêtre de l'extension, telle que le navigateur la rapporterait. */
@@ -81,7 +96,10 @@ function creerChamp(attributs, document, formulaire) {
     hasAttribute: (nom) => Object.hasOwn(attrs, nom),
     getRootNode: () => document,
     closest: () => null,
-    getBoundingClientRect: () => ({ width: 220, height: 26 }),
+    // Un rectangle complet, pas seulement largeur/hauteur : `positionnerIcone`
+    // (contenu.js) lit aussi `top`, `bottom` et `right` pour ancrer l'icône
+    // de remplissage rapide et décider si le champ est visible.
+    getBoundingClientRect: () => ({ width: 220, height: 26, top: 100, bottom: 126, left: 20, right: 240 }),
     focus() {
       champ.focalise = true;
     },
@@ -105,6 +123,7 @@ function creerChamp(attributs, document, formulaire) {
  */
 function creerNoeud(nom) {
   const ecouteurs = new Map();
+  const attributs = new Map();
   const noeud = {
     tagName: String(nom).toUpperCase(),
     type: "",
@@ -118,7 +137,17 @@ function creerNoeud(nom) {
     modeDOmbre: null,
     parent: null,
     style: { setProperty() {} },
-    setAttribute() {},
+    // Fonctionnels, pas des coquilles vides : `invite()` ci-dessous s'en sert
+    // pour distinguer l'hôte de l'invite d'enregistrement de celui de
+    // l'icône de remplissage rapide — les deux vivent maintenant dans
+    // `document.body`, et un attribut posé mais jamais relu ne le
+    // permettrait pas.
+    setAttribute(nomAttribut, valeur) {
+      attributs.set(nomAttribut, String(valeur));
+    },
+    getAttribute(nomAttribut) {
+      return attributs.has(nomAttribut) ? attributs.get(nomAttribut) : null;
+    },
     append(...ajouts) {
       for (const ajout of ajouts) {
         ajout.parent = noeud;
@@ -187,7 +216,26 @@ function creerDocument(champsVoulus) {
       }
     },
     createElement: (nom) => creerNoeud(nom),
+    // Même nœud factice que `createElement`, l'espace de noms ignoré : ce
+    // double n'a pas besoin de distinguer HTML et SVG pour ce que les tests
+    // vérifient (structure, texte, attributs) — seul un vrai navigateur fait
+    // la différence de rendu, et ça ne se prouve pas ici.
+    createElementNS: (_espaceDeNoms, nom) => creerNoeud(nom),
     querySelectorAll: () => document.champs,
+    // Recherche dans l'arbre réel (`enfants`), pas une approximation : c'est
+    // exactement ce que `positionnerIcone` interroge pour savoir si son champ
+    // ancré vit toujours dans la page. Les champs de `document.champs` sont
+    // toujours considérés présents : ce double ne les attache à aucun arbre
+    // (voir `creerChamp`), mais ils représentent bien de vrais champs de la
+    // page pour tout le reste de ce fichier.
+    contains(noeud) {
+      if ((document.champs ?? []).includes(noeud)) return true;
+      const visite = (depuis) => {
+        if (depuis === noeud) return true;
+        return (depuis?.enfants ?? []).some(visite);
+      };
+      return visite(document.body) || visite(document.documentElement);
+    },
   };
 
   document.champs = (champsVoulus ?? []).map((a) => creerChamp(a, document, formulaire));
@@ -198,6 +246,9 @@ function creerFenetre(document, origine, origineDuSommet) {
   const ecouteurs = new Map();
   const fenetre = {
     matchMedia: () => ({ matches: false }),
+    // Lu par `positionnerIcone` (contenu.js) pour décider si le champ ancré
+    // est dans la partie visible de la fenêtre.
+    innerHeight: 900,
     addEventListener(type, rappel) {
       if (!ecouteurs.has(type)) ecouteurs.set(type, []);
       ecouteurs.get(type).push(rappel);
@@ -233,9 +284,16 @@ function creerFenetre(document, origine, origineDuSommet) {
 /**
  * Crée un faux navigateur et y charge un service worker neuf.
  *
+ * `pastilleInitiale` imite ce que Manifest V3 rend inévitable : le texte de
+ * badge vit dans le navigateur et **survit** à l'arrêt du service worker, alors
+ * que la mémoire qui l'a posé disparaît avec lui. La poser avant l'import du
+ * module, c'est rejouer un service worker qui redémarre devant une pastille
+ * qu'il n'a pas écrite et dont il ne sait rien.
+ *
+ * @param {{pastilleInitiale?: string}} [options]
  * @returns {Promise<object>} l'objet de pilotage décrit par ses propres méthodes.
  */
-export async function creerFauxNavigateur() {
+export async function creerFauxNavigateur(options = {}) {
   /** @type {Array<object>} */
   const cadres = [];
   /** @type {Array<Function>} */
@@ -247,8 +305,17 @@ export async function creerFauxNavigateur() {
   /** Écouteurs des deux événements d'onglet auxquels le service worker s'abonne. */
   const surChargement = [];
   const surFermeture = [];
-  /** Texte de la pastille de l'icône, par onglet. */
+  /**
+   * Texte de la pastille de l'icône, par onglet.
+   *
+   * La clé `undefined` est celle de la pastille **globale**, posée sans `tabId` :
+   * c'est ainsi que Chrome distingue l'apparence par défaut de l'icône de celle
+   * d'un onglet précis, et le service worker se sert des deux.
+   */
   const pastilles = new Map();
+  if (typeof options.pastilleInitiale === "string") {
+    pastilles.set(undefined, options.pastilleInitiale);
+  }
 
   /** Livre un message aux écouteurs d'un destinataire, à la façon de Chrome. */
   function livrer(ecouteurs, message, expediteur) {
@@ -445,6 +512,10 @@ export async function creerFauxNavigateur() {
           setTimeout,
           clearTimeout,
           HTMLInputElement: class HTMLInputElement {},
+          // `generateur-mdp.js` n'a besoin que de celui-là, et Node l'implémente
+          // au standard Web Crypto : le test exerce donc le même contrat qu'un
+          // vrai navigateur, comme le fait déjà `aide.js`.
+          crypto: nodeCrypto.webcrypto,
           Event: class Event {
             constructor(type, options = {}) {
               this.type = type;
@@ -473,6 +544,8 @@ export async function creerFauxNavigateur() {
         };
         const contexte = vm.createContext(bac);
         vm.runInContext(SOURCE_MODELE, contexte, { filename: "modele-champs.js" });
+        vm.runInContext(SOURCE_GENERATEUR, contexte, { filename: "generateur-mdp.js" });
+        vm.runInContext(SOURCE_MARQUE, contexte, { filename: "marque-sidvault.js" });
         vm.runInContext(SOURCE_CONTENU, contexte, { filename: "contenu.js" });
       }
 
@@ -632,6 +705,27 @@ export async function creerFauxNavigateur() {
     },
 
     /**
+     * Texte de la pastille **globale** — celle posée sans `tabId`, qui dit si le
+     * coffre est déverrouillé et rien d'autre.
+     */
+    pastilleGlobale() {
+      return pastilles.get(undefined) ?? "";
+    },
+
+    /**
+     * Oublie ce que le navigateur affiche, sans rien dire au service worker.
+     *
+     * Sert à rejouer le désaccord que Manifest V3 rend possible : la pastille et
+     * l'état du coffre ne se sont pas parlé depuis un moment, parce que
+     * l'événement qui les accordait est passé pendant que le service worker
+     * était arrêté. Ce qui doit les remettre d'accord est le prochain `Status`,
+     * jamais un sondage.
+     */
+    oublierLesPastilles() {
+      pastilles.clear();
+    },
+
+    /**
      * Combien d'écouteurs d'événements d'onglet le service worker tient posés.
      *
      * Doit être nul quand rien n'attend : un écouteur posé en permanence
@@ -651,10 +745,14 @@ export async function creerFauxNavigateur() {
      * L'invite d'enregistrement affichée dans ce cadre, ou `null`.
      *
      * L'hôte est le dernier nœud ajouté au corps du document, et son contenu vit
-     * dans sa racine fantôme.
+     * dans sa racine fantôme. Les hôtes du remplissage rapide (icône, panneau)
+     * vivent au même endroit : ils se marquent eux-mêmes, on les écarte ici.
      */
     invite(cadre) {
-      const hote = (cadre?.document?.body.enfants ?? []).at(-1) ?? null;
+      const noeudsDuCorps = (cadre?.document?.body.enfants ?? []).filter(
+        (n) => n.getAttribute?.("data-sidvault-role") == null,
+      );
+      const hote = noeudsDuCorps.at(-1) ?? null;
       if (hote === null || hote.ombre === null) return null;
       const noeuds = tousLesNoeuds(hote);
       return {
@@ -667,6 +765,73 @@ export async function creerFauxNavigateur() {
           return noeuds.find((n) => n.tagName === "BUTTON" && n.textContent === libelle) ?? null;
         },
       };
+    },
+
+    /**
+     * Les hôtes du remplissage rapide présents dans ce cadre.
+     *
+     * Ils se marquent eux-mêmes d'un `data-sidvault-role`, précisément parce que
+     * leurs racines fantômes sont fermées et qu'il faut pouvoir les distinguer
+     * sans les ouvrir. Une liste vide veut dire qu'aucune icône n'a été posée —
+     * ce qui doit être le cas dans un cadre qui ne partage pas l'origine du
+     * document de premier niveau.
+     */
+    hotesDeRemplissageRapide(cadre) {
+      return (cadre?.document?.body.enfants ?? []).filter(
+        (n) => n.getAttribute?.("data-sidvault-role") === "remplissage-rapide",
+      );
+    },
+
+    /**
+     * La marque posée dans l'icône de remplissage rapide de ce cadre, ou
+     * `null` si aucune icône n'existe.
+     *
+     * Rend de quoi distinguer les deux formes que `poserLaMarque` peut
+     * produire — le logo (une image) ou le cadenas de repli (un SVG) — sans
+     * ouvrir la racine fantôme autrement que par ce double, qui n'en encapsule
+     * rien.
+     */
+    marqueDeRemplissageRapide(cadre) {
+      const hote = (cadre?.document?.body.enfants ?? []).find(
+        (n) => n.getAttribute?.("data-sidvault-role") === "remplissage-rapide",
+      );
+      if (hote === undefined) return null;
+      const noeuds = tousLesNoeuds(hote);
+      const image = noeuds.find((n) => n.tagName === "IMG") ?? null;
+      return {
+        image,
+        source: image?.src ?? null,
+        cadenas: noeuds.find((n) => n.tagName === "SVG") ?? null,
+      };
+    },
+
+    /**
+     * La bulle de suggestion de mot de passe fort affichée dans ce cadre, ou
+     * `null`.
+     *
+     * Reconnue à son titre plutôt qu'à un attribut : son hôte n'en porte pas, et
+     * lui en faire porter un pour les besoins d'un test serait écrire le test
+     * dans le code de production.
+     */
+    suggestion(cadre) {
+      const hote = (cadre?.document?.body.enfants ?? []).find((n) =>
+        texteDe(n).includes("Mot de passe fort suggéré"),
+      );
+      if (hote === undefined) return null;
+      const noeuds = tousLesNoeuds(hote);
+      return {
+        hote,
+        texte: texteDe(hote),
+        bouton(libelle) {
+          return noeuds.find((n) => n.tagName === "BUTTON" && n.textContent === libelle) ?? null;
+        },
+      };
+    },
+
+    /** Donne le focus à un champ, comme le navigateur le fait sur un clic dedans. */
+    async focaliser(cadre, indice) {
+      cadre.document.declencher("focusin", cadre.document.champs[indice] ?? null);
+      await souffler();
     },
 
     /**
@@ -720,6 +885,30 @@ export function champsDeConnexion() {
   return [
     { type: "text", nom: "username", autocomplete: "username" },
     { type: "password", nom: "password", autocomplete: "current-password" },
+  ];
+}
+
+/**
+ * Un formulaire de **changement** de mot de passe : actuel, nouveau, confirmer.
+ *
+ * `MODES.nouveauMotDePasse` le couvre au même titre qu'une inscription, mais les
+ * deux ne se remplissent pas de la même façon : c'est l'**actuel** qui se remplit
+ * depuis le coffre (`modele-champs.js`, `repartirMotsDePasse`), et le
+ * **nouveau** qui reçoit un mot de passe tiré au sort. Ce formulaire est celui
+ * qui distingue les deux.
+ *
+ * Les clés sont les **attributs** que `modele-champs.js::decrire` relit
+ * (`name`, `autocomplete`, `type`…), et non les noms français des champs du
+ * descripteur : ce que `creerChamp` fabrique est un élément, pas un
+ * descripteur. Le `name` compte ici — c'est lui, et lui seul, qui distingue la
+ * confirmation du nouveau mot de passe, les deux portant le même
+ * `autocomplete="new-password"`.
+ */
+export function champsDeChangementDeMotDePasse() {
+  return [
+    { type: "password", name: "current_password", autocomplete: "current-password" },
+    { type: "password", name: "new_password", autocomplete: "new-password" },
+    { type: "password", name: "confirm_password", autocomplete: "new-password" },
   ];
 }
 

@@ -268,8 +268,9 @@ globalThis.SidVaultModeleChamps = (function () {
    *
    * @param {Array<object>} descripteurs
    * @returns {{mode: string, identifiant: number|null, motDePasse: number|null,
-   *            confirmation: number|null, codeUnique: number|null,
-   *            formulaire: string|null, classements: Array<object>}}
+   *            nouveauMotDePasse: number|null, confirmation: number|null,
+   *            codeUnique: number|null, formulaire: string|null,
+   *            classements: Array<object>}}
    */
   function choisirCibles(descripteurs) {
     const liste = Array.isArray(descripteurs) ? descripteurs : [];
@@ -347,6 +348,21 @@ globalThis.SidVaultModeleChamps = (function () {
       mode,
       identifiant: identifiant?.indice ?? null,
       motDePasse: cibles.principal?.indice ?? null,
+      /*
+       * Le champ où écrire un mot de passe **neuf**, qui n'est pas celui que
+       * `motDePasse` désigne dès qu'un formulaire demande les deux.
+       *
+       * `motDePasse` est ce qu'on remplit **depuis le coffre**, donc le mot de
+       * passe actuel quand il en existe un (voir `repartirMotsDePasse`) ; sur un
+       * changement de mot de passe — que `MODES.nouveauMotDePasse` couvre au
+       * même titre qu'une inscription — les deux champs sont distincts, et
+       * suggérer un mot de passe fort dans « actuel » écrirait l'aléa au mauvais
+       * endroit en laissant « nouveau » vide. Hors de ce mode il n'y a aucun
+       * mot de passe neuf à écrire, et ce champ vaut `null` comme
+       * `confirmation`.
+       */
+      nouveauMotDePasse:
+        mode === MODES.nouveauMotDePasse ? (cibles.nouveau?.indice ?? null) : null,
       confirmation: mode === MODES.nouveauMotDePasse ? (cibles.confirmation?.indice ?? null) : null,
       codeUnique: retenu.code?.indice ?? null,
       formulaire: retenu.cle,
@@ -359,6 +375,7 @@ globalThis.SidVaultModeleChamps = (function () {
       mode: MODES.aucun,
       identifiant: null,
       motDePasse: null,
+      nouveauMotDePasse: null,
       confirmation: null,
       codeUnique: null,
       formulaire: null,
@@ -373,10 +390,14 @@ globalThis.SidVaultModeleChamps = (function () {
    * nouveau, sa confirmation — et c'est **l'actuel** qu'il faut remplir depuis le
    * coffre. Un formulaire d'inscription n'en porte que des nouveaux, et c'est
    * alors le premier non-confirmation qui reçoit la valeur.
+   *
+   * D'où deux champs distincts en sortie, et non un seul : `principal` est ce
+   * qu'on remplit depuis le coffre, `nouveau` est ce qu'on propose de tirer au
+   * sort. Sur une inscription les deux se confondent ; sur un changement, non.
    */
   function repartirMotsDePasse(motsDePasse) {
     if (motsDePasse.length === 0) {
-      return { principal: null, confirmation: null, nouveauEnJeu: false };
+      return { principal: null, nouveau: null, confirmation: null, nouveauEnJeu: false };
     }
 
     const confirmation = motsDePasse.find((c) => c.confirmation) ?? null;
@@ -395,7 +416,27 @@ globalThis.SidVaultModeleChamps = (function () {
     const nouveauEnJeu =
       confirmation !== null || motsDePasse.some((c) => c.role === ROLES.motDePasseNouveau);
 
-    return { principal, confirmation, nouveauEnJeu };
+    /*
+     * Où écrire un mot de passe neuf, dans l'ordre :
+     *
+     *  1. le premier champ non-confirmation que sa classification désigne
+     *     comme neuf — le cas net du changement de mot de passe, où « actuel »
+     *     et « nouveau » sont tous deux reconnus ;
+     *  2. à défaut, le premier champ non-confirmation qui n'est pas celui
+     *     rempli depuis le coffre. Un formulaire actuel/nouveau/confirmer dont
+     *     le champ « nouveau » ne porte aucun indice textuel retombe ici : il
+     *     est classé « courant » par défaut de mieux, mais il reste le seul
+     *     autre champ du formulaire ;
+     *  3. à défaut encore, `principal` lui-même — une inscription ordinaire,
+     *     où le champ à remplir et le champ à tirer sont le même, et où le
+     *     comportement ne doit pas changer.
+     */
+    const nouveau =
+      principaux.find((c) => c.role === ROLES.motDePasseNouveau) ??
+      principaux.find((c) => c !== principal) ??
+      (principaux.includes(principal) ? principal : null);
+
+    return { principal, nouveau, confirmation, nouveauEnJeu };
   }
 
   /** Le meilleur des deux classements, le premier rencontré gagnant à égalité. */

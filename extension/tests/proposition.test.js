@@ -263,13 +263,33 @@ describe("l'origine enregistrée est celle de la saisie", () => {
     assert.equal(invite.texte.includes(MOT_DE_PASSE), false);
 
     // Puis la réponse elle-même, réclamée une seconde fois depuis le cadre : une
-    // origine, un nom d'utilisateur, une action. Rien de plus.
+    // origine, un nom d'utilisateur, une action, un score de force. Rien de plus
+    // — et surtout pas le mot de passe qui a produit ce score.
     const contenu = await navigateur.depuisLeCadre(arrivee, {
       sujet: SUJETS_DE_PROPOSITION.reclamer,
     });
     assert.equal(contenu.ok, true);
-    assert.deepEqual(Object.keys(contenu).sort(), ["action", "identifiant", "ok", "origine", "verrouille"]);
+    assert.deepEqual(Object.keys(contenu).sort(), [
+      "action",
+      "forceMotDePasse",
+      "identifiant",
+      "ok",
+      "origine",
+      "verrouille",
+    ]);
     assert.equal(JSON.stringify(contenu).includes(MOT_DE_PASSE), false);
+  });
+
+  it("le score de force ne permet de reconstruire aucun caractère du mot de passe", async () => {
+    const navigateur = await prepare();
+    const connexion = await seConnecter(navigateur);
+    connexion.document.declencher("submit", null);
+    const arrivee = await navigateur.naviguer({ tabId: 1, origine: ARRIVEE });
+    const contenu = await navigateur.depuisLeCadre(arrivee, {
+      sujet: SUJETS_DE_PROPOSITION.reclamer,
+    });
+    assert.equal(typeof contenu.forceMotDePasse, "number");
+    assert.ok(contenu.forceMotDePasse >= 0 && contenu.forceMotDePasse <= 4, contenu.forceMotDePasse);
   });
 });
 

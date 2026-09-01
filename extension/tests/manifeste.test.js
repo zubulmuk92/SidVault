@@ -172,6 +172,28 @@ describe("manifeste", () => {
     }
   });
 
+  it("charge la donnée du logo avant le script qui la lit", () => {
+    /*
+     * `contenu.js` lit `globalThis.SidVaultMarque` au moment de poser l'icône.
+     * Chargé après lui, le fichier de données existerait toujours mais
+     * arriverait trop tard, et l'icône retomberait **silencieusement** sur le
+     * cadenas de repli : une panne sans message, invisible en relecture, et que
+     * seul l'ordre de cette liste décide. Même raison pour les deux autres.
+     */
+    const scripts = manifeste.content_scripts[0].js;
+    for (const [avant, apres] of [
+      ["src/contenu/modele-champs.js", "src/contenu/contenu.js"],
+      ["src/contenu/generateur-mdp.js", "src/contenu/contenu.js"],
+      ["src/contenu/marque-sidvault.js", "src/contenu/contenu.js"],
+    ]) {
+      const rangAvant = scripts.indexOf(avant);
+      const rangApres = scripts.indexOf(apres);
+      assert.notEqual(rangAvant, -1, avant);
+      assert.notEqual(rangApres, -1, apres);
+      assert.ok(rangAvant < rangApres, `${avant} doit être chargé avant ${apres}`);
+    }
+  });
+
   it("ne référence que des fichiers qui existent", () => {
     const cibles = [
       manifeste.background.service_worker,

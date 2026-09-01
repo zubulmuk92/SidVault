@@ -133,6 +133,34 @@ export const SUJETS_DE_CADRE = Object.freeze({
 export const SUJET_RECLAMATION = "reclamerSecret";
 
 /**
+ * Sujets de la bulle de remplissage rapide — l'icône ancrée à un champ de
+ * connexion reconnu, qui évite d'ouvrir la fenêtre de l'extension pour
+ * l'action la plus fréquente.
+ *
+ * **Ne réinvente aucun mécanisme.** `remplir` ne fait que déclencher la
+ * même chaîne d'autorisation que le popup utilise déjà
+ * (`service.js::autoriserPuisRemplir`) — diffusée à tous les cadres de
+ * l'onglet, reçue par celui qui a réellement la capacité, réclamée par
+ * `SUJET_RECLAMATION` exactement comme avant. Le seul ajout est ce
+ * déclencheur-ci ; le chemin du secret ne change pas d'un octet.
+ *
+ * `candidats` et `deverrouiller` ne portent jamais de secret : le premier
+ * rend un état et des métadonnées d'entrée (identique à ce que `ListEntries`
+ * rend déjà à cette classe), le second ne fait que réveiller la fenêtre de
+ * déverrouillage de l'agent, en Win32 pur, comme le fait déjà
+ * `RequestUnlockWindow` depuis le popup.
+ *
+ * Trois sujets plutôt qu'un seul, pour la même raison que
+ * `SUJETS_DE_PROPOSITION` : trois moments distincts (savoir quoi proposer,
+ * déverrouiller si besoin, remplir sur choix), trois messages.
+ */
+export const SUJETS_DE_REMPLISSAGE_RAPIDE = Object.freeze({
+  candidats: "candidatsRemplissageRapide",
+  deverrouiller: "deverrouillerDepuisPage",
+  remplir: "remplirDepuisPage",
+});
+
+/**
  * Sujets par lesquels un script de contenu parle de la proposition
  * d'enregistrement (docs/design.md §6.5).
  *

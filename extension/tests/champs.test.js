@@ -201,6 +201,60 @@ describe("choix des cibles", () => {
     assert.equal(c.mode, MODES.nouveauMotDePasse);
   });
 
+  /*
+   * `motDePasse` et `nouveauMotDePasse` ne désignent pas le même champ, et c'est
+   * tout l'objet de ce second indice : le premier est ce qu'on remplit **depuis
+   * le coffre** — l'actuel, sur un changement —, le second ce qu'on propose de
+   * tirer au sort. Les confondre suggérait un mot de passe fort dans « Mot de
+   * passe actuel » et laissait « Nouveau mot de passe » vide.
+   */
+  it("désigne séparément le champ où écrire un mot de passe neuf", () => {
+    const d = formulaire(
+      champ({ nom: "current_password", type: "password", autocomplete: "current-password" }),
+      champ({ nom: "new_password", type: "password", autocomplete: "new-password" }),
+      champ({ nom: "confirm_password", type: "password", autocomplete: "new-password" }),
+    );
+    const c = choisirCibles(d);
+    assert.equal(nomRetenu(d, c.nouveauMotDePasse), "new_password");
+    assert.notEqual(c.nouveauMotDePasse, c.motDePasse);
+    assert.equal(nomRetenu(d, c.confirmation), "confirm_password");
+  });
+
+  it("les fait coïncider sur une inscription, où il n'y a qu'un mot de passe à écrire", () => {
+    const d = formulaire(
+      champ({ nom: "email", type: "email", autocomplete: "email" }),
+      champ({ nom: "new_password", type: "password", autocomplete: "new-password" }),
+      champ({ nom: "password_confirmation", type: "password", autocomplete: "new-password" }),
+    );
+    const c = choisirCibles(d);
+    assert.equal(c.nouveauMotDePasse, c.motDePasse);
+    assert.equal(nomRetenu(d, c.nouveauMotDePasse), "new_password");
+  });
+
+  it("retombe sur le seul champ disponible quand rien ne nomme le nouveau", () => {
+    // `password` + `confirm_password` sans `autocomplete` : le premier est classé
+    // « courant » faute de mieux, et c'est pourtant bien lui qu'une inscription
+    // demande de choisir. Rien ne doit changer pour ce cas très courant.
+    const d = formulaire(
+      champ({ nom: "password", type: "password" }),
+      champ({ nom: "confirm_password", type: "password" }),
+    );
+    const c = choisirCibles(d);
+    assert.equal(c.mode, MODES.nouveauMotDePasse);
+    assert.equal(nomRetenu(d, c.nouveauMotDePasse), "password");
+    assert.equal(c.nouveauMotDePasse, c.motDePasse);
+  });
+
+  it("ne désigne aucun champ neuf hors d'un formulaire qui en demande un", () => {
+    const d = formulaire(
+      champ({ nom: "login", autocomplete: "username" }),
+      champ({ nom: "password", type: "password", autocomplete: "current-password" }),
+    );
+    const c = choisirCibles(d);
+    assert.equal(c.mode, MODES.connexion);
+    assert.equal(c.nouveauMotDePasse, null);
+  });
+
   it("désigne le champ de code à usage unique sans le confondre avec le mot de passe", () => {
     const d = formulaire(
       champ({ nom: "login", autocomplete: "username" }),

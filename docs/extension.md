@@ -5,7 +5,7 @@
 `sidvault-proxy` existe désormais (`crates/sidvault-proxy`) : la chaîne complète
 jusqu'à l'agent réel a été exercée hors navigateur (§13). Ce qu'aucun essai n'a
 encore fait : piloter cette chaîne depuis un vrai navigateur.
-**Cible :** Chrome et Edge, Manifest V3, chargée non empaquetée.
+**Cible :** Chrome, Edge et Opera, Manifest V3, chargée non empaquetée.
 
 Ce document dit trois choses : comment la charger, ce qu'elle peut et ne peut pas
 faire, et ce qu'elle envoie où. Il est écrit pour être lu avant de lui faire
@@ -1032,14 +1032,81 @@ Le relevé des formulaires réels versionné dans
 `extension/tests/donnees/formulaires-reels.json` est là pour que chaque site
 ajouté au corpus reste couvert.
 
-### Ce qui n'est pas fait
+### L'icône dans le champ
 
-L'icône dans le champ que prévoit `docs/design.md` §6.3 n'est pas implémentée. Le
-geste utilisateur passe par la fenêtre de l'extension et par **Alt+Maj+V**, qui
-en sont deux formes conformes. Poser un élément d'interface dans chaque champ de
-chaque page https ajoute une surface visible sur toutes les pages sans rien
-apporter à la règle du geste. À reprendre si l'usage quotidien montre que la
-présence de SidVault n'est pas assez signalée.
+L'icône que prévoit `docs/design.md` §6.3 existe désormais : un petit cadenas
+ancré au champ d'un formulaire de connexion reconnu, qui ouvre au clic un
+panneau listant les comptes du site et remplit sur choix — sans passer par la
+fenêtre de l'extension.
+
+**Elle n'apparaît pas partout.** Le champ d'ancrage est choisi par
+`trouverChampAncre` à partir du relevé de cette même section : il faut un cadre
+qui partage l'origine du document de premier niveau, il faut une forme de
+**connexion** (`connexion`, `deux-etapes`, `mot-de-passe-seul`) — une
+inscription ou un changement de mot de passe n'en obtient pas — et l'icône se
+pose sur le mot de passe s'il y en a un, sinon sur l'identifiant. Elle n'est
+créée qu'une fois par page : au chargement, puis, en filet, au premier
+`focusin` pour les formulaires qu'un cadriciel monte après coup. C'est la
+réserve du paragraphe précédent tenue par construction — un élément visible sur
+les pages qui ont un formulaire de connexion, pas sur toutes les pages https.
+
+Son hôte vit dans `document.body`, en racine fantôme **fermée** et
+`all: initial`, comme l'invite d'enregistrement du §9, et se marque
+`data-sidvault-role="remplissage-rapide"` : les deux hôtes vivent au même
+endroit, et il faut pouvoir les distinguer sans ouvrir des racines qui sont
+fermées. Le cadenas est dessiné nœud par nœud (`createElementNS`), jamais par
+`innerHTML`, pour la même raison qu'au §4 : la politique de sécurité de contenu
+de la page ne doit rien avoir à autoriser pour nous.
+
+**Le panneau n'ajoute aucun mécanisme de remplissage.** Il parle au service
+worker par trois sujets — `candidatsRemplissageRapide`, `deverrouillerDepuisPage`,
+`remplirDepuisPage` — et ces trois-là ne font qu'offrir un second déclencheur à
+ce qui existait déjà :
+
+- **les candidats** sont l'état du coffre et la liste déjà filtrée du §8, réduite
+  à `id`/`title`/`username`. Aucun mot de passe n'y figure, et le panneau n'en
+  reçoit donc jamais un ;
+- **le déverrouillage** est le message que le popup envoie déjà. L'agent ne
+  répond qu'une fois sa fenêtre native refermée (`docs/design.md` §7.1), donc le
+  panneau relit les candidats à la réponse, sans sondage ;
+- **le remplissage** appelle `autoriserPuisRemplir`, la fonction que le popup
+  utilise déjà : diffusion à tous les cadres de l'onglet, réclamation par le seul
+  cadre capable et autorisé, secret servi en réponse à cette réclamation (§6). Le
+  chemin du secret ne change pas d'un octet.
+
+Le `tabId` et l'origine viennent d'`expediteur`, jamais du message — la page qui
+clique ne dit pas qui elle est, et ne serait pas crue si elle le disait
+(`docs/design.md` §6.2 point 3).
+
+### Pourquoi ces trois sujets exigent le cadre principal
+
+Venir du navigateur ne suffisait pas : encore faut-il savoir **de quel cadre**.
+Écrit sans cette exigence, le remplissage rapide prenait l'origine du *cadre*
+et l'annonçait à l'agent comme origine de premier niveau. Dans une iframe
+d'origine tierce, `FillCredential` partait donc avec `origin` et `top_origin`
+égales — et le refus `ThirdPartyFrame` que le §6 déclare appliqué trois fois ne
+se déclenchait jamais, faute d'une différence à constater. Les deux autres
+sujets ouvraient la même porte plus discrètement : lister les entrées d'une
+origine, et **faire surgir la fenêtre native de mot de passe maître**, depuis
+un cadre que le propriétaire du coffre n'a pas visé.
+
+Le routage refuse donc les trois sujets dès que `expediteur.frameId` n'est pas
+`0`, du même refus nu qu'un sujet inconnu — un cadre imbriqué n'a pas à
+apprendre qu'il existe une fonction dont il est exclu. La garde de page
+(`trouverChampAncre`) ne remplace pas celle-ci et ne la précède que par
+courtoisie : elle vit dans la page, donc dans ce qu'un attaquant contrôle,
+tandis que `frameId` vient du navigateur.
+
+Cela posé, une page de premier niveau peut émettre ces trois messages, et
+n'obtient rien qu'elle n'aurait pu obtenir en simulant un clic sur la fenêtre de
+l'extension : la liste de ses propres entrées, une fenêtre de déverrouillage qui
+demande le mot de passe maître à l'utilisateur, et un remplissage dont le secret
+ne lui est pas rendu.
+
+L'icône suit son champ au défilement et au redimensionnement, se cache quand le
+champ quitte la fenêtre, et disparaît avec lui. Le panneau, lui, se ferme dès
+que la page bouge sous lui — sauf quand c'est son propre contenu qui défile,
+distinction que `surDefilement` fait sur le chemin composé de l'événement.
 
 ---
 
@@ -1252,7 +1319,10 @@ addition au protocole ou un composant qui n'existe pas.
   `sender`, exactement comme pour un remplissage (§6).
 - **L'exception https par entrée** que `docs/design.md` §6.2 point 2 autorise :
   aucune n'est implémentée, et une page http est refusée sans recours.
-- **L'icône dans le champ** du §10, si l'usage la réclame.
+- ~~**L'icône dans le champ** du §10, si l'usage la réclame.~~ **Fait** : ancrée
+  aux seuls formulaires de connexion, elle ouvre un panneau qui emprunte les
+  chemins existants — liste filtrée du §8, fenêtre de déverrouillage de l'agent,
+  `autoriserPuisRemplir` du §6 — sans en ajouter un nouveau (§10).
 - **La proposition en attente, offerte dans la fenêtre de l'extension.** La pastille
   du §9 signale qu'une proposition attend, mais ne se clique pas pour la retrouver :
   seul le chargement de page suivant ramène l'invite. Porter la proposition dans la

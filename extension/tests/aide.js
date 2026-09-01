@@ -7,6 +7,7 @@
  * (docs/design.md §9, dernier point).
  */
 
+import nodeCrypto from "node:crypto";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
@@ -27,6 +28,26 @@ export function chargerModeleChamps() {
   const modele = contexte.SidVaultModeleChamps;
   if (!modele) throw new Error("modele-champs.js n'a rien publié");
   return modele;
+}
+
+/**
+ * Charge `src/contenu/generateur-mdp.js`, même script classique et même
+ * principe que `chargerModeleChamps` ci-dessus : exécuté tel quel, dans un
+ * contexte neuf. `crypto.getRandomValues` n'existe pas dans un contexte `vm`
+ * nu — le contexte lui fournit celui de Node (`node:crypto`), qui l'implémente
+ * de façon standard (Web Crypto), pour que le test exerce le même contrat que
+ * celui qu'un vrai navigateur offre.
+ */
+export function chargerGenerateurMotDePasse() {
+  const chemin = new URL("../src/contenu/generateur-mdp.js", import.meta.url);
+  const source = readFileSync(chemin, "utf8");
+  const contexte = vm.createContext({
+    crypto: { getRandomValues: (tampon) => nodeCrypto.webcrypto.getRandomValues(tampon) },
+  });
+  vm.runInContext(source, contexte, { filename: "generateur-mdp.js" });
+  const generateur = contexte.SidVaultGenerateurMotDePasse;
+  if (!generateur) throw new Error("generateur-mdp.js n'a rien publié");
+  return generateur;
 }
 
 /** Descripteur par défaut, que chaque test surcharge de ce qui l'intéresse. */

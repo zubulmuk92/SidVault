@@ -64,11 +64,16 @@ describe("service.js déclare l'origine sur ListEntries", () => {
     assert.match(corps, /origin:\s*typeof origine === "string" \? origine : ""/);
   });
 
-  it("appelle `ListEntries` par `argsListe(...)` aux trois points d'usage, jamais par une constante nue", () => {
+  it("appelle `ListEntries` par `argsListe(...)` aux quatre points d'usage, jamais par une constante nue", () => {
     const source = sourceDuServiceWorker();
 
-    // Les trois fonctions qui demandent la liste des entrées à l'agent.
-    for (const fonction of ["etatComplet", "decisionPourLOrigine", "enregistrer"]) {
+    // Les quatre fonctions qui demandent la liste des entrées à l'agent.
+    for (const fonction of [
+      "etatComplet",
+      "decisionPourLOrigine",
+      "enregistrer",
+      "candidatsRemplissageRapide",
+    ]) {
       const debut = source.indexOf(`async function ${fonction}(`);
       assert.notEqual(debut, -1, `fonction introuvable : ${fonction}`);
       const finDeLaZone = source.indexOf("\nasync function ", debut + 1);
@@ -80,9 +85,9 @@ describe("service.js déclare l'origine sur ListEntries", () => {
       );
     }
 
-    // Trois occurrences en tout : aucun quatrième site oublié, aucun appel
+    // Quatre occurrences en tout : aucun cinquième site oublié, aucun appel
     // resté sur l'ancienne constante.
     const occurrences = (source.match(/REQUETES\.listerEntrees,\s*argsListe\(/g) ?? []).length;
-    assert.equal(occurrences, 3, `nombre d'appels inattendu : ${occurrences}`);
+    assert.equal(occurrences, 4, `nombre d'appels inattendu : ${occurrences}`);
   });
 });

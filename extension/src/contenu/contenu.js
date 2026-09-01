@@ -77,6 +77,10 @@
   const SUJET_ABANDONNER = "abandonnerProposition";
   const GENRE_IDENTIFIANT = "identifiant";
   const GENRE_CODE_UNIQUE = "code-unique";
+  const SUJET_CANDIDATS_RAPIDE = "candidatsRemplissageRapide";
+  const SUJET_DEVERROUILLER_RAPIDE = "deverrouillerDepuisPage";
+  const SUJET_REMPLIR_RAPIDE = "remplirDepuisPage";
+  const ETAT_DEVERROUILLE = "Unlocked";
 
   /** Délai après lequel on vérifie si un formulaire a disparu (soumission molle). */
   const DELAI_SOUMISSION_MOLLE = 700;
@@ -487,6 +491,673 @@
   });
 
   /* ------------------------------------------------------------------ *
+   * Suggestion d'un mot de passe fort
+   *
+   * Tiré **localement** (`generateur-mdp.js`), jamais demandé à l'agent : le
+   * relais n'accepte qu'une liste fermée de messages et refuse explicitement
+   * de renvoyer un mot de passe généré à l'extension
+   * (`crates/sidvault-proxy/src/pont.rs`) — une frontière délibérée que ce
+   * fichier ne cherche pas à contourner. Une fois posé dans le champ, ce mot
+   * de passe suit le chemin ordinaire d'une saisie : `confierLaSaisie` le lit
+   * à la soumission comme n'importe quelle valeur tapée à la main, et
+   * l'invite d'enregistrement propose de le garder — c'est pour cela que
+   * `remplirMotDePasseGenere`, ci-dessous, efface `dernierRemplissage`.
+   * ------------------------------------------------------------------ */
+
+  const generateur = globalThis.SidVaultGenerateurMotDePasse;
+
+  /** Une seule bulle à la fois, refusée au plus une fois par chargement de page. */
+  let suggestion = null;
+  let suggestionRefusee = false;
+
+  function fermerSuggestion() {
+    if (suggestion === null) return;
+    suggestion.hote.remove();
+    suggestion = null;
+  }
+
+  /**
+   * Pose un mot de passe généré dans le champ de **nouveau** mot de passe et sa
+   * confirmation, s'il y en a une.
+   *
+   * `cibles.nouveauMotDePasse`, jamais `cibles.motDePasse` : sur un changement
+   * de mot de passe, le second désigne le mot de passe **actuel** — celui qu'on
+   * remplit depuis le coffre (`modele-champs.js`, `repartirMotsDePasse`) — et
+   * écrire l'aléa là écrirait dans « actuel » et « confirmer » en laissant
+   * « nouveau » vide. Sur une inscription les deux se confondent, et rien ne
+   * change.
+   *
+   * **`dernierRemplissage` est effacé, et le contraire était un défaut.** La
+   * proposition d'enregistrement naît de `dernierRemplissage.intact === false`,
+   * et `intact` ne bascule que par l'écouteur `input`, qui sort tôt tant que
+   * `poseEnCours` est vrai — c'est-à-dire pendant cette pose. Ne rien toucher
+   * ici laissait donc la trace « ce formulaire vient du coffre » intacte après
+   * un « remplir depuis le coffre » suivi d'un « générer et utiliser » : la
+   * soumission concluait « rien à proposer », et le mot de passe généré était
+   * perdu sans le moindre signal. Ce mot de passe-ci n'est enregistré nulle
+   * part, et la soumission qui suit doit proposer de le faire.
+   */
+  function remplirMotDePasseGenere(motDePasse) {
+    const { elements, cibles } = relever();
+    if (cibles.nouveauMotDePasse === null) return false;
+    poseEnCours = true;
+    try {
+      poser(elements[cibles.nouveauMotDePasse], motDePasse);
+      if (cibles.confirmation !== null) poser(elements[cibles.confirmation], motDePasse);
+    } finally {
+      poseEnCours = false;
+    }
+    try {
+      elements[cibles.nouveauMotDePasse].focus({ preventScroll: false });
+    } catch {
+      /* un champ peut refuser le focus ; sans conséquence */
+    }
+    dernierRemplissage = null;
+    return true;
+  }
+
+  /**
+   * Affiche la bulle de suggestion, dans la même racine fantôme fermée que
+   * l'invite d'enregistrement, pour la même raison : ni la page ne peut la
+   * restyler, ni ses styles ne peuvent en déborder. Tire une première valeur
+   * dès l'affichage — l'afficher ne remplit rien, seul un clic sur
+   * « Utiliser » le fait, donc rien n'est encore posé sans geste explicite.
+   */
+  function afficherSuggestion() {
+    if (!generateur || suggestionRefusee || suggestion !== null) return;
+    fermerInvite();
+    const c = palette();
+
+    const hote = document.createElement("div");
+    styler(hote, { all: "initial", position: "static" });
+    const racine = hote.attachShadow({ mode: "closed" });
+
+    const boite = document.createElement("div");
+    styler(boite, {
+      position: "fixed",
+      top: "16px",
+      right: "16px",
+      "z-index": "2147483647",
+      width: "310px",
+      "max-width": "calc(100vw - 32px)",
+      background: c.fond,
+      color: c.texte,
+      border: `1px solid ${c.trait}`,
+      "border-radius": "14px",
+      "box-shadow": "0 1px 2px rgba(0,0,0,.2), 0 10px 30px rgba(0,0,0,.25)",
+      padding: "14px 16px",
+      font: '14px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif',
+      "text-align": "left",
+      "box-sizing": "border-box",
+    });
+
+    const titre = document.createElement("div");
+    titre.textContent = "Mot de passe fort suggéré";
+    styler(titre, { "font-weight": "600", "font-size": "15px", "margin-bottom": "8px" });
+
+    const zoneValeur = document.createElement("div");
+    styler(zoneValeur, {
+      background: c.creux,
+      border: `1px solid ${c.trait}`,
+      "border-radius": "7px",
+      padding: "7px 9px",
+      "margin-bottom": "12px",
+      "word-break": "break-all",
+      font: '13px/1.4 ui-monospace, "Cascadia Code", "Segoe UI Mono", monospace',
+    });
+
+    const actions = document.createElement("div");
+    styler(actions, { display: "flex", gap: "8px" });
+
+    const boutonUtiliser = bouton("Utiliser", c, true);
+    const boutonRegenerer = bouton("Régénérer", c, false);
+    const boutonFermer = bouton("Pas maintenant", c, false);
+
+    let valeurCourante = null;
+
+    function tirer() {
+      valeurCourante = generateur.generer({ longueur: generateur.LONGUEUR_DEFAUT });
+      zoneValeur.textContent = valeurCourante ?? "Échec de la génération.";
+    }
+
+    boutonRegenerer.addEventListener("click", tirer);
+
+    boutonUtiliser.addEventListener("click", () => {
+      if (valeurCourante === null) return;
+      remplirMotDePasseGenere(valeurCourante);
+      fermerSuggestion();
+    });
+
+    boutonFermer.addEventListener("click", () => {
+      suggestionRefusee = true;
+      fermerSuggestion();
+    });
+
+    tirer();
+    actions.append(boutonUtiliser, boutonRegenerer, boutonFermer);
+    boite.append(titre, zoneValeur, actions);
+    racine.append(boite);
+    (document.body || document.documentElement).append(hote);
+    suggestion = { hote };
+  }
+
+  /*
+   * Se déclenche au focus du champ de **nouveau** mot de passe d'un formulaire
+   * reconnu comme inscription ou changement de mot de passe
+   * (`MODES.nouveauMotDePasse`), et seulement s'il est encore vide — un champ
+   * déjà rempli, par l'utilisateur ou par cette bulle elle-même, ne relance
+   * pas la suggestion : `cible.value !== ""` suffit à le voir, sans avoir
+   * besoin d'un drapeau séparé pour ce cas précis.
+   *
+   * `cibles.nouveauMotDePasse` et non `cibles.motDePasse` : sur un changement
+   * de mot de passe, ce dernier désigne le mot de passe **actuel**, et la
+   * bulle n'apparaissait donc qu'en focalisant « Mot de passe actuel », jamais
+   * « Nouveau mot de passe » — l'inverse de ce qu'elle sert à faire. Sans
+   * champ de nouveau mot de passe identifié, rien n'est suggéré.
+   */
+  document.addEventListener(
+    "focusin",
+    (evenement) => {
+      const cible = evenement.target;
+      if (!cible || cible.tagName !== "INPUT") return;
+      if ((cible.type || "").toLowerCase() !== "password") return;
+      if (cible.value !== "") return;
+      const { cibles, elements } = relever();
+      if (cibles.mode !== modele.MODES.nouveauMotDePasse) return;
+      if (cibles.nouveauMotDePasse === null) return;
+      if (elements[cibles.nouveauMotDePasse] !== cible) return;
+      afficherSuggestion();
+    },
+    true,
+  );
+
+  /* ------------------------------------------------------------------ *
+   * Remplissage rapide : une icône ancrée au champ de connexion reconnu
+   *
+   * Évite d'ouvrir la fenêtre de l'extension pour l'action la plus
+   * fréquente — remplir un identifiant déjà connu. Rendue dans une racine
+   * fantôme fermée, comme la bulle de suggestion ci-dessus et pour la même
+   * raison : la page ne peut ni la restyler ni la scripter, ce qui fait
+   * qu'un clic dessus est un vrai geste de l'utilisateur, au même titre
+   * qu'un clic dans le popup.
+   *
+   * **N'introduit aucun nouveau chemin vers un secret.** Le remplissage
+   * lui-même passe par la chaîne d'autorisation qui existait déjà pour le
+   * popup — diffusion à tous les cadres de l'onglet, réclamation par le seul
+   * cadre capable et autorisé (`SUJET_AUTORISER`, `reclamerPuisRemplir`
+   * ci-dessus). `SUJET_REMPLIR_RAPIDE` ne fait que déclencher cette même
+   * chaîne depuis une source différente — voir
+   * `service.js::remplirDepuisPage`, qui appelle la même
+   * `autoriserPuisRemplir` que le popup, avec une origine prise du
+   * navigateur, jamais du message.
+   * ------------------------------------------------------------------ */
+
+  const SVG_NS = "http://www.w3.org/2000/svg";
+
+  /**
+   * Petit cadenas, construit en DOM SVG plutôt qu'en `innerHTML` — même
+   * règle que le reste de ce fichier : rien n'est posé par interprétation de
+   * balisage, même une constante sans donnée de page.
+   *
+   * Ce n'est plus la marque affichée d'ordinaire, mais le **repli** de
+   * `poserLaMarque` : voir cette fonction pour ce qui peut faire échouer le
+   * logo, et pourquoi ce dessin-ci ne peut pas échouer.
+   */
+  function construireCadenas(couleur) {
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("width", "62%");
+    svg.setAttribute("height", "62%");
+    svg.setAttribute("fill", "none");
+
+    const anse = document.createElementNS(SVG_NS, "path");
+    anse.setAttribute("d", "M8 10V7a4 4 0 0 1 8 0v3");
+    anse.setAttribute("stroke", couleur);
+    anse.setAttribute("stroke-width", "2");
+    anse.setAttribute("stroke-linecap", "round");
+
+    const corps = document.createElementNS(SVG_NS, "rect");
+    corps.setAttribute("x", "5");
+    corps.setAttribute("y", "10");
+    corps.setAttribute("width", "14");
+    corps.setAttribute("height", "10");
+    corps.setAttribute("rx", "2.5");
+    corps.setAttribute("fill", couleur);
+
+    svg.append(anse, corps);
+    return svg;
+  }
+
+  /**
+   * Pose la marque dans le bouton de l'icône : le logo SidVault, ou le
+   * cadenas dessiné s'il ne peut pas s'afficher.
+   *
+   * Le logo est une `data:` URI portée par `marque-sidvault.js` — voir ce
+   * fichier pour la raison de ce choix plutôt que d'une ressource déclarée
+   * dans `web_accessible_resources`, qui rendrait l'extension détectable par
+   * n'importe quelle page.
+   *
+   * **Le repli n'est pas décoratif.** Une page dont la politique de sécurité
+   * de contenu restreint `img-src` sans autoriser `data:` refusera l'image, et
+   * l'icône se réduirait à un bouton vide — un geste offert qui ne se voit
+   * pas. Le cadenas, lui, est construit en nœuds SVG : ce n'est pas une
+   * ressource chargée, donc aucune politique de page ne peut l'empêcher
+   * d'apparaître. L'échec se constate sur l'événement `error` de l'image,
+   * seule chose que le navigateur nous en dise.
+   *
+   * L'habillage suit la marque : le cadenas est un pictogramme d'un seul
+   * trait, qui a besoin d'un cadre pour se détacher du champ ; le logo porte
+   * déjà son propre anneau sombre, et l'enfermer dans un second cadre ne
+   * ferait que le rétrécir.
+   */
+  function poserLaMarque(bouton, c) {
+    const cadre = () =>
+      styler(bouton, {
+        background: c.fond,
+        border: `1px solid ${c.trait}`,
+        "box-shadow": "0 1px 2px rgba(0,0,0,.18)",
+      });
+
+    const donnees = globalThis.SidVaultMarque?.PNG_48;
+    if (typeof donnees !== "string" || donnees.length === 0) {
+      cadre();
+      bouton.append(construireCadenas(c.accent));
+      return;
+    }
+
+    const image = document.createElement("img");
+    // Décoratif : le bouton porte déjà son `aria-label`, et une seconde
+    // annonce ferait lire deux fois la même chose.
+    image.alt = "";
+    styler(image, {
+      display: "block",
+      width: "100%",
+      height: "100%",
+      "object-fit": "contain",
+      "pointer-events": "none",
+    });
+    image.addEventListener(
+      "error",
+      () => {
+        image.remove();
+        cadre();
+        bouton.append(construireCadenas(c.accent));
+      },
+      { once: true },
+    );
+    bouton.append(image);
+    // La source en dernier : l'écouteur doit être posé avant que le
+    // chargement puisse échouer.
+    image.src = donnees;
+  }
+
+  /** Une connexion à un compte existant — jamais une inscription. */
+  function estModeDeConnexion(mode) {
+    return (
+      mode === modele.MODES.connexion ||
+      mode === modele.MODES.deuxEtapes ||
+      mode === modele.MODES.motDePasseSeul
+    );
+  }
+
+  /** Le champ sur lequel ancrer l'icône, ou `null` si rien n'y a droit. */
+  function trouverChampAncre() {
+    // Un cadre d'origine tierce n'a pas d'icône, donc pas de clic à offrir :
+    // docs/design.md §6.2 point 4 interdit d'y remplir, et poser l'icône serait
+    // proposer un geste qui sera refusé — ou pire, en faire le déclencheur d'une
+    // demande que le service worker ne devrait jamais recevoir (docs/extension.md
+    // §6). La garde est ici plutôt que chez chaque appelant : c'est le seul point
+    // par lequel l'icône naît.
+    if (!memeOrigineQueLeSommet()) return null;
+    const { elements, cibles } = relever();
+    if (!estModeDeConnexion(cibles.mode)) return null;
+    const indice = cibles.motDePasse !== null ? cibles.motDePasse : cibles.identifiant;
+    return indice !== null ? elements[indice] : null;
+  }
+
+  /** État de l'icône et de son panneau, ou `null` si aucun n'existe. */
+  let icone = null;
+
+  function surClicExterieur(evenement) {
+    if (icone === null) return;
+    const chemin = evenement.composedPath();
+    if (chemin.includes(icone.hote)) return;
+    if (icone.panneauHote !== null && chemin.includes(icone.panneauHote)) return;
+    fermerPanneau();
+  }
+
+  function surEchapPanneau(evenement) {
+    if (evenement.key === "Escape") fermerPanneau();
+  }
+
+  function fermerPanneau() {
+    if (icone === null || icone.panneauHote === null) return;
+    icone.panneauHote.remove();
+    icone.panneauHote = null;
+    document.removeEventListener("mousedown", surClicExterieur, true);
+    document.removeEventListener("keydown", surEchapPanneau, true);
+  }
+
+  function fermerIcone() {
+    if (icone === null) return;
+    fermerPanneau();
+    icone.hote.remove();
+    icone = null;
+  }
+
+  /** Repositionne l'icône sur son champ, ou la cache s'il a quitté la fenêtre. */
+  function positionnerIcone() {
+    if (icone === null) return;
+    if (!document.contains(icone.champCible)) {
+      fermerIcone();
+      return;
+    }
+    const rect = icone.champCible.getBoundingClientRect();
+    const visible = rect.bottom > 0 && rect.top < window.innerHeight && rect.width > 20;
+    if (!visible) {
+      styler(icone.hote, { display: "none" });
+      return;
+    }
+    // Plancher à 20 px plutôt qu'à 16 : la marque est une illustration, pas un
+    // pictogramme d'un seul trait, et en dessous de 20 px elle devient une
+    // tache. Le plancher gagne donc contre la hauteur du champ, au prix d'un
+    // léger débord sur un champ très bas — mieux vaut une icône lisible qui
+    // dépasse d'un pixel qu'une icône à sa taille et illisible.
+    const taille = Math.max(20, Math.min(24, rect.height - 6));
+    styler(icone.hote, {
+      display: "block",
+      top: `${rect.top + (rect.height - taille) / 2}px`,
+      left: `${rect.right - taille - 6}px`,
+      width: `${taille}px`,
+      height: `${taille}px`,
+    });
+  }
+
+  function construireIcone(champCible) {
+    const c = palette();
+    const hote = document.createElement("div");
+    // Marque nos propres hôtes : l'invite d'enregistrement et l'icône vivent
+    // toutes deux dans `document.body`, et il faut pouvoir les distinguer sans
+    // ouvrir leurs racines fantômes, qui sont fermées.
+    hote.setAttribute("data-sidvault-role", "remplissage-rapide");
+    styler(hote, { all: "initial", position: "fixed", "z-index": "2147483647" });
+    const racine = hote.attachShadow({ mode: "closed" });
+
+    const bouton = document.createElement("button");
+    bouton.type = "button";
+    bouton.title = "Remplir avec SidVault";
+    bouton.setAttribute("aria-label", "Remplir avec SidVault");
+    styler(bouton, {
+      all: "initial",
+      display: "flex",
+      "align-items": "center",
+      "justify-content": "center",
+      width: "100%",
+      height: "100%",
+      cursor: "pointer",
+      "border-radius": "6px",
+    });
+    poserLaMarque(bouton, c);
+    bouton.addEventListener("click", (evenement) => {
+      evenement.preventDefault();
+      evenement.stopPropagation();
+      basculerPanneau();
+    });
+
+    racine.append(bouton);
+    (document.body || document.documentElement).append(hote);
+    icone = { hote, champCible, panneauHote: null };
+    positionnerIcone();
+  }
+
+  function positionnerPanneau() {
+    if (icone === null || icone.panneauHote === null) return;
+    const rect = icone.champCible.getBoundingClientRect();
+    styler(icone.panneauHote, {
+      top: `${rect.bottom + 6}px`,
+      left: `${Math.max(8, rect.right - 300)}px`,
+    });
+  }
+
+  function construireStructurePanneau() {
+    const c = palette();
+    const hote = document.createElement("div");
+    hote.setAttribute("data-sidvault-role", "remplissage-rapide");
+    styler(hote, {
+      all: "initial",
+      position: "fixed",
+      "z-index": "2147483647",
+      width: "300px",
+      "max-width": "calc(100vw - 16px)",
+    });
+    const racine = hote.attachShadow({ mode: "closed" });
+
+    const corps = document.createElement("div");
+    styler(corps, {
+      background: c.fond,
+      color: c.texte,
+      border: `1px solid ${c.trait}`,
+      "border-radius": "12px",
+      "box-shadow": "0 1px 2px rgba(0,0,0,.2), 0 10px 30px rgba(0,0,0,.25)",
+      padding: "6px",
+      font: '13px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif',
+      "box-sizing": "border-box",
+      "max-height": "260px",
+      "overflow-y": "auto",
+    });
+    racine.append(corps);
+    return { hote, corps };
+  }
+
+  function ligneMessage(texte) {
+    const ligne = document.createElement("div");
+    ligne.textContent = texte;
+    styler(ligne, { padding: "10px 8px", color: palette().doux, "font-size": "12.5px" });
+    return ligne;
+  }
+
+  function construireBoutonPanneau(texte, principal) {
+    const c = palette();
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = texte;
+    styler(b, {
+      all: "initial",
+      display: "block",
+      width: "100%",
+      "box-sizing": "border-box",
+      "text-align": "left",
+      cursor: "pointer",
+      "border-radius": "8px",
+      padding: "9px 10px",
+      "font-size": "13px",
+      "font-weight": principal ? "600" : "400",
+      color: principal ? c.accentTexte : c.texte,
+      background: principal ? c.accent : "transparent",
+    });
+    return b;
+  }
+
+  function construireLignePanneau(entree, corps) {
+    const c = palette();
+    const ligne = construireBoutonPanneau("", false);
+    const titre = document.createElement("div");
+    titre.textContent = entree.title || "Sans titre";
+    styler(titre, { "font-weight": "600" });
+    const sous = document.createElement("div");
+    sous.textContent = entree.username || "sans identifiant";
+    styler(sous, { color: c.doux, "font-size": "11.5px" });
+    ligne.append(titre, sous);
+
+    ligne.addEventListener("mouseenter", () => styler(ligne, { background: c.creux }));
+    ligne.addEventListener("mouseleave", () => styler(ligne, { background: "transparent" }));
+
+    ligne.addEventListener("click", async () => {
+      const monPanneau = icone?.panneauHote ?? null;
+      ligne.disabled = true;
+      styler(ligne, { opacity: "0.6" });
+      let reponse;
+      try {
+        reponse = await chrome.runtime.sendMessage({ sujet: SUJET_REMPLIR_RAPIDE, id: entree.id });
+      } catch {
+        reponse = null;
+      }
+      if (icone === null || icone.panneauHote !== monPanneau) return;
+      if (reponse?.ok) {
+        fermerPanneau();
+        return;
+      }
+      corps.textContent = "";
+      corps.append(ligneMessage(reponse?.texte || "Le remplissage a échoué."));
+    });
+
+    return ligne;
+  }
+
+  /**
+   * Peuple le panneau selon l'état rendu par `SUJET_CANDIDATS_RAPIDE`.
+   *
+   * Les trois façons de ne rien avoir à lister sont distinguées, et le texte
+   * vient du service worker quand il en fournit un. Une seule phrase pour les
+   * trois — « Agent SidVault injoignable » — envoyait dépanner un agent qui
+   * répondait parfaitement, alors que la cause était ailleurs : origine non
+   * remplissable, ou message refusé avant même d'atteindre l'agent.
+   */
+  function peuplerPanneau(corps, reponse) {
+    corps.textContent = "";
+
+    if (reponse === null || reponse === undefined) {
+      corps.append(ligneMessage("SidVault n'a pas répondu."));
+      return;
+    }
+    if (!reponse.ok || reponse.etat === null) {
+      corps.append(
+        ligneMessage(reponse.texte || "SidVault n'a pas pu établir l'état du coffre."),
+      );
+      return;
+    }
+    if (reponse.etat !== ETAT_DEVERROUILLE) {
+      const bouton = construireBoutonPanneau("Déverrouiller…", true);
+      bouton.addEventListener("click", () => demarrerDeverrouillage(corps));
+      corps.append(bouton);
+      return;
+    }
+    if (!Array.isArray(reponse.entrees) || reponse.entrees.length === 0) {
+      corps.append(ligneMessage("Aucune entrée SidVault pour ce site."));
+      return;
+    }
+    for (const entree of reponse.entrees) {
+      corps.append(construireLignePanneau(entree, corps));
+    }
+  }
+
+  /**
+   * Réveille la fenêtre de déverrouillage de l'agent, puis relit les
+   * candidats. L'agent ne répond à `SUJET_DEVERROUILLER_RAPIDE` qu'une fois
+   * sa fenêtre native refermée (`docs/design.md` §7.1) — que le coffre soit
+   * désormais ouvert ou toujours fermé, `peuplerPanneau` sait quoi en faire
+   * dans les deux cas, sans qu'il faille distinguer ici.
+   */
+  async function demarrerDeverrouillage(corps) {
+    const monPanneau = icone?.panneauHote ?? null;
+    corps.textContent = "";
+    corps.append(ligneMessage("En attente de la fenêtre de l'agent…"));
+
+    let reponse;
+    try {
+      reponse = await chrome.runtime.sendMessage({ sujet: SUJET_DEVERROUILLER_RAPIDE });
+    } catch {
+      reponse = null;
+    }
+    if (icone === null || icone.panneauHote !== monPanneau) return;
+    if (!reponse?.ok) {
+      corps.textContent = "";
+      corps.append(ligneMessage(reponse?.texte || "Le déverrouillage a échoué."));
+      return;
+    }
+
+    corps.textContent = "";
+    corps.append(ligneMessage("…"));
+    let candidats;
+    try {
+      candidats = await chrome.runtime.sendMessage({ sujet: SUJET_CANDIDATS_RAPIDE });
+    } catch {
+      candidats = null;
+    }
+    if (icone === null || icone.panneauHote !== monPanneau) return;
+    peuplerPanneau(corps, candidats);
+  }
+
+  async function basculerPanneau() {
+    if (icone === null) return;
+    if (icone.panneauHote !== null) {
+      fermerPanneau();
+      return;
+    }
+    const { hote: panneauHote, corps } = construireStructurePanneau();
+    icone.panneauHote = panneauHote;
+    (document.body || document.documentElement).append(panneauHote);
+    positionnerPanneau();
+    document.addEventListener("mousedown", surClicExterieur, true);
+    document.addEventListener("keydown", surEchapPanneau, true);
+    corps.append(ligneMessage("…"));
+
+    let reponse;
+    try {
+      reponse = await chrome.runtime.sendMessage({ sujet: SUJET_CANDIDATS_RAPIDE });
+    } catch {
+      reponse = null;
+    }
+    // Fermé pendant l'attente, ou remplacé par un second clic : ne peuple pas
+    // un panneau qui n'est plus le bon, ou plus là du tout.
+    if (icone === null || icone.panneauHote !== panneauHote) return;
+    peuplerPanneau(corps, reponse);
+  }
+
+  // Détection initiale, au chargement de la page — et un filet lors du
+  // premier focus, pour les formulaires qu'un cadriciel monte après coup
+  // (docs/extension.md, `modele-champs.js` : « cette partie ne sera jamais
+  // terminée »). L'icône n'est de toute façon créée qu'une fois.
+  //
+  // Différée : `construireIcone` appelle `palette()`, qui lit `SOMBRE`,
+  // définie plus bas dans ce fichier (`const`, jamais hissée comme le sont
+  // les déclarations `function`). Appelée en synchrone ici, à la toute
+  // première ligne exécutée du script, ça la lirait avant son
+  // initialisation. `setTimeout(…, 0)` suffit à différer au tour suivant,
+  // une fois `SOMBRE` posée par la fin de cette même exécution synchrone.
+  setTimeout(() => {
+    const champInitial = trouverChampAncre();
+    if (champInitial !== null) construireIcone(champInitial);
+  }, 0);
+  document.addEventListener(
+    "focusin",
+    () => {
+      if (icone !== null) return;
+      const champ = trouverChampAncre();
+      if (champ !== null) construireIcone(champ);
+    },
+    true,
+  );
+
+  // Le panneau est ancré au champ : dès que la page bouge sous lui, il ment,
+  // donc il se ferme. Son propre contenu défile pourtant (`overflow-y`), et ce
+  // défilement-là remonte jusqu'ici en phase de capture — l'écarter, sinon la
+  // liste se referme sous le doigt qui la parcourt.
+  function surDefilement(evenement) {
+    if (icone?.panneauHote != null && evenement.composedPath().includes(icone.panneauHote)) {
+      return;
+    }
+    positionnerIcone();
+    fermerPanneau();
+  }
+
+  window.addEventListener("scroll", surDefilement, { capture: true, passive: true });
+  window.addEventListener("resize", () => {
+    positionnerIcone();
+    fermerPanneau();
+  });
+
+  /* ------------------------------------------------------------------ *
    * Proposition d'enregistrement
    * ------------------------------------------------------------------ */
 
@@ -576,6 +1247,51 @@
     return b;
   }
 
+  /** Libellés et couleurs des cinq paliers, dans le même ordre que le score. */
+  const LIBELLES_FORCE = ["très faible", "faible", "correct", "fort", "très fort"];
+  const COULEURS_FORCE = ["#c0392b", "#c0392b", "#c9a24d", "#c9a24d", "#3a9d6f"];
+
+  /**
+   * Barre de force sous la ligne d'origine, ou `null` si `score` n'est pas un
+   * palier exploitable — un service worker plus ancien que cette page ne
+   * connaît pas encore `forceMotDePasse`, et l'invite doit rester utilisable
+   * sans lui plutôt que d'afficher une barre absurde.
+   */
+  function construireIndicateurDeForce(score, couleurs) {
+    if (!Number.isInteger(score) || score < 0 || score >= LIBELLES_FORCE.length) return null;
+
+    const zone = document.createElement("div");
+    styler(zone, {
+      display: "flex",
+      "align-items": "center",
+      gap: "8px",
+      "margin-bottom": "12px",
+    });
+
+    const piste = document.createElement("div");
+    styler(piste, {
+      flex: "1 1 auto",
+      height: "5px",
+      "border-radius": "3px",
+      background: couleurs.creux,
+      overflow: "hidden",
+    });
+    const remplissage = document.createElement("div");
+    styler(remplissage, {
+      height: "100%",
+      width: `${(score + 1) * 20}%`,
+      background: COULEURS_FORCE[score],
+    });
+    piste.append(remplissage);
+
+    const etiquette = document.createElement("span");
+    etiquette.textContent = LIBELLES_FORCE[score];
+    styler(etiquette, { color: couleurs.doux, "font-size": "11.5px", "white-space": "nowrap" });
+
+    zone.append(piste, etiquette);
+    return zone;
+  }
+
   /**
    * Affiche l'invite.
    *
@@ -585,6 +1301,7 @@
    */
   function afficherInvite(proposition) {
     fermerInvite();
+    fermerSuggestion();
     const c = palette();
 
     const hote = document.createElement("div");
@@ -643,6 +1360,14 @@
     const detail = document.createElement("div");
     detail.textContent = texteDeLInvite(proposition);
     styler(detail, { color: c.doux, "font-size": "13px", "margin-bottom": "12px" });
+
+    // Le mot de passe qui a produit ce score est celui que le propriétaire
+    // vient de taper à l'instant — il est déjà sous ses yeux dans le
+    // formulaire qu'il vient de soumettre. Le montrer ici ne révèle donc rien
+    // de nouveau ; ce que ce module ne reçoit jamais, en revanche, c'est le
+    // mot de passe lui-même : seul `forceMotDePasse` (0 à 4) a traversé le
+    // service worker (`propositions.js`, `forceApproximative`).
+    const zoneForce = construireIndicateurDeForce(proposition.forceMotDePasse, c);
 
     const ligneNom = document.createElement("label");
     ligneNom.textContent = "Identifiant";
@@ -736,7 +1461,10 @@
      */
     actions.append(...(informative ? [refuser] : [valider, refuser]));
     boite.append(titre, ligneOrigine, detail);
-    if (!informative) boite.append(ligneNom, champNom);
+    if (!informative) {
+      if (zoneForce !== null) boite.append(zoneForce);
+      boite.append(ligneNom, champNom);
+    }
     boite.append(actions, etat);
     racine.append(boite);
     (document.body || document.documentElement).append(hote);
