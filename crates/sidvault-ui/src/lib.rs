@@ -55,6 +55,7 @@ pub mod agent;
 pub mod clipboard;
 pub mod commands;
 pub mod diagnostic;
+mod elevation;
 pub mod errors;
 pub mod etat;
 pub mod filtre;

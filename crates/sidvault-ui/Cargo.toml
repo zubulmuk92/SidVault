@@ -56,6 +56,13 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Ole",
     "Win32_System_Registry",
     "Win32_System_Threading",
+    # `Win32_UI_Shell` et `Win32_UI_WindowsAndMessaging` : `ShellExecuteExW` et
+    # `SW_HIDE`, qui lancent « sidvault declarer-extension » avec élévation.
+    # Le manifeste d'hôte natif vit sous %ProgramFiles% et cette fenêtre
+    # tourne sans élévation : elle ne peut pas l'écrire elle-même
+    # (docs/conception/specs/2026-09-01-installeur-exe-design.md §4.5).
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [build-dependencies]
