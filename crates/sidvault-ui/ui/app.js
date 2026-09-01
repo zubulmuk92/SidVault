@@ -193,6 +193,7 @@ async function rafraichirListe() {
 
 function construireLigne(entree) {
   const item = document.createElement("li");
+  item.className = "ligne-entree";
   const bouton = document.createElement("button");
   bouton.type = "button";
   bouton.className = "entree";
@@ -226,8 +227,75 @@ function construireLigne(entree) {
 
   bouton.append(titre, sous);
   bouton.addEventListener("click", () => ouvrirDetail(entree.id));
-  item.append(bouton);
+  const copies = [construireCopieIdentifiant(entree), construireCopieRapide(entree)].filter(Boolean);
+  item.append(bouton, ...copies);
   return item;
+}
+
+/**
+ * Bouton de copie du mot de passe, à même la ligne — pour l'action la plus
+ * fréquente sans passer par le volet de détail. Réutilise la commande
+ * `copier` déjà servie par l'agent : aucune capacité nouvelle, seulement un
+ * chemin plus court vers une capacité qui existe déjà.
+ */
+function construireCopieRapide(entree) {
+  const bouton = document.createElement("button");
+  bouton.type = "button";
+  bouton.className = "copie-rapide";
+  bouton.textContent = "⧉";
+  bouton.title = "Copier le mot de passe";
+  bouton.setAttribute("aria-label", `Copier le mot de passe de « ${entree.title} »`);
+  bouton.addEventListener("click", async () => {
+    const recu = await appeler("copier", { id: entree.id, champ: "password" });
+    if (recu === undefined) return;
+    if (recu === null) {
+      annoncer("Cette entrée ne porte pas de mot de passe.", "");
+      return;
+    }
+    annoncer(recu.message);
+    confirmerCopieSurBouton(bouton, "⧉");
+  });
+  return bouton;
+}
+
+/**
+ * Bouton de copie de l'identifiant, symétrique à celui du mot de passe.
+ * N'appelle pas `copier` : l'identifiant n'est pas un secret gardé par
+ * l'agent, il est déjà dans `entree.username` (`ListEntries` le rend en
+ * clair) — `copier_identifiant` ne fait que le déposer dans le
+ * presse-papiers. Absent quand l'entrée n'a pas d'identifiant : un bouton
+ * qui copierait une chaîne vide n'aurait rien à offrir.
+ */
+function construireCopieIdentifiant(entree) {
+  if (!entree.username) return null;
+  const bouton = document.createElement("button");
+  bouton.type = "button";
+  bouton.className = "copie-rapide";
+  bouton.textContent = "👤";
+  bouton.title = "Copier l'identifiant";
+  bouton.setAttribute("aria-label", `Copier l'identifiant de « ${entree.title} »`);
+  bouton.addEventListener("click", async () => {
+    const recu = await appeler("copier_identifiant", { texte: entree.username });
+    if (recu === undefined) return;
+    annoncer(recu.message);
+    confirmerCopieSurBouton(bouton, "👤");
+  });
+  return bouton;
+}
+
+/**
+ * Confirmation brève sur un bouton de copie : le message passager dit déjà
+ * le détail (quoi, et dans combien de temps c'est effacé) — ce liseré ne
+ * fait que confirmer, à l'endroit où le regard est déjà, que le clic a
+ * porté.
+ */
+function confirmerCopieSurBouton(bouton, texteAuRepos) {
+  bouton.classList.add("copie-faite");
+  bouton.textContent = "Copié";
+  setTimeout(() => {
+    bouton.classList.remove("copie-faite");
+    bouton.textContent = texteAuRepos;
+  }, 1500);
 }
 
 function marquerSelection(id) {
@@ -388,7 +456,10 @@ function blocSecret(etiquette, champ, id) {
     // dépose dans le presse-papiers avec ses marqueurs d'exclusion
     // (docs/design.md §7.4).
     const recu = await appeler("copier", { id, champ });
-    if (recu !== undefined && recu !== null) annoncer(recu.message);
+    if (recu !== undefined && recu !== null) {
+      annoncer(recu.message);
+      confirmerCopieSurBouton(copier, "Copier");
+    }
   });
 
   rangee.append(valeur, reveler, copier);
@@ -576,6 +647,7 @@ function ouvrirFormulaire(entree) {
   $("f-note").value = "";
   $("f-conserve").hidden = !etat.modeEdition;
   $("f-conserve-note").hidden = !etat.modeEdition;
+  mettreAJourForce();
 
   const avertissement = $("f-totp-avertissement");
   if (entree && entree.has_totp) {
@@ -605,6 +677,7 @@ function fermerFormulaire() {
   $("f-totp").value = "";
   voile.hidden = true;
   etat.modeEdition = false;
+  mettreAJourForce();
 }
 
 /** Champ vide : `null`. En modification, `null` veut dire « conserver ». */
@@ -653,6 +726,68 @@ async function enregistrer(evenement) {
   if (enregistre) ouvrirDetail(enregistre);
 }
 
+/**
+ * Estimation grossière de la force d'un mot de passe, en bits d'entropie —
+ * une heuristique locale, pas une bibliothèque tierce (aucune dépendance
+ * dans cette page, voir l'en-tête du fichier). Elle mesure une taille
+ * d'espace de recherche, pas la présence d'un mot du dictionnaire : un
+ * « Password1! » sonnera plus fort qu'il ne l'est vraiment. C'est un ordre
+ * de grandeur affiché pendant la saisie, pas un audit.
+ */
+function calculerForce(motDePasse) {
+  if (!motDePasse) return { score: 0, libelle: "" };
+
+  let bassin = 0;
+  if (/[a-z]/.test(motDePasse)) bassin += 26;
+  if (/[A-Z]/.test(motDePasse)) bassin += 26;
+  if (/[0-9]/.test(motDePasse)) bassin += 10;
+  if (/[^a-zA-Z0-9]/.test(motDePasse)) bassin += 33;
+
+  let bits = motDePasse.length * Math.log2(Math.max(bassin, 2));
+  // Un caractère répété trois fois ou plus, ou une suite alphabétique/numérique
+  // de trois caractères, réduit l'espace de recherche réel bien plus que ce
+  // que la formule ci-dessus ne peut le voir.
+  if (/(.)\1{2,}/.test(motDePasse)) bits -= 12;
+  if (contientUneSuite(motDePasse)) bits -= 12;
+  bits = Math.max(0, bits);
+
+  const SEUILS = [28, 36, 60, 80];
+  const score = SEUILS.filter((seuil) => bits >= seuil).length;
+  return { score, libelle: LIBELLES_FORCE[score] };
+}
+
+const LIBELLES_FORCE = ["très faible", "faible", "correct", "fort", "très fort"];
+
+/** Trois caractères consécutifs d'une suite alphabétique ou numérique, dans un sens ou l'autre. */
+function contientUneSuite(texte) {
+  const SUITE = "abcdefghijklmnopqrstuvwxyz0123456789";
+  const SUITE_INVERSE = [...SUITE].reverse().join("");
+  const bas = texte.toLowerCase();
+  for (let i = 0; i < bas.length - 2; i++) {
+    const trio = bas.slice(i, i + 3);
+    if (SUITE.includes(trio) || SUITE_INVERSE.includes(trio)) return true;
+  }
+  return false;
+}
+
+/** Met à jour la barre de force sous le champ de mot de passe du formulaire. */
+function mettreAJourForce() {
+  const conteneur = $("f-force");
+  const barre = $("f-force-barre");
+  const libelle = $("f-force-libelle");
+  if (!conteneur || !barre || !libelle) return;
+
+  const valeur = $("f-mot-de-passe").value;
+  if (!valeur) {
+    conteneur.hidden = true;
+    return;
+  }
+  const { score, libelle: texte } = calculerForce(valeur);
+  barre.dataset.niveau = String(score);
+  libelle.textContent = texte;
+  conteneur.hidden = false;
+}
+
 async function tirerUnMotDePasse() {
   const phrase = $("onglet-phrase").classList.contains("actif");
   const options = phrase
@@ -693,6 +828,7 @@ async function tirerUnMotDePasse() {
   $("f-voir").textContent = "Masquer";
   $("formulaire-erreur").hidden = true;
   $("f-conserve").hidden = true;
+  mettreAJourForce();
 }
 
 /* ------------------------------------------------------------------ *
@@ -712,6 +848,11 @@ function fermerParametres() {
   // `rafraichirMachines`/`rafraichirPortefeuilles` reçoivent la vraie liste.
   $("liste-machines").textContent = "";
   $("liste-portefeuilles").textContent = "";
+  // Le diagnostic n'est jamais relancé tout seul à l'ouverture — voir
+  // `lancerDiagnostic` — donc une réouverture ultérieure doit repartir sans
+  // un résultat d'un coffre potentiellement différent.
+  $("liste-diagnostic").textContent = "";
+  $("liste-diagnostic").hidden = true;
 }
 
 async function rafraichirMachines() {
@@ -777,6 +918,66 @@ async function exporterLeCoffre() {
   annoncer(`Coffre exporté vers ${destination}.`);
 }
 
+async function reparerConnexionNavigateur() {
+  const resultat = await appeler("reparer_hote_natif");
+  if (resultat === undefined) return;
+  // Une écriture peut réussir pour un navigateur et échouer pour l'autre :
+  // taire la seconde ferait chercher la panne du mauvais côté.
+  const restants =
+    resultat.echecs.length > 0 ? ` Non corrigé — ${resultat.echecs.join(" ; ")}.` : "";
+  annoncer(
+    `Registre corrigé pour ${resultat.corriges.join(" et ")}.${restants} Fermez ` +
+      "complètement le navigateur puis rouvrez-le pour qu'il relise sa liste " +
+      "d'hôtes natifs.",
+  );
+}
+
+/**
+ * Lance le diagnostic et affiche chaque constat — manifeste, registre par
+ * navigateur, agent — dans l'ordre où `diagnostiquer` les rend. Ne pose
+ * jamais de question à l'utilisateur : c'est une lecture seule, jamais une
+ * réparation ; le bouton « Réparer la connexion navigateur » juste en
+ * dessous reste le seul chemin vers une écriture.
+ */
+async function lancerDiagnostic() {
+  const bouton = $("bouton-diagnostiquer");
+  const libelle = bouton.textContent;
+  bouton.disabled = true;
+  bouton.textContent = "Diagnostic en cours…";
+
+  const constats = await appeler("diagnostiquer");
+
+  bouton.disabled = false;
+  bouton.textContent = libelle;
+  if (constats === undefined) return;
+
+  const liste = $("liste-diagnostic");
+  liste.textContent = "";
+  liste.hidden = false;
+
+  for (const constat of constats) {
+    const item = document.createElement("li");
+    item.className = `constat-diagnostic ${constat.ok ? "ok" : "echec"}`;
+
+    const puce = document.createElement("span");
+    puce.className = "puce";
+    puce.setAttribute("aria-hidden", "true");
+
+    const texte = document.createElement("div");
+    texte.className = "texte";
+    const libelleConstat = document.createElement("span");
+    libelleConstat.className = "libelle";
+    libelleConstat.textContent = constat.libelle;
+    const detail = document.createElement("span");
+    detail.className = "detail";
+    detail.textContent = constat.detail;
+    texte.append(libelleConstat, detail);
+
+    item.append(puce, texte);
+    liste.append(item);
+  }
+}
+
 /** Date du jour au format `AAAA-MM-JJ`, pour le nom de fichier suggéré. */
 function nomDeFichierHorodate() {
   const maintenant = new Date();
@@ -787,6 +988,43 @@ function nomDeFichierHorodate() {
 /* ------------------------------------------------------------------ *
  * Câblage
  * ------------------------------------------------------------------ */
+
+/**
+ * Flèches haut/bas pour parcourir la liste des entrées, sans quitter le
+ * clavier. Portée volontairement étroite : seulement depuis le champ de
+ * recherche ou une entrée déjà focalisée, pour ne jamais capter une flèche
+ * tapée ailleurs (un champ de texte du formulaire, par exemple). Entrée et
+ * Espace ouvrent déjà le détail nativement, sur ce même bouton — rien à
+ * coder pour ça.
+ *
+ * Rend `true` si la touche a été traitée (le reste du gestionnaire de
+ * `keydown` ne doit alors pas s'en mêler).
+ */
+function naviguerListeAuClavier(e) {
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return false;
+
+  const actif = document.activeElement;
+  const depuisRecherche = actif === $("recherche");
+  const depuisEntree = Boolean(actif?.classList?.contains("entree"));
+  if (!depuisRecherche && !depuisEntree) return false;
+
+  const entrees = [...document.querySelectorAll("#liste .entree")];
+  if (entrees.length === 0) return true;
+
+  if (depuisRecherche) {
+    if (e.key !== "ArrowDown") return false;
+    e.preventDefault();
+    entrees[0].focus();
+    return true;
+  }
+
+  const index = entrees.indexOf(actif);
+  const suivant = e.key === "ArrowDown" ? index + 1 : index - 1;
+  if (suivant < 0 || suivant >= entrees.length) return true;
+  e.preventDefault();
+  entrees[suivant].focus();
+  return true;
+}
 
 function cabler() {
   $("bouton-reverifier").addEventListener("click", rafraichirEtat);
@@ -826,6 +1064,11 @@ function cabler() {
   $("bouton-parametres").addEventListener("click", ouvrirParametres);
   $("bouton-fermer-parametres").addEventListener("click", fermerParametres);
   $("bouton-exporter-coffre").addEventListener("click", exporterLeCoffre);
+  $("bouton-diagnostiquer").addEventListener("click", lancerDiagnostic);
+  $("bouton-reparer-hote-natif").addEventListener(
+    "click",
+    reparerConnexionNavigateur,
+  );
 
   $("bouton-ajouter-portefeuille").addEventListener("click", async () => {
     const cree = await appeler("ouvrir_ajout_portefeuille");
@@ -838,6 +1081,8 @@ function cabler() {
   $("bouton-annuler").addEventListener("click", fermerFormulaire);
   $("formulaire").addEventListener("submit", enregistrer);
   $("bouton-generer").addEventListener("click", tirerUnMotDePasse);
+
+  $("f-mot-de-passe").addEventListener("input", mettreAJourForce);
 
   $("f-voir").addEventListener("click", () => {
     const champ = $("f-mot-de-passe");
@@ -865,6 +1110,7 @@ function cabler() {
   });
 
   document.addEventListener("keydown", (e) => {
+    if (naviguerListeAuClavier(e)) return;
     if (e.key === "Escape") {
       if (!$("voile-parametres").hidden) {
         fermerParametres();

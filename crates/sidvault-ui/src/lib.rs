@@ -54,11 +54,13 @@
 pub mod agent;
 pub mod clipboard;
 pub mod commands;
+pub mod diagnostic;
 pub mod errors;
 pub mod etat;
 pub mod filtre;
 pub mod format;
 pub mod moniteur;
+pub mod registre;
 pub mod saisie;
 pub mod vue;
 
@@ -119,6 +121,7 @@ pub fn run() {
             commands::lister_entrees,
             commands::reveler,
             commands::copier,
+            commands::copier_identifiant,
             commands::code_totp,
             commands::generer_mot_de_passe,
             commands::generer_phrase_de_passe,
@@ -128,6 +131,8 @@ pub fn run() {
             commands::demander_deverrouillage,
             commands::lister_machines,
             commands::exporter_coffre,
+            commands::reparer_hote_natif,
+            commands::diagnostiquer,
             commands::ouvrir_ajout_portefeuille,
             commands::ouvrir_revelation_portefeuille,
             commands::lister_portefeuilles,

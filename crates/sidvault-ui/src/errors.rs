@@ -52,6 +52,10 @@ pub enum UiError {
     /// L'entrée porte un générateur TOTP et le protocole ne permet pas de
     /// relire ses paramètres : la modifier depuis cette fenêtre le casserait.
     TotpNonModifiable,
+    /// La réparation de l'hôte de native messaging du relais navigateur a
+    /// échoué : registre inaccessible, ou manifeste absent à côté de cette
+    /// fenêtre.
+    Reparation(String),
 }
 
 impl UiError {
@@ -73,6 +77,7 @@ impl UiError {
             Self::PressePapiers(_) => "presse-papiers",
             Self::SaisieInvalide(_) => "saisie-invalide",
             Self::TotpNonModifiable => "totp-non-modifiable",
+            Self::Reparation(_) => "reparation-echouee",
         }
     }
 
@@ -135,6 +140,10 @@ impl UiError {
                                         ou en SHA-256 sans que rien ne le signale. Modifiez-la \
                                         depuis un terminal : « sidvault edit »."
                 .to_owned(),
+            Self::Reparation(detail) => format!(
+                "La réparation a échoué ({detail}). Réinstallez avec « scripts\\install.ps1 » si \
+                 le problème persiste."
+            ),
         }
     }
 
@@ -226,6 +235,7 @@ mod tests {
             UiError::PressePapiers("format non enregistré".to_owned()),
             UiError::SaisieInvalide("Le titre est obligatoire."),
             UiError::TotpNonModifiable,
+            UiError::Reparation("manifeste introuvable".to_owned()),
         ];
         liste.extend(ErrorKind::ALL.into_iter().map(UiError::Coffre));
         liste.push(UiError::Coffre(ErrorKind::Internal));

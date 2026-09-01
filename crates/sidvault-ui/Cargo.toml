@@ -30,6 +30,9 @@ path = "src/bin/sidvault-ui.rs"
 # pas lier un client au code d'un autre.
 sidvault-proto = { path = "../sidvault-proto", version = "0.1.0" }
 serde = { workspace = true }
+# Lecture du manifeste d'hôte natif dans le diagnostic (`src/diagnostic.rs`) —
+# le même besoin que `crates/sidvault-proxy/src/origine.rs`, côté fenêtre.
+serde_json = "1"
 tauri = { version = "2", default-features = false, features = ["wry", "common-controls-v6"] }
 # Boîte de dialogue native « Enregistrer sous », pour choisir la
 # destination d'un export de coffre (`ExportVault`). Fermée par défaut par
@@ -39,8 +42,11 @@ tauri-plugin-dialog = "2"
 zeroize = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-# Uniquement le SID de l'utilisateur courant (il nomme le pipe de l'agent) et
-# le presse-papiers avec ses marqueurs d'exclusion (`docs/design.md` §7.4).
+# Le SID de l'utilisateur courant (il nomme le pipe de l'agent), le
+# presse-papiers avec ses marqueurs d'exclusion (`docs/design.md` §7.4), et le
+# registre (`Win32_System_Registry`) pour republier l'hôte de native
+# messaging du relais quand ces clés divergent du manifeste installé
+# (`src/registre.rs`).
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -48,6 +54,7 @@ windows-sys = { workspace = true, features = [
     "Win32_System_DataExchange",
     "Win32_System_Memory",
     "Win32_System_Ole",
+    "Win32_System_Registry",
     "Win32_System_Threading",
 ] }
 
@@ -55,7 +62,8 @@ windows-sys = { workspace = true, features = [
 tauri-build = { version = "2", features = [] }
 
 [dev-dependencies]
-# Uniquement pour épingler la forme exacte de ce qui traverse l'IPC vers la page :
-# un test qui compare le JSON produit attrape un renommage de champ que personne
-# n'aurait vu autrement. `serde_json` arrive déjà dans le graphe par `tauri`.
-serde_json = "1"
+# `serde_json` est maintenant une dépendance normale (voir plus haut) ; les
+# tests qui épinglent la forme exacte de ce qui traverse l'IPC en profitent
+# sans rien redéclarer ici.
+# Fichiers manifestes jetables pour les tests de `src/diagnostic.rs`.
+tempfile = { workspace = true }

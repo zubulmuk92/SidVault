@@ -177,6 +177,28 @@ pub fn copier(
     Ok(CopyReceipt::new(champ, rapport.clear_after_secs))
 }
 
+/// Copie un identifiant dans le presse-papiers.
+///
+/// Ne demande rien à l'agent, à la différence de [`copier`] : l'identifiant
+/// n'est pas un secret gardé par `RevealSecret`, il est déjà en clair dans la
+/// liste (`EntryRow::username`) — donc déjà connu de cette fenêtre, qui n'a
+/// qu'à le déposer. Passe par le même presse-papiers Win32 que les secrets
+/// (marqueurs d'exclusion, effacement programmé) : un identifiant est
+/// parfois une adresse courriel, et le traiter avec la même prudence ne
+/// coûte rien.
+#[tauri::command(async)]
+pub fn copier_identifiant(etat: State<'_, Etat>, texte: String) -> Result<CopyReceipt, UiError> {
+    let rapport = etat.clipboard.copy_secret(&texte)?;
+    Ok(CopyReceipt {
+        message: format!(
+            "Identifiant dans le presse-papiers, exclu de l'historique de Windows et de sa \
+             synchronisation cloud, effacé dans {} secondes.",
+            rapport.clear_after_secs
+        ),
+        clear_after_secs: rapport.clear_after_secs,
+    })
+}
+
 /// Code TOTP courant d'une entrée, calculé par l'agent.
 ///
 /// La page rappelle cette commande chaque seconde tant que le volet de détail
@@ -367,6 +389,47 @@ pub fn lister_machines(etat: State<'_, Etat>) -> Result<Vec<MachineRow>, UiError
 #[tauri::command(async)]
 pub fn exporter_coffre(etat: State<'_, Etat>, destination: String) -> Result<(), UiError> {
     etat.liaison().export_vault(&destination)
+}
+
+/// Republie les clés de registre de l'hôte de native messaging du relais
+/// navigateur (Chrome, Edge), vers le manifeste installé à côté de cette
+/// fenêtre. Rend la liste des navigateurs corrigés.
+///
+/// Sert quand l'extension affiche « agent injoignable » alors que l'agent
+/// tourne : voir `crate::registre` pour la cause exacte. Ne parle ni à
+/// l'agent ni au pipe — c'est une opération purement locale au poste.
+#[tauri::command(async)]
+pub fn reparer_hote_natif() -> Result<crate::registre::Reparation, UiError> {
+    crate::registre::reparer()
+}
+
+/// Diagnostique la connexion navigateur : manifeste d'hôte natif, clés de
+/// registre, et joignabilité de l'agent — dans cet ordre, tous rendus même
+/// si l'un d'eux échoue, pour que la page les affiche tous ensemble plutôt
+/// que un par un au fil des relances.
+///
+/// **Ne renvoie jamais d'erreur**, comme [`etat_agent`] : un agent injoignable
+/// n'est pas une panne de cette commande, c'est l'un des constats qu'elle
+/// existe pour rendre.
+#[tauri::command(async)]
+pub fn diagnostiquer(etat: State<'_, Etat>) -> Vec<crate::diagnostic::Constat> {
+    let mut constats = crate::diagnostic::verifier_installation();
+
+    let joignable = etat.liaison().status().is_ok();
+    constats.push(crate::diagnostic::Constat {
+        id: "agent-joignable",
+        libelle: "Agent SidVault".to_owned(),
+        ok: joignable,
+        detail: if joignable {
+            "En cours d'exécution, et répond sur son tube nommé.".to_owned()
+        } else {
+            "Ne répond pas. Lancez-le depuis l'icône de la barre système, ou ouvrez une \
+             fenêtre SidVault."
+                .to_owned()
+        },
+    });
+
+    constats
 }
 
 /// Drapeau de création de processus qui empêche Windows d'allouer une console

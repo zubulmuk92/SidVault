@@ -155,6 +155,74 @@ select:focus-visible {
   border-color: var(--danger);
 }
 
+/* Confirmation brève sur un bouton « Copier », qu'il soit dans la liste
+   (`.copie-rapide`) ou dans le détail (`.secondaire`) — le message passager
+   habituel garde le détail du délai d'effacement, ce liseré ne fait que
+   confirmer que le clic a porté. */
+.secondaire.copie-faite {
+  border-color: var(--succes);
+  color: var(--succes);
+}
+
+/* ---------- Force du mot de passe ---------- */
+
+.force-mdp {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  margin: 6px 0 0;
+}
+
+.force-mdp-piste {
+  background: var(--fond-creux);
+  border-radius: 3px;
+  flex: 1 1 auto;
+  height: 5px;
+  overflow: hidden;
+}
+
+.force-mdp-barre {
+  border-radius: inherit;
+  display: block;
+  height: 100%;
+  transition:
+    width 150ms ease,
+    background 150ms ease;
+}
+
+/* Cinq paliers, plutôt qu'une largeur/couleur posée en style en ligne : la
+   Content-Security-Policy de cette fenêtre n'autorise pas `unsafe-inline`
+   pour les styles (voir `app.js`, `blocTexte`), donc c'est `data-niveau` que
+   le code pose, et ces règles qui en tirent l'apparence. */
+.force-mdp-barre[data-niveau="0"] {
+  width: 4%;
+  background: var(--danger);
+}
+.force-mdp-barre[data-niveau="1"] {
+  width: 25%;
+  background: var(--danger);
+}
+.force-mdp-barre[data-niveau="2"] {
+  width: 50%;
+  background: var(--accent);
+}
+.force-mdp-barre[data-niveau="3"] {
+  width: 75%;
+  background: var(--accent);
+}
+.force-mdp-barre[data-niveau="4"] {
+  width: 100%;
+  background: var(--succes);
+}
+
+.force-mdp-libelle {
+  color: var(--texte-faible);
+  flex: 0 0 auto;
+  font-size: 11.5px;
+  min-width: 5.5em;
+  text-align: right;
+}
+
 input[type="text"],
 input[type="password"],
 input[type="search"],
@@ -325,15 +393,57 @@ textarea {
   padding: 0 8px 16px;
 }
 
+.ligne-entree {
+  align-items: stretch;
+  display: flex;
+  gap: 2px;
+}
+
 .entree {
   border: 1px solid transparent;
   border-radius: var(--rayon);
   cursor: pointer;
   display: block;
+  flex: 1 1 auto;
+  min-width: 0;
   padding: 9px 11px;
-  width: 100%;
   text-align: left;
   background: transparent;
+}
+
+/* Bouton de copie rapide, à côté de l'entrée plutôt que dedans : deux
+   éléments interactifs imbriqués ne sont pas valides en HTML. Discret par
+   défaut — il ne se montre qu'au survol ou au focus, pour ne pas doubler
+   chaque ligne d'un bouton dont l'usage reste occasionnel. */
+.copie-rapide {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--rayon);
+  color: var(--texte-faible);
+  cursor: pointer;
+  flex: 0 0 auto;
+  font-size: 13px;
+  opacity: 0;
+  padding: 0 12px;
+  transition:
+    opacity 120ms,
+    color 120ms,
+    background 120ms;
+}
+
+.ligne-entree:hover .copie-rapide,
+.ligne-entree:focus-within .copie-rapide {
+  opacity: 1;
+}
+
+.copie-rapide:hover {
+  background: var(--fond-creux);
+  color: var(--texte);
+}
+
+.copie-rapide.copie-faite {
+  color: var(--succes);
+  opacity: 1;
 }
 
 .entree:hover {
@@ -552,6 +662,52 @@ textarea {
 #panneau-parametres h3 {
   margin: 0 0 8px;
   font-size: 0.95rem;
+}
+
+.liste-diagnostic {
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 0;
+}
+
+.constat-diagnostic {
+  align-items: flex-start;
+  background: var(--fond-creux);
+  border-radius: var(--rayon);
+  display: flex;
+  gap: 8px;
+  margin-bottom: 6px;
+  padding: 8px 10px;
+}
+
+.constat-diagnostic .puce {
+  border-radius: 50%;
+  flex: 0 0 auto;
+  height: 8px;
+  margin-top: 5px;
+  width: 8px;
+}
+
+.constat-diagnostic.ok .puce {
+  background: var(--succes);
+}
+
+.constat-diagnostic.echec .puce {
+  background: var(--danger);
+}
+
+.constat-diagnostic .texte {
+  font-size: 12.5px;
+}
+
+.constat-diagnostic .libelle {
+  color: var(--texte);
+  display: block;
+  font-weight: 600;
+}
+
+.constat-diagnostic .detail {
+  color: var(--texte-doux);
 }
 
 .ligne.deux {
