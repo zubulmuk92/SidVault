@@ -42,6 +42,75 @@ pub fn normaliser_identifiant(brut: &str) -> Option<String> {
     Some(format!("{PREFIXE_ORIGINE}{net}/"))
 }
 
+/// Ce qui peut clocher dans le manifeste lu, du point de vue de cette
+/// commande. Distinct de `CliError` pour rester testable sans passer par le
+/// CLI ; `sidvault.rs` traduit ces variantes en phrases françaises.
+#[derive(Debug)]
+pub enum ErreurManifeste {
+    /// Le fichier n'est pas du JSON.
+    Illisible,
+    /// C'est du JSON, mais pas un objet — un manifeste d'hôte natif en est un.
+    PasUnObjet,
+    /// `allowed_origins` existe mais n'est pas un tableau de chaînes.
+    OriginesInvalides,
+}
+
+/// Rend le texte d'un manifeste dont `allowed_origins` contient `origine`.
+///
+/// **Lu comme une valeur JSON générique, pas comme une structure typée.** Le
+/// manifeste est écrit par l'installeur, parfois par `scripts/install.ps1`, et
+/// peut-être demain par autre chose : le désérialiser dans un type fermé
+/// perdrait silencieusement tout champ que ce type ignore. Seul
+/// `allowed_origins` est réécrit ; le reste ressort tel qu'il est entré.
+///
+/// `remplacer` repart d'une liste vide au lieu de fusionner — le seul chemin
+/// de révocation d'un identifiant périmé ou compromis. Il ne dispense pas de
+/// savoir lire le fichier : un manifeste illisible est refusé dans les deux
+/// modes, parce qu'écrire par-dessus ce qu'on n'a pas compris est le mauvais
+/// sens de l'erreur.
+pub fn fusionner_origines(
+    texte: &str,
+    origine: &str,
+    remplacer: bool,
+) -> Result<String, ErreurManifeste> {
+    let mut valeur: serde_json::Value =
+        serde_json::from_str(texte).map_err(|_| ErreurManifeste::Illisible)?;
+    let objet = valeur.as_object_mut().ok_or(ErreurManifeste::PasUnObjet)?;
+
+    let mut origines: Vec<String> = if remplacer {
+        Vec::new()
+    } else {
+        match objet.get("allowed_origins") {
+            None => Vec::new(),
+            Some(serde_json::Value::Array(items)) => {
+                let mut deja = Vec::with_capacity(items.len());
+                for item in items {
+                    let texte = item.as_str().ok_or(ErreurManifeste::OriginesInvalides)?;
+                    deja.push(texte.to_owned());
+                }
+                deja
+            }
+            Some(_) => return Err(ErreurManifeste::OriginesInvalides),
+        }
+    };
+
+    if !origines.iter().any(|deja| deja == origine) {
+        origines.push(origine.to_owned());
+    }
+
+    objet.insert(
+        "allowed_origins".to_owned(),
+        serde_json::Value::from(origines),
+    );
+
+    // Indenté, et terminé par un saut de ligne : ce fichier se relit à la main
+    // en dépannage, et `docs/extension.md` §13 invite à le faire.
+    let mut rendu =
+        serde_json::to_string_pretty(&valeur).map_err(|_| ErreurManifeste::Illisible)?;
+    rendu.push('\n');
+    Ok(rendu)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,5 +165,120 @@ mod tests {
     fn une_chaine_vide_est_refusée() {
         assert_eq!(normaliser_identifiant(""), None);
         assert_eq!(normaliser_identifiant(PREFIXE_ORIGINE), None);
+    }
+
+    /// Un manifeste réaliste : les champs que Chromium exige, plus
+    /// `allowed_origins`. La fusion ne doit toucher que ce dernier.
+    fn manifeste(origines: &str) -> String {
+        format!(
+            r#"{{
+  "name": "ch.sidvault.proxy",
+  "description": "Relais SidVault",
+  "path": "C:\\Program Files\\SidVault\\sidvault-proxy.exe",
+  "type": "stdio",
+  "allowed_origins": [{origines}]
+}}"#
+        )
+    }
+
+    fn origines_de(texte: &str) -> Vec<String> {
+        let v: serde_json::Value = serde_json::from_str(texte).expect("JSON rendu valide");
+        v["allowed_origins"]
+            .as_array()
+            .expect("un tableau")
+            .iter()
+            .map(|o| o.as_str().expect("des chaînes").to_owned())
+            .collect()
+    }
+
+    const ORIGINE_A: &str = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/";
+    const ORIGINE_B: &str = "chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba/";
+
+    #[test]
+    fn une_origine_s_ajoute_a_une_liste_vide() {
+        let rendu = fusionner_origines(&manifeste(""), ORIGINE_A, false).expect("fusion");
+        assert_eq!(origines_de(&rendu), vec![ORIGINE_A.to_owned()]);
+    }
+
+    #[test]
+    fn une_seconde_origine_s_ajoute_sans_perdre_la_premiere() {
+        // C'est la sémantique dont dépend « déclarer une seconde extension ne
+        // casse pas la première » (`scripts/install.ps1`, -ExtensionId).
+        let base = manifeste(&format!("\"{ORIGINE_A}\""));
+        let rendu = fusionner_origines(&base, ORIGINE_B, false).expect("fusion");
+        assert_eq!(
+            origines_de(&rendu),
+            vec![ORIGINE_A.to_owned(), ORIGINE_B.to_owned()]
+        );
+    }
+
+    #[test]
+    fn une_origine_deja_presente_n_est_pas_dupliquee() {
+        let base = manifeste(&format!("\"{ORIGINE_A}\""));
+        let rendu = fusionner_origines(&base, ORIGINE_A, false).expect("fusion");
+        assert_eq!(origines_de(&rendu), vec![ORIGINE_A.to_owned()]);
+    }
+
+    #[test]
+    fn remplacer_repart_d_une_liste_vide() {
+        // Le seul chemin de révocation : un identifiant périmé ou compromis
+        // disparaît en repartant de zéro.
+        let base = manifeste(&format!("\"{ORIGINE_A}\", \"{ORIGINE_B}\""));
+        let rendu = fusionner_origines(&base, ORIGINE_B, true).expect("fusion");
+        assert_eq!(origines_de(&rendu), vec![ORIGINE_B.to_owned()]);
+    }
+
+    #[test]
+    fn les_autres_champs_du_manifeste_survivent_intacts() {
+        // La fusion lit le JSON comme une valeur générique et ne réécrit que
+        // `allowed_origins` : un champ qu'un autre outil aurait ajouté ne doit
+        // pas disparaître au passage.
+        let base = manifeste("");
+        let rendu = fusionner_origines(&base, ORIGINE_A, false).expect("fusion");
+        let v: serde_json::Value = serde_json::from_str(&rendu).expect("JSON valide");
+        assert_eq!(v["name"], "ch.sidvault.proxy");
+        assert_eq!(v["type"], "stdio");
+        assert_eq!(
+            v["path"], "C:\\Program Files\\SidVault\\sidvault-proxy.exe",
+            "le chemin du relais ne doit pas être réécrit"
+        );
+    }
+
+    #[test]
+    fn un_manifeste_qui_n_est_pas_du_json_est_refusé() {
+        assert!(matches!(
+            fusionner_origines("pas du json", ORIGINE_A, false),
+            Err(ErreurManifeste::Illisible)
+        ));
+    }
+
+    #[test]
+    fn un_manifeste_qui_n_est_pas_un_objet_est_refusé() {
+        assert!(matches!(
+            fusionner_origines("[1, 2, 3]", ORIGINE_A, false),
+            Err(ErreurManifeste::PasUnObjet)
+        ));
+    }
+
+    #[test]
+    fn une_liste_d_origines_d_un_autre_type_est_refusée_plutot_qu_ecrasée() {
+        // Écraser une liste d'autorisation qu'on n'a pas comprise est le
+        // mauvais sens de l'erreur : on refuse, l'utilisateur regarde.
+        assert!(matches!(
+            fusionner_origines(&manifeste("42"), ORIGINE_A, false),
+            Err(ErreurManifeste::OriginesInvalides)
+        ));
+        let objet = r#"{"allowed_origins": "chrome-extension://x/"}"#;
+        assert!(matches!(
+            fusionner_origines(objet, ORIGINE_A, false),
+            Err(ErreurManifeste::OriginesInvalides)
+        ));
+    }
+
+    #[test]
+    fn un_manifeste_sans_champ_d_origines_en_gagne_un() {
+        let objet = r#"{"name": "ch.sidvault.proxy"}"#;
+        let rendu = fusionner_origines(objet, ORIGINE_A, false).expect("fusion");
+        assert_eq!(origines_de(&rendu), vec![ORIGINE_A.to_owned()]);
     }
 }
