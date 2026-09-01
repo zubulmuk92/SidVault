@@ -161,10 +161,17 @@ jobs:
 
           ``SHA256SUMS.txt`` porte l'empreinte de chaque fichier, installeur compris.
 
-          Les **binaires** sont reproductibles : recompilez depuis le tag ``v$v`` et
-          vous obtiendrez exactement les mêmes octets, donc les mêmes empreintes que
-          celles de ``SidVault-$v-binaires-x86_64.zip``. La procédure est dans
-          ``docs/reproducible-builds.md``.
+          Les binaires sont liés avec ``/Brepro`` (``.cargo/config.toml``, pour toute
+          la cible ``x86_64-pc-windows-msvc``) : ce n'est pas un réglage choisi
+          binaire par binaire, il s'applique aux quatre de la même façon. La mesure
+          documentée dans ``docs/reproducible-builds.md`` porte sur ``sidvault.exe`` :
+          trois compilations du même commit sur la même machine — deux avec des
+          répertoires de sortie différents, une troisième depuis un chemin absolu du
+          dépôt totalement différent — ont produit la même empreinte SHA-256 à chaque
+          fois. Rien n'empêche de refaire cette vérification sur n'importe lequel des
+          quatre binaires : recompilez depuis le tag ``v$v`` et comparez.
+          ``SHA256SUMS.txt`` publie l'empreinte de chacun séparément, précisément
+          pour que cette vérification reste possible binaire par binaire.
 
           **L'installeur, lui, ne l'est pas** : Inno Setup incorpore un horodatage dans
           sa sortie, et deux constructions du même commit diffèrent donc de quelques
