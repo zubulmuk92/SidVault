@@ -48,20 +48,26 @@ d'enregistrer un identifiant saisi sur un site qui n'en a pas encore.
 
 ## 2. Charger l'extension
 
-Aucune étape de compilation. Le répertoire `extension/` est chargé tel quel :
-ce que vous auditez est ce que le navigateur exécute.
+Aucune étape de compilation. Un répertoire de l'extension est chargé tel
+quel : ce que vous auditez est ce que le navigateur exécute.
+
+Lequel dépend de comment SidVault est arrivé sur la machine. Si vous êtes
+passé par l'installeur `.exe` (`docs/installation.md`), il a déjà déposé ce
+répertoire à `%ProgramFiles%\SidVault\extension` — inutile de cloner le
+dépôt. Si vous travaillez depuis les sources, c'est le répertoire
+`extension/` du dépôt.
 
 **Edge**
 
 1. `edge://extensions`
 2. Activer **Mode développeur**
-3. **Charger l'extension non empaquetée** → choisir le répertoire `extension/`
+3. **Charger l'extension non empaquetée** → choisir le répertoire ci-dessus
 
 **Chrome**
 
 1. `chrome://extensions`
 2. Activer **Mode développeur**
-3. **Charger l'extension non empaquetée** → choisir le répertoire `extension/`
+3. **Charger l'extension non empaquetée** → choisir le répertoire ci-dessus
 
 Il n'y a **ni identifiant d'extension fixe, ni clé de signature, ni
 `update_url`** : le navigateur attribue un identifiant à chaque installation, et
@@ -69,6 +75,30 @@ rien dans ce projet ne vise une boutique en ligne. Une conséquence pratique : l
 manifeste de native messaging du §3 doit nommer l'identifiant que *votre*
 navigateur a attribué, et il change si vous supprimez puis rechargez
 l'extension.
+
+### Déclarer l'identifiant
+
+Une fois l'extension chargée, relevez l'identifiant que le navigateur lui a
+attribué (32 lettres, visible dans `chrome://extensions`) et déclarez-le
+auprès du relais : **SidVault → Paramètres → « Déclarer l'extension… »**,
+collez-le, validez.
+
+Windows affiche une invite UAC à ce moment-là, et ce n'est pas incident : le
+manifeste d'hôte natif que cette action modifie vit sous
+`%ProgramFiles%\SidVault`, que seuls les administrateurs peuvent écrire.
+C'est précisément ce qui empêche un programme quelconque tournant sous votre
+compte de déclarer sa propre extension au relais, puis de lui faire remplir
+des identifiants pour elle sans qu'aucune élévation ne vous ait donné
+l'occasion de refuser. Sans cette barrière, la liste d'autorisation du
+manifeste ne protégerait plus rien : n'importe quel code de niveau
+utilisateur pourrait s'y ajouter lui-même.
+
+Refermez complètement le navigateur puis rouvrez-le après avoir déclaré :
+Chrome et Edge ne relisent leur liste d'hôtes natifs qu'au démarrage.
+
+L'équivalent en ligne de commande, depuis un terminal administrateur, est
+`sidvault declarer-extension <identifiant>` — voir §13 pour ce chemin et pour
+`install.ps1 -ExtensionId`, qui reste celui des sources.
 
 Le raccourci **Alt+Maj+V** ouvre la fenêtre de l'extension pour l'onglet courant.
 Il est équivalent à un clic sur l'icône, et c'est un geste utilisateur au même
@@ -1335,8 +1365,20 @@ addition au protocole ou un composant qui n'existe pas.
 
 ## 13. Installer et déclarer le relais
 
-`sidvault-proxy` existe (`crates/sidvault-proxy`). Ce qui suit est la seule
-manière prévue de l'installer, et l'ordre des étapes compte.
+`sidvault-proxy` existe (`crates/sidvault-proxy`). Pour l'installer et le
+déclarer, il y a désormais deux chemins, et ce qui suit décrit le second —
+celui des développeurs. Le premier, pour qui est arrivé par l'installeur
+`.exe`, est déjà complet au §2 : charger l'extension depuis
+`%ProgramFiles%\SidVault\extension`, puis **SidVault → Paramètres →
+« Déclarer l'extension… »**, qui demande une élévation parce que le
+manifeste qu'elle modifie vit sous `%ProgramFiles%`. C'est la voie prévue
+pour toute installation posée par l'installeur, et `sidvault
+declarer-extension <identifiant>` depuis un terminal administrateur en est
+l'équivalent en ligne de commande — la même sous-commande que le bouton
+appelle.
+
+Ce qui suit — `install.ps1 -ExtensionId` — reste le chemin d'une installation
+depuis les sources, et l'ordre des étapes compte.
 
 ```powershell
 # 1. Charger l'extension non empaquetée (§2), puis relever l'identifiant que
@@ -1351,6 +1393,14 @@ manière prévue de l'installer, et l'ordre des étapes compte.
 `-WhatIf` montre tout ce que le script ferait, sans rien écrire.
 
 ### Ce que l'installation écrit, et où
+
+Ce qui suit décrit `install.ps1`. L'installeur `.exe` pose les mêmes
+fichiers sous `%ProgramFiles%\SidVault`, mais aux clés **machine**
+(`HKEY_LOCAL_MACHINE`) plutôt qu'utilisateur, pour la raison donnée en §4.3
+de `docs/conception/specs/2026-09-01-installeur-exe-design.md` : un
+installeur élevé qui écrirait `HKCU` écrirait la ruche de l'administrateur
+dont les identifiants ont servi à l'invite UAC, pas celle de l'utilisateur
+qui installe.
 
 | Écriture | Emplacement |
 |---|---|

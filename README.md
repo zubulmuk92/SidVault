@@ -251,7 +251,22 @@ changement de mot de passe le dit et donne le chemin ; elle ne supprime rien
 d'elle-même, parce que l'instant qui suit une réécriture du coffre est
 précisément celui où ces copies peuvent être la seule version intacte.
 
-## Construire
+## Installer
+
+### Depuis une release
+
+[Dernière release](https://github.com/zubulmuk92/SidVault/releases/latest) —
+téléchargez `SidVault-<version>-installeur.exe` et lancez-le. Aucune
+compilation requise.
+
+Windows affichera **« Éditeur inconnu »** : l'installeur n'est pas signé, et
+ne le sera pas — la confiance repose sur le fait qu'il est construit
+publiquement depuis un commit que vous pouvez lire et recompiler, pas sur un
+certificat. Quoi cliquer, comment vérifier les empreintes publiées, et
+comment déclarer l'extension une fois installée : voir
+[`docs/installation.md`](docs/installation.md).
+
+### Depuis les sources
 
 Rust 1.97 (fixé par [`rust-toolchain.toml`](rust-toolchain.toml)) et Windows.
 
@@ -265,19 +280,18 @@ L'exécutable atterrit dans `target/release/sidvault.exe`.
 cargo test --workspace
 ```
 
-## Installer
-
-Un script PowerShell, à lancer en administrateur : il copie les quatre
-exécutables — le CLI, l'agent, la fenêtre et le relais de l'extension — dans
-`%ProgramFiles%\SidVault`, y écrit un manifeste d'empreintes SHA-256 des
-trois clients (`clients.manifest.toml`), ajoute ce répertoire au `PATH` de
-l'utilisateur, fait démarrer l'agent à l'ouverture de session, et déclare le
-relais auprès de Chrome et d'Edge. Les droits administrateur ne servent qu'à
-écrire sous `%ProgramFiles%`, inscriptible aux seuls administrateurs — c'est
-ce qui empêche un programme quelconque tournant sous votre compte de se
-faire passer pour un client de confiance de l'agent (en y déposant un faux
-binaire, ou en modifiant le manifeste lui-même), un vecteur qu'un test
-d'intrusion mené sur ce projet a confirmé exploitable avant ce changement.
+Pour l'installer, un script PowerShell, à lancer en administrateur : il copie
+les quatre exécutables — le CLI, l'agent, la fenêtre et le relais de
+l'extension — dans `%ProgramFiles%\SidVault`, y écrit un manifeste
+d'empreintes SHA-256 des trois clients (`clients.manifest.toml`), ajoute ce
+répertoire au `PATH` de l'utilisateur, fait démarrer l'agent à l'ouverture de
+session, et déclare le relais auprès de Chrome et d'Edge. Les droits
+administrateur ne servent qu'à écrire sous `%ProgramFiles%`, inscriptible aux
+seuls administrateurs — c'est ce qui empêche un programme quelconque
+tournant sous votre compte de se faire passer pour un client de confiance de
+l'agent (en y déposant un faux binaire, ou en modifiant le manifeste
+lui-même), un vecteur qu'un test d'intrusion mené sur ce projet a confirmé
+exploitable avant ce changement.
 
 Les quatre doivent vivre dans **le même répertoire** : l'agent n'accorde sa
 confiance qu'aux binaires situés sous sa propre racine, et un relais installé
@@ -301,7 +315,8 @@ Passez `-WhatIf` pour voir ce qu'il ferait sans qu'il le fasse.
 `.\scripts\uninstall.ps1` défait tout cela et ne touche jamais au coffre.
 
 Ce qui change exactement sur la machine, où vivent vos données et comment les
-sauvegarder : [`docs/installation.md`](docs/installation.md).
+sauvegarder — pour les deux chemins d'installation :
+[`docs/installation.md`](docs/installation.md).
 
 ## Utiliser
 
