@@ -56,6 +56,13 @@ pub enum UiError {
     /// échoué : registre inaccessible, ou manifeste absent à côté de cette
     /// fenêtre.
     Reparation(String),
+    /// L'identifiant saisi n'est pas un identifiant d'extension Chromium.
+    /// Vérifié ici pour éviter une invite UAC sur une faute de frappe — la
+    /// décision reste celle du CLI, qui le revalide.
+    IdentifiantExtensionInvalide,
+    /// La déclaration a échoué. Le code de sortie de « declarer-extension »
+    /// est rapporté tel quel : c'est un entier du programme, jamais une donnée.
+    DeclarationExtension(u32),
 }
 
 impl UiError {
@@ -78,6 +85,8 @@ impl UiError {
             Self::SaisieInvalide(_) => "saisie-invalide",
             Self::TotpNonModifiable => "totp-non-modifiable",
             Self::Reparation(_) => "reparation-echouee",
+            Self::IdentifiantExtensionInvalide => "identifiant-extension-invalide",
+            Self::DeclarationExtension(_) => "declaration-extension-echouee",
         }
     }
 
@@ -143,6 +152,16 @@ impl UiError {
             Self::Reparation(detail) => format!(
                 "La réparation a échoué ({detail}). Réinstallez avec « scripts\\install.ps1 » si \
                  le problème persiste."
+            ),
+            Self::IdentifiantExtensionInvalide => {
+                "Cet identifiant ne ressemble pas à un identifiant d'extension Chromium (32 \
+                 lettres entre a et p, tel qu'affiché dans chrome://extensions). Rien n'a été \
+                 déclaré."
+                    .to_owned()
+            }
+            Self::DeclarationExtension(code) => format!(
+                "La déclaration a échoué (code {code}). Vérifiez que « sidvault.exe » est bien \
+                 installé à côté de cette fenêtre."
             ),
         }
     }
@@ -236,6 +255,8 @@ mod tests {
             UiError::SaisieInvalide("Le titre est obligatoire."),
             UiError::TotpNonModifiable,
             UiError::Reparation("manifeste introuvable".to_owned()),
+            UiError::IdentifiantExtensionInvalide,
+            UiError::DeclarationExtension(1),
         ];
         liste.extend(ErrorKind::ALL.into_iter().map(UiError::Coffre));
         liste.push(UiError::Coffre(ErrorKind::Internal));

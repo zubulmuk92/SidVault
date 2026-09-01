@@ -58,6 +58,7 @@ pub mod diagnostic;
 mod elevation;
 pub mod errors;
 pub mod etat;
+mod extension_id;
 pub mod filtre;
 pub mod format;
 pub mod moniteur;
@@ -137,6 +138,7 @@ pub fn run() {
             commands::ouvrir_ajout_portefeuille,
             commands::ouvrir_revelation_portefeuille,
             commands::lister_portefeuilles,
+            commands::declarer_extension,
         ])
         .setup(move |app| {
             // Le fil de surveillance apprend les verrouillages venus d'ailleurs

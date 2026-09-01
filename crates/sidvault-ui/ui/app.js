@@ -933,6 +933,27 @@ async function reparerConnexionNavigateur() {
 }
 
 /**
+ * Déclare l'extension dont l'identifiant est saisi.
+ *
+ * Relance le diagnostic après un succès plutôt que de s'en tenir à la phrase
+ * rendue : c'est le geste que l'utilisateur ferait pour vérifier, et il n'y a
+ * alors qu'une seule source de vérité sur l'état de l'installation.
+ */
+async function declarerLExtension() {
+  const champ = $("champ-identifiant-extension");
+  const identifiant = champ.value.trim();
+  if (identifiant === "") {
+    annoncer("Collez d'abord l'identifiant lu dans chrome://extensions.", "echec");
+    return;
+  }
+  const texte = await appeler("declarer_extension", { identifiant });
+  if (texte === undefined) return;
+  annoncer(texte);
+  champ.value = "";
+  await lancerDiagnostic();
+}
+
+/**
  * Lance le diagnostic et affiche chaque constat — manifeste, registre par
  * navigateur, agent — dans l'ordre où `diagnostiquer` les rend. Ne pose
  * jamais de question à l'utilisateur : c'est une lecture seule, jamais une
@@ -1069,6 +1090,7 @@ function cabler() {
     "click",
     reparerConnexionNavigateur,
   );
+  $("bouton-declarer-extension").addEventListener("click", declarerLExtension);
 
   $("bouton-ajouter-portefeuille").addEventListener("click", async () => {
     const cree = await appeler("ouvrir_ajout_portefeuille");
