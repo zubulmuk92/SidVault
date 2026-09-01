@@ -39,8 +39,9 @@ use crate::errors::UiError;
 /// `scripts/install.ps1` (`$RacinesHoteNatif`) et avec le nom que
 /// l'extension appelle (`extension/src/commun/protocole.js`, `HOTE_NATIF`).
 ///
-/// `pub(crate)` : `crate::diagnostic` relit ces mêmes clés pour dire, avant
-/// toute réparation, laquelle est en cause.
+/// `pub` : `crate::diagnostic` relit ces mêmes clés pour dire, avant toute
+/// réparation, laquelle est en cause — et `tests/accord_installeur.rs` les
+/// compare à celles que `packaging/sidvault.iss` écrit.
 ///
 /// Le troisième champ est l'identifiant stable du constat correspondant, que
 /// la page emploie pour distinguer les lignes sans comparer de texte
@@ -51,7 +52,7 @@ use crate::errors::UiError;
 /// Opera n'a pas d'entrée à lui : constaté en usage, il relit la clé de
 /// Chrome (`crates/sidvault-proxy/src/parent.rs`, `NAVIGATEURS_CONNUS`), d'où
 /// le libellé qui le nomme.
-pub(crate) const SOUS_CLES: [(&str, &str, &str); 2] = [
+pub const SOUS_CLES: [(&str, &str, &str); 2] = [
     (
         "Chrome et Opera",
         r"Software\Google\Chrome\NativeMessagingHosts\ch.sidvault.proxy",
@@ -79,7 +80,10 @@ pub struct Reparation {
 }
 
 /// Nom du fichier manifeste, posé par l'installeur à côté des exécutables.
-const NOM_MANIFESTE: &str = "ch.sidvault.proxy.json";
+///
+/// `pub` et non `pub(crate)` : `tests/accord_installeur.rs` la relit pour
+/// vérifier que `packaging/sidvault.iss` pose le manifeste sous ce nom.
+pub const NOM_MANIFESTE: &str = "ch.sidvault.proxy.json";
 
 /// Réécrit les deux clés pour qu'elles pointent vers le manifeste installé à
 /// côté de l'exécutable de cette fenêtre, et rend la liste des navigateurs
