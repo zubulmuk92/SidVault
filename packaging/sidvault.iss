@@ -160,16 +160,32 @@ var
   Path: String;
   Repertoire: String;
   Avant: String;
+  PathBorne: String;
 begin
   Repertoire := ExpandConstant('{app}');
   if not RegQueryStringValue(HKEY_LOCAL_MACHINE, CleEnvironnement, 'Path', Path) then
     Exit;
   Avant := Path;
-  StringChangeEx(Path, ';' + Repertoire + ';', ';', True);
-  StringChangeEx(Path, ';' + Repertoire, '', True);
-  StringChangeEx(Path, Repertoire + ';', '', True);
-  if Path = Repertoire then
-    Path := '';
+
+  { Borner le PATH par un ';' de part et d'autre ramène les trois positions
+    possibles de Repertoire (début, milieu, fin de la liste) à un seul
+    remplacement ancré des deux côtés — la même idée que PathContient
+    ci-dessus. Sans ancrage à droite, une entrée qui commence seulement par
+    le même préfixe (« ...\SidVaultExtra ») verrait ce préfixe tranché au
+    lieu du dossier de SidVault, fusionnant ce qui restait avec l'entrée
+    précédente : une corruption silencieuse d'un PATH qui ne nous
+    appartient pas. }
+  PathBorne := ';' + Path + ';';
+  StringChangeEx(PathBorne, ';' + Repertoire + ';', ';', True);
+
+  { Retirer les deux bornes ajoutées ci-dessus. La première a pu s'effacer
+    d'elle-même si Repertoire était l'unique entrée du PATH — d'où la garde
+    avant la seconde suppression. }
+  Path := PathBorne;
+  Delete(Path, 1, 1);
+  if Length(Path) > 0 then
+    Delete(Path, Length(Path), 1);
+
   if Path <> Avant then
     RegWriteExpandStringValue(HKEY_LOCAL_MACHINE, CleEnvironnement, 'Path', Path);
 end;
