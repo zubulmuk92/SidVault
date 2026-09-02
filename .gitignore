@@ -66,3 +66,7 @@ recovery-kit*.png
 !fuzz/corpus/parse_vault/v1_complet.svault
 !fuzz/corpus/parse_header/v1_minimal.svault
 !fuzz/corpus/parse_header/v1_complet.svault
+
+# Sortie de l'installeur (packaging/sidvault.iss). L'artefact publié est
+# construit par la CI, jamais commis.
+/dist/

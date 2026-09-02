@@ -494,6 +494,79 @@ mod tests {
         assert_eq!(resolution.mode, sidvault_proto::ManifestMode::Development);
     }
 
+    #[test]
+    fn le_toml_que_l_installeur_exe_ecrit_est_accepte_tel_quel() {
+        // Reproduit **octet pour octet** ce que `EcrireManifesteEmpreintes`
+        // de `packaging/sidvault.iss` produit : trois entrées de quatre
+        // champs séparées par une ligne vide, et des fins de ligne **CRLF**,
+        // puisque `SaveStringsToUTF8FileWithoutBOM` termine chaque chaîne du
+        // tableau par un retour chariot et un saut de ligne.
+        //
+        // Le seul contrôle qui manquait au chemin `.exe` : que le format
+        // écrit soit bien celui que ce module lit. Un test qui vérifie le
+        // texte du script (`crates/sidvault-ui/tests/accord_installeur.rs`)
+        // dit que l'installeur émet ces littéraux ; celui-ci dit qu'ils se
+        // relisent. Sans les deux, une virgule de format en trop se
+        // découvrirait sur le poste d'un utilisateur, en refus de tous les
+        // clients.
+        let dir = tempfile::tempdir().unwrap();
+        let mut corps = String::new();
+        for (nom, classe) in INSTALLED_CLIENTS {
+            let empreinte = data_encoding::HEXLOWER.encode(&Sha256::digest(nom.as_bytes()));
+            let nom_classe = match classe {
+                TrustClass::Terminal => "terminal",
+                TrustClass::Renderer => "renderer",
+                TrustClass::Browser => "browser",
+            };
+            corps.push_str("[[client]]\r\n");
+            corps.push_str(&format!("filename = \"{nom}\"\r\n"));
+            corps.push_str(&format!("fingerprint = \"{empreinte}\"\r\n"));
+            corps.push_str(&format!("class = \"{nom_classe}\"\r\n"));
+            corps.push_str("\r\n");
+        }
+        ecrire_manifeste_installe(dir.path(), &corps);
+
+        let manifeste = ClientManifest::load_installed(dir.path()).unwrap().unwrap();
+        assert_eq!(manifeste.accepted_count(), INSTALLED_CLIENTS.len());
+        for (nom, classe) in INSTALLED_CLIENTS {
+            let empreinte: Fingerprint = Sha256::digest(nom.as_bytes()).into();
+            assert_eq!(manifeste.class_for(&empreinte), Some(*classe), "{nom}");
+        }
+    }
+
+    #[test]
+    fn les_noms_et_classes_du_mode_installe_sont_epingles() {
+        // Trois producteurs écrivent ce fichier, et aucun ne partage de code
+        // avec ce module : `scripts/install.ps1`
+        // (`Get-ManifesteEmpreintesToml`), `packaging/sidvault.iss`
+        // (`EcrireManifesteEmpreintes`), et les tests ci-dessus. Le lecteur,
+        // lui, rejette **tout** le fichier sur un nom inconnu ou une classe
+        // qui ne correspond pas au nom — un installeur qui dériverait d'un
+        // seul côté produirait donc un agent qui refuse de démarrer, ou, sans
+        // fichier du tout, un agent en mode développement sans épinglage.
+        //
+        // D'où cet épinglage aux littéraux : c'est lui que
+        // `crates/sidvault-ui/tests/accord_installeur.rs` reprend pour
+        // vérifier `sidvault.iss` sans que `sidvault-ui` dépende de ce crate.
+        assert_eq!(INSTALLED_MANIFEST_FILENAME, "clients.manifest.toml");
+        assert_eq!(
+            INSTALLED_CLIENTS,
+            [
+                ("sidvault.exe", TrustClass::Terminal),
+                ("sidvault-ui.exe", TrustClass::Renderer),
+                ("sidvault-proxy.exe", TrustClass::Browser),
+            ]
+        );
+        // Le nom que le mode installé ne doit jamais connaître, et qui
+        // n'existe qu'en mode développement (§4.2.1).
+        assert!(
+            !INSTALLED_CLIENTS
+                .iter()
+                .any(|(nom, _)| *nom == "sidvault-testclient.exe"),
+            "un manifeste installé n'a pas de quatrième client à connaître"
+        );
+    }
+
     fn ecrire_manifeste_installe(dir: &Path, corps: &str) {
         std::fs::write(dir.join(INSTALLED_MANIFEST_FILENAME), corps).unwrap();
     }

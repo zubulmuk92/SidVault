@@ -56,6 +56,13 @@ pub enum UiError {
     /// échoué : registre inaccessible, ou manifeste absent à côté de cette
     /// fenêtre.
     Reparation(String),
+    /// L'identifiant saisi n'est pas un identifiant d'extension Chromium.
+    /// Vérifié ici pour éviter une invite UAC sur une faute de frappe — la
+    /// décision reste celle du CLI, qui le revalide.
+    IdentifiantExtensionInvalide,
+    /// La déclaration a échoué. Le code de sortie de « declarer-extension »
+    /// est rapporté tel quel : c'est un entier du programme, jamais une donnée.
+    DeclarationExtension(u32),
 }
 
 impl UiError {
@@ -78,6 +85,8 @@ impl UiError {
             Self::SaisieInvalide(_) => "saisie-invalide",
             Self::TotpNonModifiable => "totp-non-modifiable",
             Self::Reparation(_) => "reparation-echouee",
+            Self::IdentifiantExtensionInvalide => "identifiant-extension-invalide",
+            Self::DeclarationExtension(_) => "declaration-extension-echouee",
         }
     }
 
@@ -143,6 +152,35 @@ impl UiError {
             Self::Reparation(detail) => format!(
                 "La réparation a échoué ({detail}). Réinstallez avec « scripts\\install.ps1 » si \
                  le problème persiste."
+            ),
+            Self::IdentifiantExtensionInvalide => {
+                "Cet identifiant ne ressemble pas à un identifiant d'extension Chromium (32 \
+                 lettres entre a et p, tel qu'affiché dans chrome://extensions). Rien n'a été \
+                 déclaré."
+                    .to_owned()
+            }
+            // Les deux codes que « sidvault declarer-extension » rend
+            // réellement ici, chacun avec sa conduite à tenir. Le texte
+            // précédent envoyait vérifier que « sidvault.exe » est installé à
+            // côté de cette fenêtre — la seule chose qui ne peut pas être en
+            // cause, puisque `commands::declarer_extension` a déjà résolu ce
+            // chemin et contrôlé son existence avant de lancer quoi que ce
+            // soit. La spec §4.6 veut que ce texte renvoie au diagnostic, qui
+            // est la seule source de vérité sur l'état de l'installation.
+            Self::DeclarationExtension(1) => "La déclaration a échoué : le manifeste d'hôte natif \
+                                              n'a pas pu être lu ou réécrit (code 1). Lancez « \
+                                              Diagnostiquer… » ci-dessus : il dira si ce \
+                                              manifeste est absent, illisible, ou déjà correct."
+                .to_owned(),
+            Self::DeclarationExtension(9) => "La déclaration a échoué : « sidvault \
+                                              declarer-extension » a refusé cet identifiant \
+                                              (code 9). Reprenez-le dans chrome://extensions — \
+                                              32 lettres entre a et p — puis réessayez. Rien n'a \
+                                              été modifié."
+                .to_owned(),
+            Self::DeclarationExtension(code) => format!(
+                "La déclaration a échoué (code {code}). Lancez « Diagnostiquer… » ci-dessus pour \
+                 voir l'état du manifeste et des clés de registre."
             ),
         }
     }
@@ -236,6 +274,14 @@ mod tests {
             UiError::SaisieInvalide("Le titre est obligatoire."),
             UiError::TotpNonModifiable,
             UiError::Reparation("manifeste introuvable".to_owned()),
+            UiError::IdentifiantExtensionInvalide,
+            // Les trois formes du message de déclaration : les deux codes que
+            // le CLI rend réellement (1 : manifeste inutilisable, 9 :
+            // identifiant refusé), et le cas général, chacun devant rester
+            // une phrase française achevée.
+            UiError::DeclarationExtension(1),
+            UiError::DeclarationExtension(9),
+            UiError::DeclarationExtension(42),
         ];
         liste.extend(ErrorKind::ALL.into_iter().map(UiError::Coffre));
         liste.push(UiError::Coffre(ErrorKind::Internal));
@@ -274,6 +320,36 @@ mod tests {
         assert!(!UiError::Coffre(ErrorKind::EntryNotFound).ramene_a_l_accueil());
         assert!(!UiError::TotpNonModifiable.ramene_a_l_accueil());
         assert!(!UiError::PressePapiers("x".to_owned()).ramene_a_l_accueil());
+    }
+
+    #[test]
+    fn la_declaration_echouee_renvoie_au_diagnostic_et_pas_a_l_installation() {
+        // `commands::declarer_extension` résout le chemin de « sidvault.exe »
+        // depuis le répertoire de cette fenêtre et contrôle son existence
+        // **avant** de l'élever : un binaire absent à côté de la fenêtre est
+        // donc la seule cause que ce code de sortie ne peut pas avoir, et
+        // c'est celle que l'ancien texte envoyait vérifier. La spec §4.6 veut
+        // que ce message renvoie au diagnostic.
+        for code in [1u32, 9, 42] {
+            let message = UiError::DeclarationExtension(code).message();
+            assert!(
+                !message.contains("à côté de cette fenêtre"),
+                "code {code} : ce message décrit une cause impossible — {message}"
+            );
+        }
+        for code in [1u32, 42] {
+            assert!(
+                UiError::DeclarationExtension(code)
+                    .message()
+                    .contains("Diagnostiquer"),
+                "code {code} : le texte doit renvoyer au diagnostic"
+            );
+        }
+        // Le code 9 est un identifiant refusé : il se corrige dans
+        // chrome://extensions, pas dans un diagnostic qui n'en dirait rien.
+        assert!(UiError::DeclarationExtension(9)
+            .message()
+            .contains("chrome://extensions"));
     }
 
     #[test]

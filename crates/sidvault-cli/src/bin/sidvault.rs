@@ -65,8 +65,8 @@ use sidvault_cli::entry_input::{EntryFields, WalletFields};
 use sidvault_cli::errors::CliError;
 use sidvault_cli::paths::VaultPaths;
 use sidvault_cli::{
-    agent, argon2_calib, atomic_write, clipboard, commands, master_password, recovery_kit,
-    selector, terminal, time_fmt, vault_ops, wallet_window,
+    agent, argon2_calib, atomic_write, clipboard, commands, elevation, master_password,
+    recovery_kit, selector, terminal, time_fmt, vault_ops, wallet_window,
 };
 use sidvault_core::rng::OsRng;
 use sidvault_core::vault::backup::{DEFAULT_MAX_AGE_MS, DEFAULT_MAX_COUNT};
@@ -228,6 +228,23 @@ enum Commande {
     /// leur taille.
     #[command(name = "lister-sauvegardes")]
     ListerSauvegardes,
+    /// Déclare une extension navigateur auprès du relais : son identifiant
+    /// est ajouté à la liste d'autorisation du manifeste d'hôte natif.
+    ///
+    /// Exige un terminal administrateur — le manifeste vit sous
+    /// %ProgramFiles%. Ne touche ni au coffre, ni à l'agent, ni au registre.
+    #[command(name = "declarer-extension")]
+    DeclarerExtension {
+        /// Identifiant que VOTRE navigateur a attribué à l'extension, lu dans
+        /// chrome://extensions. Accepté nu (32 lettres) ou en origine
+        /// complète « chrome-extension://<identifiant>/ ».
+        identifiant: String,
+        /// Repartir d'une liste d'autorisation vide au lieu d'ajouter à
+        /// l'existante. C'est le chemin de révocation d'un identifiant
+        /// périmé ou compromis.
+        #[arg(long = "remplacer")]
+        remplacer: bool,
+    },
     /// Restaure une sauvegarde comme coffre courant, après avoir sauvegardé
     /// le fichier courant. Ne demande aucun facteur de déverrouillage : elle
     /// remplace un fichier chiffré par un autre, jamais moins inexploitable
@@ -438,6 +455,19 @@ fn run(cli: Cli) -> Result<(), CliError> {
         return Ok(());
     }
 
+    // Traitée ici, comme « clipboard-clear » juste au-dessus : cette commande
+    // ne touche ni au coffre, ni au fichier-clé, ni à l'agent. Résoudre un
+    // chemin de coffre avant elle ferait échouer une déclaration parfaitement
+    // valide sur une machine où aucun coffre n'existe encore — or déclarer
+    // l'extension avant de créer son coffre est un ordre légitime.
+    if let Commande::DeclarerExtension {
+        identifiant,
+        remplacer,
+    } = &commande
+    {
+        return run_declarer_extension(identifiant, *remplacer);
+    }
+
     let paths = VaultPaths::resolve(coffre, fichier_cle)?;
     atomic_write::sweep_orphan_temps(paths.vault());
 
@@ -505,6 +535,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             colonnes,
         ),
         Commande::ClipboardClear { .. } => unreachable!("traité plus haut"),
+        Commande::DeclarerExtension { .. } => unreachable!("traité plus haut"),
     }
 }
 
@@ -1220,6 +1251,55 @@ fn run_lister_sauvegardes(contexte: &Contexte) -> Result<(), CliError> {
     }
     println!();
     println!("Pour en restaurer une : sidvault restaurer-sauvegarde <nom>");
+    Ok(())
+}
+
+/// Déclare une extension auprès du relais.
+///
+/// L'ordre des contrôles est délibéré : identifiant d'abord, élévation
+/// ensuite. Une faute de frappe se dit sans avoir exigé un terminal
+/// administrateur, et l'utilisateur corrige sans changer de fenêtre.
+fn run_declarer_extension(identifiant: &str, remplacer: bool) -> Result<(), CliError> {
+    let Some(origine) = commands::extension::normaliser_identifiant(identifiant) else {
+        return Err(CliError::IdentifiantExtensionInvalide);
+    };
+
+    if !elevation::processus_eleve() {
+        return Err(CliError::ElevationRequise);
+    }
+
+    let chemin = commands::extension::chemin_manifeste_installe().map_err(|_| {
+        CliError::ManifesteHoteNatif {
+            chemin: std::path::PathBuf::from(commands::extension::NOM_MANIFESTE),
+            cause: "chemin d'installation introuvable",
+        }
+    })?;
+
+    use commands::extension::{DeclarationEchec, ErreurManifeste};
+    commands::extension::declarer(&chemin, &origine, remplacer).map_err(|echec| {
+        let cause = match echec {
+            DeclarationEchec::Lecture(_) => "illisible ou absent",
+            DeclarationEchec::Manifeste(ErreurManifeste::Illisible) => "ce n'est pas du JSON",
+            DeclarationEchec::Manifeste(ErreurManifeste::PasUnObjet) => "ce n'est pas un objet",
+            DeclarationEchec::Manifeste(ErreurManifeste::OriginesInvalides) => {
+                "sa liste d'autorisation n'est pas un tableau de chaînes"
+            }
+            DeclarationEchec::Ecriture(_) => "réécriture impossible",
+        };
+        CliError::ManifesteHoteNatif {
+            chemin: chemin.clone(),
+            cause,
+        }
+    })?;
+
+    println!("Extension déclarée : {origine}");
+    if remplacer {
+        println!("La liste d'autorisation est repartie de zéro : elle ne contient que celle-ci.");
+    }
+    println!(
+        "Fermez complètement le navigateur puis rouvrez-le pour qu'il relise sa liste d'hôtes \
+         natifs."
+    );
     Ok(())
 }
 

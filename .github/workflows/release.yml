@@ -1,0 +1,272 @@
+name: Release
+
+# Un tag publie, `workflow_dispatch` répète à blanc. Le second n'est pas un
+# confort : le script Inno Setup ne se vérifie qu'en s'exécutant, et un tag
+# rejoué est une release à supprimer.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  # Deux propriétés dans une seule variable, et elles doivent y tenir
+  # **ensemble**.
+  #
+  # `-D warnings`, comme `ci.yml` : ce job rejoue les mêmes vérifications que
+  # la CI, sur le même commit, et doit donc réagir aux mêmes avertissements du
+  # compilateur. `cargo clippy -- -D warnings` seul ne couvre pas les lints de
+  # `rustc` déclenchés uniquement par `cargo build`/`cargo test` ; sans ce
+  # réglage, un tel avertissement pourrait glisser dans un artefact publié
+  # alors qu'il aurait fait échouer `ci.yml`.
+  #
+  # `-C link-arg=/Brepro` n'est **pas** une recopie décorative de
+  # `.cargo/config.toml` : les sources de drapeaux de cargo sont
+  # **mutuellement exclusives**, consultées dans l'ordre
+  # `CARGO_ENCODED_RUSTFLAGS`, `RUSTFLAGS`, `target.<triple>.rustflags`,
+  # `build.rustflags` — la première trouvée gagne, les suivantes sont
+  # ignorées. Poser `RUSTFLAGS` sans le drapeau du lieur effaçait donc
+  # `/Brepro` pour tout ce job, `cargo build --release` compris : les binaires
+  # publiés étaient liés avec un horodatage PE et un GUID de PDB tirés au
+  # hasard, pendant que les notes de release et `docs/reproducible-builds.md`
+  # invitent à recompiler depuis le tag et à comparer les empreintes. Le
+  # premier vérificateur en aurait conclu que la release ne correspond pas à
+  # ses sources — précisément l'issue que la spec §4.8 nomme comme la seule à
+  # ne pas produire.
+  #
+  # Étendre `RUSTFLAGS` plutôt que le retirer : ainsi les deux propriétés
+  # valent pour **toutes** les invocations de cargo du job, sans qu'un `env:`
+  # d'étape oublié quelque part n'en perde une. Le prix est cette recopie, que
+  # `crates/sidvault-ui/tests/accord_reproductibilite.rs` garde d'accord avec
+  # `.cargo/config.toml`.
+  RUSTFLAGS: "-D warnings -C link-arg=/Brepro"
+
+permissions:
+  contents: write
+
+jobs:
+  publier:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+
+      # La version publiée est celle du paquet `sidvault-cli`, puisque c'est
+      # lui qui produit `sidvault.exe` — le binaire dont l'utilisateur lit la
+      # version avec `sidvault --version`. Le `Cargo.toml` racine ne porte pas
+      # de version de workspace : `[workspace.package]` n'y déclare que
+      # `edition`, `rust-version`, `license` et `repository` ; chaque paquet
+      # porte la sienne. On vérifie donc en plus que les trois autres
+      # binaires publiés (`sidvault-agent`, `sidvault-ui`, `sidvault-proxy`)
+      # déclarent exactement la même version : une release à moitié montée en
+      # version — un paquet oublié dans un bump — n'a pas à devenir publiable,
+      # et un artefact dont le numéro ment sur son contenu est pire qu'une
+      # release absente. Sur un tag, ce numéro doit en plus coïncider avec le
+      # tag, et le workflow s'arrête ici sinon — avant tout build, pour ne pas
+      # produire un binaire qu'il faudrait ensuite jeter.
+      - name: Résoudre et contrôler la version
+        id: version
+        shell: pwsh
+        run: |
+          function Lire-VersionDePaquet {
+            param([string]$Chemin)
+            $manifeste = Get-Content $Chemin -Raw
+            # On isole d'abord la section [package] : sans ça, un futur
+            # `version = "..."` ajouté dans une dépendance déclarée sur
+            # plusieurs lignes plus bas dans le fichier pourrait être
+            # accroché à sa place.
+            if ($manifeste -notmatch '(?ms)^\[package\](.*?)(\r?\n\[|\z)') {
+              throw "section [package] introuvable dans $Chemin"
+            }
+            $section = $Matches[1]
+            if ($section -notmatch '(?m)^\s*version\s*=\s*"([^"]+)"') {
+              throw "version introuvable dans la section [package] de $Chemin"
+            }
+            return $Matches[1]
+          }
+
+          $version = Lire-VersionDePaquet 'crates\sidvault-cli\Cargo.toml'
+
+          $autresPaquets = @(
+            'crates\sidvault-agent\Cargo.toml',
+            'crates\sidvault-ui\Cargo.toml',
+            'crates\sidvault-proxy\Cargo.toml'
+          )
+          foreach ($paquet in $autresPaquets) {
+            $v = Lire-VersionDePaquet $paquet
+            if ($v -ne $version) {
+              throw "version incoherente : $paquet declare $v, alors que sidvault-cli declare $version"
+            }
+          }
+
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+          if ($env:GITHUB_REF -like 'refs/tags/*') {
+            $tag = $env:GITHUB_REF -replace '^refs/tags/', ''
+            if ($tag -ne "v$version") {
+              throw "le tag $tag ne correspond pas a la version publiee $version"
+            }
+          }
+          Write-Host "version publiee : $version"
+
+      # La même vérification que `ci.yml`, rejouée. Une release ne se construit
+      # pas sur du code non vérifié, même si la CI est déjà passée sur ce
+      # commit : c'est ici que l'artefact naît.
+      - run: cargo fmt --all --check
+      - run: cargo clippy --all-targets --all-features -- -D warnings
+      - run: cargo build --workspace --all-features
+      - run: cargo test --workspace --all-features
+
+      # La suite de l'extension, rejouée pour la même raison que les quatre
+      # étapes ci-dessus : l'installeur embarque `extension\` dans
+      # %ProgramFiles% et `docs/installation.md` dit à l'utilisateur de la
+      # charger depuis là. C'est donc un composant **publié**, et il partait
+      # sans qu'aucun de ses 274 tests n'ait tourné sur le commit publié — dont
+      # `tests/manifeste.test.js`, qui interdit `key` et `update_url`, c'est-à-dire
+      # l'absence d'identité de boutique dont dépend tout ce jalon (spec §1).
+      #
+      # `node --test` est intégré à Node : rien n'est installé ici, comme dans
+      # le job `extension` de `ci.yml` dont ceci est la reprise. `npm test`
+      # plutôt que la commande dépliée, pour la même raison que là-bas : c'est
+      # le script de `package.json`, donc exactement ce qui tourne en local.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm test
+        working-directory: extension
+
+      - run: cargo build --release
+
+      # Inno Setup 6 est préinstallé sur les images `windows-2022` et
+      # `windows-2025` : rien n'est téléchargé ici, ce qui préserve la posture
+      # que le job `supply-chain` de `ci.yml` défend.
+      - name: Construire l'installeur
+        shell: pwsh
+        run: |
+          $iscc = Get-ChildItem 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' -ErrorAction SilentlyContinue
+          if (-not $iscc) { throw "ISCC.exe introuvable sur l'image de l'executeur" }
+          & $iscc.FullName packaging\sidvault.iss "/DVersion=${{ steps.version.outputs.version }}"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup a echoue ($LASTEXITCODE)" }
+
+      # L'archive des binaires nus n'est pas du zèle : c'est elle qui rend la
+      # vérification praticable. L'installeur n'est pas reproductible octet
+      # pour octet (Inno Setup y incorpore un horodatage) ; les binaires le
+      # sont, et ce sont eux qui s'exécutent.
+      - name: Archiver les binaires et calculer les empreintes
+        shell: pwsh
+        run: |
+          $v = "${{ steps.version.outputs.version }}"
+          $binaires = @(
+            'target\release\sidvault.exe',
+            'target\release\sidvault-agent.exe',
+            'target\release\sidvault-ui.exe',
+            'target\release\sidvault-proxy.exe'
+          )
+          foreach ($b in $binaires) {
+            if (-not (Test-Path $b)) { throw "binaire manquant : $b" }
+          }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path $binaires -DestinationPath "dist\SidVault-$v-binaires-x86_64.zip" -Force
+
+          $lignes = @()
+          $aEmpreindre = @("dist\SidVault-$v-installeur.exe", "dist\SidVault-$v-binaires-x86_64.zip") + $binaires
+          foreach ($f in $aEmpreindre) {
+            $h = (Get-FileHash -Algorithm SHA256 -Path $f).Hash.ToLower()
+            $lignes += "$h  $(Split-Path $f -Leaf)"
+          }
+          # Écrit en LF, sans BOM, et **pas** avec `Out-File` : ce fichier est
+          # relu par des outils qui ne pardonnent ni l'un ni l'autre.
+          # `sha256sum -c SHA256SUMS.txt`, que `docs/reproducible-builds.md`
+          # propose à qui dispose de Git Bash ou de WSL, ne retire pas le
+          # retour chariot d'une fin de ligne CRLF : chaque nom de fichier
+          # ressortait alors comme « absent », sur une release parfaitement
+          # saine. Un BOM produirait la même chose sur la première ligne. La
+          # forme PowerShell du même document, elle, s'accommode des deux —
+          # c'est donc bien ce fichier-ci qu'il faut corriger, pas la doc.
+          $contenu = ($lignes -join "`n") + "`n"
+          [System.IO.File]::WriteAllText(
+            (Join-Path (Get-Location) 'dist\SHA256SUMS.txt'),
+            $contenu,
+            (New-Object System.Text.UTF8Encoding($false)))
+          Get-Content 'dist\SHA256SUMS.txt'
+
+      - name: Rédiger les notes de release
+        shell: pwsh
+        run: |
+          $v = "${{ steps.version.outputs.version }}"
+          $noteBrute = @"
+          ## Installation
+
+          Téléchargez ``SidVault-$v-installeur.exe`` et lancez-le. Il demande les droits
+          administrateur : SidVault s'installe sous ``%ProgramFiles%``, dont seuls les
+          administrateurs peuvent écrire — c'est ce qui empêche un programme quelconque
+          de votre compte d'y déposer un faux client.
+
+          **Windows affichera « Éditeur inconnu ».** C'est attendu : cet installeur
+          n'est pas signé, et il ne le sera pas. La confiance ne repose pas ici sur un
+          certificat payé à un tiers, mais sur le fait que vous pouvez vérifier
+          vous-même ce que vous exécutez. Pour passer l'avertissement : « Informations
+          complémentaires », puis « Exécuter quand même ».
+
+          ## Vérifier ce que vous téléchargez
+
+          ``SHA256SUMS.txt`` porte l'empreinte de chaque fichier, installeur compris.
+
+          Les binaires sont liés avec ``/Brepro`` (``.cargo/config.toml``, pour toute
+          la cible ``x86_64-pc-windows-msvc``) : ce n'est pas un réglage choisi
+          binaire par binaire, il s'applique aux quatre de la même façon. La mesure
+          documentée dans ``docs/reproducible-builds.md`` porte sur ``sidvault.exe`` :
+          trois compilations du même commit sur la même machine — deux avec des
+          répertoires de sortie différents, une troisième depuis un chemin absolu du
+          dépôt totalement différent — ont produit la même empreinte SHA-256 à chaque
+          fois. Rien n'empêche de refaire cette vérification sur n'importe lequel des
+          quatre binaires : recompilez depuis le tag ``v$v`` et comparez.
+          ``SHA256SUMS.txt`` publie l'empreinte de chacun séparément, précisément
+          pour que cette vérification reste possible binaire par binaire.
+
+          **L'installeur, lui, ne l'est pas** : Inno Setup incorpore un horodatage dans
+          sa sortie, et deux constructions du même commit diffèrent donc de quelques
+          octets. La promesse porte sur les binaires — c'est-à-dire sur ce qui
+          s'exécute réellement — et c'est précisément pour que ce chemin de vérification
+          reste praticable que l'archive des binaires nus est publiée ici.
+
+          ## L'extension navigateur
+
+          Chargez ``%ProgramFiles%\SidVault\extension`` dans ``chrome://extensions``
+          (mode développeur, « Charger l'extension non empaquetée »), puis collez
+          l'identifiant obtenu dans SidVault → Paramètres → « Déclarer l'extension ».
+          Cet identifiant dépend du chemin et change à chaque rechargement : il ne peut
+          pas être connu à l'avance, d'où cette étape.
+          "@
+          # Rien à désindenter ici, contrairement à ce qu'on pourrait croire :
+          # le YAML retire l'indentation commune d'un bloc `run: |` **avant**
+          # que PowerShell ne voie ce texte. C'est d'ailleurs ce qui fait que
+          # le terminateur `"@` du here-string ci-dessus se retrouve en colonne
+          # 0 — la seule position que PowerShell accepte, et sans laquelle
+          # cette étape ne s'analyserait même pas. Seules les fins de ligne
+          # sont donc normalisées.
+          $notes = ($noteBrute -split '\r?\n') -join "`r`n"
+          $notes | Out-File -FilePath 'dist\NOTES.md' -Encoding utf8
+
+      - name: Publier la release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: dist/NOTES.md
+          files: |
+            dist/SidVault-${{ steps.version.outputs.version }}-installeur.exe
+            dist/SidVault-${{ steps.version.outputs.version }}-binaires-x86_64.zip
+            dist/SHA256SUMS.txt
+
+      # Sur `workflow_dispatch`, rien n'est publié : les artefacts sont
+      # attachés à l'exécution, pour qu'on puisse les inspecter avant de
+      # taguer quoi que ce soit.
+      - name: Conserver les artefacts pour inspection
+        if: "!startsWith(github.ref, 'refs/tags/')"
+        uses: actions/upload-artifact@v4
+        with:
+          name: installeur-a-blanc
+          path: dist/

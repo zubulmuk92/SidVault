@@ -133,6 +133,38 @@ pub fn write_vault_atomically(
     })
 }
 
+/// Écrit un fichier de texte de façon atomique : temporaire dans le même
+/// répertoire, `sync_all`, puis remplacement par `MoveFileExW`.
+///
+/// Sœur de [`write_vault_atomically`], **sans** sauvegarde ni purge : le
+/// coffre a un historique, le manifeste d'hôte natif n'en a pas besoin. Ce
+/// qu'elles partagent est ce qui compte ici — un lecteur ne voit jamais un
+/// fichier à moitié écrit. Un manifeste tronqué par une écriture interrompue
+/// couperait la connexion du navigateur, et le message que Chromium en donne
+/// ne dit pas pourquoi.
+pub fn write_text_atomically(chemin: &Path, contenu: &str) -> std::io::Result<()> {
+    let parent = chemin.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+
+    let tmp_path = unique_temp_path(parent, chemin);
+    write_temp_file(&tmp_path, contenu.as_bytes())?;
+
+    let resultat = if chemin.exists() {
+        replace_existing(&tmp_path, chemin)
+    } else {
+        move_new(&tmp_path, chemin)
+    };
+
+    if let Err(e) = resultat {
+        // Le remplacement a échoué : le fichier en place est intact. Le
+        // temporaire est nettoyé en meilleur effort, son abandon ne
+        // corromprait rien.
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// Écrit intégralement `bytes` dans un nouveau fichier temporaire et rend
 /// son contenu durable avant de le fermer.
 fn write_temp_file(tmp_path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -661,5 +693,33 @@ mod tests {
             second,
             "l'écriture principale doit réussir même si la sauvegarde échoue"
         );
+    }
+
+    #[test]
+    fn write_text_atomically_cree_puis_remplace() {
+        let dir = tempfile::tempdir().expect("répertoire temporaire");
+        let cible = dir.path().join("manifeste.json");
+
+        write_text_atomically(&cible, "{\"a\":1}\n").expect("création");
+        assert_eq!(
+            std::fs::read_to_string(&cible).expect("relecture"),
+            "{\"a\":1}\n"
+        );
+
+        write_text_atomically(&cible, "{\"a\":2}\n").expect("remplacement");
+        assert_eq!(
+            std::fs::read_to_string(&cible).expect("relecture"),
+            "{\"a\":2}\n"
+        );
+
+        // Aucun temporaire laissé derrière : un `.tmp.` orphelin dans
+        // %ProgramFiles% ne se nettoierait pas tout seul.
+        let restes: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("lecture du répertoire")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|nom| nom.contains(".tmp."))
+            .collect();
+        assert!(restes.is_empty(), "temporaires restants : {restes:?}");
     }
 }

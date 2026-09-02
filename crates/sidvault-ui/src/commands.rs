@@ -403,6 +403,50 @@ pub fn reparer_hote_natif() -> Result<crate::registre::Reparation, UiError> {
     crate::registre::reparer()
 }
 
+/// Déclare une extension navigateur, en élevant « sidvault declarer-extension ».
+///
+/// **Pourquoi ce détour.** Le manifeste d'hôte natif vit sous %ProgramFiles%,
+/// et c'est ce qui empêche un programme du compte de l'utilisateur d'y
+/// déclarer sa propre extension. Cette fenêtre tourne sans élévation : elle ne
+/// peut donc pas l'écrire, et déléguer est la seule forme correcte.
+///
+/// Le chemin de `sidvault.exe` est dérivé du **répertoire de cet exécutable**,
+/// jamais du `PATH` : élever ce que le `PATH` de l'utilisateur désigne serait
+/// offrir une élévation à qui sait y placer un fichier.
+///
+/// Rend la phrase à afficher. La page relance ensuite le diagnostic plutôt que
+/// de croire cette phrase : il n'y a alors qu'une source de vérité sur l'état
+/// de l'installation.
+#[tauri::command(async)]
+pub fn declarer_extension(identifiant: String) -> Result<String, UiError> {
+    if crate::extension_id::normaliser(&identifiant).is_none() {
+        return Err(UiError::IdentifiantExtensionInvalide);
+    }
+
+    let executable = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("sidvault.exe")))
+        .ok_or_else(|| UiError::Reparation("chemin d'installation introuvable".to_owned()))?;
+
+    let arguments = format!("declarer-extension {identifiant}");
+    match crate::elevation::lancer_eleve(&executable, &arguments) {
+        Ok(crate::elevation::LancementEleve::Reussi) => Ok(
+            "Extension déclarée. Fermez complètement le navigateur puis rouvrez-le pour qu'il \
+             relise sa liste d'hôtes natifs."
+                .to_owned(),
+        ),
+        Ok(crate::elevation::LancementEleve::RefusUac) => {
+            Ok("Déclaration annulée : l'élévation a été refusée. Rien n'a été modifié.".to_owned())
+        }
+        Ok(crate::elevation::LancementEleve::EchecSortie(code)) => {
+            Err(UiError::DeclarationExtension(code))
+        }
+        Err(e) => Err(UiError::Reparation(format!(
+            "« sidvault declarer-extension » n'a pas pu être lancé : {e}"
+        ))),
+    }
+}
+
 /// Diagnostique la connexion navigateur : manifeste d'hôte natif, clés de
 /// registre, et joignabilité de l'agent — dans cet ordre, tous rendus même
 /// si l'un d'eux échoue, pour que la page les affiche tous ensemble plutôt
