@@ -21,6 +21,9 @@
 #define MonEditeur "SidVault"
 #define MonUrl "https://github.com/zubulmuk92/SidVault"
 #define NomManifeste "ch.sidvault.proxy.json"
+; Le manifeste d'empreintes des clients, lu par l'agent au démarrage :
+; crates/sidvault-agent/src/manifest.rs, INSTALLED_MANIFEST_FILENAME.
+#define NomManifesteEmpreintes "clients.manifest.toml"
 #define CleChrome "Software\Google\Chrome\NativeMessagingHosts\ch.sidvault.proxy"
 #define CleEdge "Software\Microsoft\Edge\NativeMessagingHosts\ch.sidvault.proxy"
 
@@ -73,7 +76,23 @@ Source: "..\target\release\sidvault-ui.exe"; DestDir: "{app}"; Flags: ignorevers
 Source: "..\target\release\sidvault-proxy.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 ; Le dossier de l'extension, pour qu'il n'y ait pas de dépôt à cloner.
-Source: "..\extension\*"; DestDir: "{app}\extension"; Flags: ignoreversion recursesubdirs createallsubdirs
+;
+; `Excludes` n'est pas du rangement. Sans lui, `recursesubdirs` embarque tout
+; ce qui traîne dans `extension\` : sur l'exécuteur de CI, un dépôt frais, ce
+; ne sont que `tests\` et `package.json`, sans conséquence. Depuis une machine
+; de développement où un `npm ci` est passé, c'est `node_modules\` — un arbre
+; de dépendances arbitraire — qui partirait dans l'extension que le navigateur
+; charge. La liste est celle de ce qui sert à *développer* l'extension et
+; jamais à l'exécuter : le navigateur ne lit que `manifest.json`, `src\` et
+; `icones\`.
+;
+; Chaque dossier est exclu sous ses deux formes — le nom nu, qui vaut pour le
+; répertoire lui-même, et la forme avec barre oblique inverse, qui vaut pour
+; le chemin relatif de son contenu. Redondant si Inno Setup exclut bien un
+; répertoire entier par son seul nom ; sans effet dans ce cas, et la garantie
+; que `node_modules\` ne passe pas dans le cas contraire. Un motif qui ne
+; correspond à rien ne coûte rien, un `node_modules\` embarqué coûterait cher.
+Source: "..\extension\*"; DestDir: "{app}\extension"; Excludes: "node_modules,node_modules\*,tests,tests\*,package.json,package-lock.json"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Dirs]
 Name: "{app}"
@@ -123,8 +142,128 @@ begin
   Lignes[5] := '  "allowed_origins": []';
   Lignes[6] := '}';
 
-  if not SaveStringsToUTF8File(ExpandConstant('{app}\{#NomManifeste}'), Lignes, False) then
+  { **Sans BOM**, et c'est la seule forme qui fonctionne. `serde_json` ne
+    saute pas une marque d'ordre des octets : les trois lecteurs de ce fichier
+    dans le projet — crates/sidvault-proxy/src/origine.rs,
+    crates/sidvault-ui/src/diagnostic.rs et
+    crates/sidvault-cli/src/commands/extension.rs — analysent son texte tel
+    quel et le déclarent invalide. Avec un BOM, le relais refusait donc tout
+    appel, le diagnostic ne pouvait jamais confirmer d'origine, et « sidvault
+    declarer-extension » répondait « manifeste d'hôte natif inutilisable (ce
+    n'est pas du JSON) … Réinstallez SidVault » — la réinstallation
+    reproduisant le BOM. `scripts/install.ps1` documente déjà exactement ce
+    point (`New-FichierTexteUtf8SansBom`) ; c'est le chemin `.exe` qui l'avait
+    perdu. D'où `SaveStringsToUTF8FileWithoutBOM`, qu'Inno Setup offre
+    justement parce que `SaveStringsToUTF8File` en écrit un.
+
+    Un test l'interdit désormais côté projet :
+    crates/sidvault-ui/tests/accord_installeur.rs. }
+  if not SaveStringsToUTF8FileWithoutBOM(ExpandConstant('{app}\{#NomManifeste}'), Lignes, False) then
     RaiseException('Le manifeste d''hôte natif n''a pas pu être écrit.');
+end;
+
+{ ------------------------------------------------------------------ }
+{ Manifeste d'empreintes des clients                                 }
+{ ------------------------------------------------------------------ }
+
+{ **Ce fichier est ce qui sépare une racine de confiance d'un avertissement.**
+  `crates/sidvault-agent/src/manifest.rs` (`resolve`) retombe en mode
+  développement dès que `clients.manifest.toml` manque à la racine installée.
+  En mode développement le manifeste est reconstruit par balayage du
+  répertoire **à chaque démarrage** : l'épinglage SHA-256 que la spec §1
+  qualifie de non négociable n'y protège plus rien — un `sidvault-proxy.exe`
+  remplacé y serait accepté, là où le mode installé le refuserait — et
+  `KNOWN_CLIENTS` y accorde en plus la classe `Terminal` à
+  `sidvault-testclient.exe`. Sans ce fichier, `sidvault-ui` affiche par
+  ailleurs « Cet agent tourne contre un manifeste d'empreintes de
+  développement… » sur son écran d'accueil : la première chose qu'un inconnu
+  verrait après avoir installé la release officielle.
+
+  **Et il y a un cas plus pressant qu'un message.** Le préfixe par défaut de
+  `scripts/install.ps1` et le `DefaultDirName` ci-dessus désignent le **même**
+  répertoire. Qui avait installé depuis les sources puis lançait cet
+  installeur par-dessus conservait l'**ancien** `clients.manifest.toml`, dont
+  les empreintes décrivent les binaires précédents : `resolve` choisissait
+  alors le mode installé, aucune empreinte ne correspondait plus, et l'agent
+  refusait tous ses clients sans que rien ne désigne la cause. Réécrire ce
+  fichier à chaque installation règle les deux cas d'un seul geste.
+
+  **Format** : exactement celui que `ClientManifest::load_installed` valide,
+  et rien d'approchant. Une entrée `[[client]]` par client, trois champs —
+  `filename`, `fingerprint` (64 caractères hexadécimaux **minuscules**),
+  `class` — et les trois clients du produit seuls : jamais
+  `sidvault-agent.exe`, qui n'est pas client de son propre tube, et jamais
+  `sidvault-testclient.exe`, que le mode installé n'a pas à connaître
+  (`docs/j2a-spec.md` §4.2.1). Une entrée portant un nom inconnu, une classe
+  qui ne correspond pas au nom, ou une empreinte mal formée fait rejeter le
+  manifeste **entier** au démarrage de l'agent.
+
+  **Toute anomalie lève une exception plutôt que d'écrire un fichier
+  approximatif.** L'asymétrie est voulue : un manifeste absent est la
+  direction *permissive* (retour au mode développement), alors qu'une
+  installation qui s'arrête en nommant la cause ne laisse rien de faux
+  derrière elle. }
+
+{ Empreinte SHA-256 d'un binaire installé, en minuscules, ou une exception. }
+function EmpreinteClientInstalle(const NomFichier: String): String;
+var
+  Chemin: String;
+begin
+  Chemin := ExpandConstant('{app}\') + NomFichier;
+  if not FileExists(Chemin) then
+    RaiseException('Le manifeste d''empreintes ne peut pas être écrit : ' +
+      NomFichier + ' est introuvable dans le répertoire d''installation.');
+
+  { Minuscules **imposées**, pas supposées : `load_installed` refuse une
+    empreinte portant une seule majuscule, et la casse rendue par
+    `GetSHA256OfFile` n'est pas une propriété que ce projet contrôle. }
+  Result := Lowercase(GetSHA256OfFile(Chemin));
+
+  { Le format exige 64 caractères. Contrôlé plutôt que supposé pour la même
+    raison que ci-dessus — et parce qu'un fichier rejeté au démarrage de
+    l'agent est un dépannage bien plus obscur qu'une installation qui échoue
+    en nommant le binaire fautif. }
+  if Length(Result) <> 64 then
+    RaiseException('Le manifeste d''empreintes ne peut pas être écrit : ' +
+      'l''empreinte SHA-256 de ' + NomFichier + ' n''a pas la longueur attendue.');
+end;
+
+procedure EcrireManifesteEmpreintes();
+var
+  Noms: TArrayOfString;
+  Classes: TArrayOfString;
+  Lignes: TArrayOfString;
+  I: Integer;
+  Base: Integer;
+begin
+  { La correspondance nom → classe est celle d'`INSTALLED_CLIENTS` dans
+    manifest.rs, et celle que `Get-ManifesteEmpreintesToml` applique dans
+    `scripts/install.ps1`. Les trois doivent s'accorder ; l'agent rejette le
+    manifeste si l'une s'en écarte. }
+  SetArrayLength(Noms, 3);
+  SetArrayLength(Classes, 3);
+  Noms[0] := 'sidvault.exe';       Classes[0] := 'terminal';
+  Noms[1] := 'sidvault-ui.exe';    Classes[1] := 'renderer';
+  Noms[2] := 'sidvault-proxy.exe'; Classes[2] := 'browser';
+
+  SetArrayLength(Lignes, 15);
+  for I := 0 to 2 do
+  begin
+    Base := I * 5;
+    Lignes[Base]     := '[[client]]';
+    Lignes[Base + 1] := 'filename = "' + Noms[I] + '"';
+    Lignes[Base + 2] := 'fingerprint = "' + EmpreinteClientInstalle(Noms[I]) + '"';
+    Lignes[Base + 3] := 'class = "' + Classes[I] + '"';
+    Lignes[Base + 4] := '';
+  end;
+
+  { Sans BOM ici aussi : le lecteur est `toml` côté Rust, qui verrait un BOM
+    comme un octet en trop en tête du fichier — le même piège que pour le
+    manifeste d'hôte natif ci-dessus, et le même que `scripts/install.ps1`
+    documente pour ces deux fichiers-là. }
+  if not SaveStringsToUTF8FileWithoutBOM(
+       ExpandConstant('{app}\{#NomManifesteEmpreintes}'), Lignes, False) then
+    RaiseException('Le manifeste d''empreintes des clients n''a pas pu être écrit.');
 end;
 
 { ------------------------------------------------------------------ }
@@ -145,8 +284,26 @@ var
   Repertoire: String;
 begin
   Repertoire := ExpandConstant('{app}');
+
+  { **Abandonner, jamais supposer un PATH vide.** La valeur `Path` de cette
+    clé existe sur toute installation de Windows : un échec de lecture ne dit
+    donc pas « il n'y a pas de PATH », il dit « la lecture a échoué » — clé
+    verrouillée par une stratégie, valeur d'un autre type, ruche endommagée.
+    Traiter cet échec comme une chaîne vide faisait ensuite écrire
+    `Path + Repertoire`, c'est-à-dire **remplacer le PATH machine par une
+    entrée unique** : la destruction d'un réglage qui ne nous appartient pas,
+    pour le confort d'appeler `sidvault` sans son chemin. Le message plutôt
+    que le silence, parce qu'une commande introuvable est sinon inexplicable. }
   if not RegQueryStringValue(HKEY_LOCAL_MACHINE, CleEnvironnement, 'Path', Path) then
-    Path := '';
+  begin
+    MsgBox('Le PATH de la machine n''a pas pu être lu : il n''a donc pas été modifié, et ' +
+           'SidVault est installé sans que « sidvault » soit appelable par son seul nom. ' +
+           'Utilisez son chemin complet dans ' + Repertoire + ', ou ajoutez ce dossier au ' +
+           'PATH vous-même. Le reste de l''installation est en place.',
+           mbError, MB_OK);
+    Exit;
+  end;
+
   { Idempotent : réinstaller ne doit pas empiler des doublons. }
   if PathContient(Path, Repertoire) then
     Exit;
@@ -218,9 +375,14 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then
     ArreterLAgent();
+  { `ssPostInstall` précède les entrées `[Run]` : les deux manifestes sont donc
+    écrits avant que l'agent ne soit lancé, ce qui compte pour le manifeste
+    d'empreintes — un agent démarré avant son écriture résoudrait le mode
+    développement et garderait ce mode jusqu'à son prochain démarrage. }
   if CurStep = ssPostInstall then
   begin
     EcrireManifeste();
+    EcrireManifesteEmpreintes();
     AjouterAuPath();
   end;
 end;
@@ -234,7 +396,17 @@ begin
              'ouverte, fermez-la (ou redémarrez) puis relancez la désinstallation, sinon des ' +
              'fichiers resteront en place.', mbError, MB_OK);
     RetirerDuPath();
+    { Les deux fichiers écrits par [Code] : Inno Setup ne les a pas installés
+      lui-même et ne les connaît donc pas.
+
+      Le manifeste d'empreintes doit partir, et pas seulement par propreté :
+      survivant à la désinstallation, il ferait passer en mode installé un
+      agent réinstallé plus tard au même endroit — ou, pire, un agent installé
+      depuis les sources — en décrivant des binaires qui n'existent plus.
+      L'agent refuserait alors tous ses clients sans que rien ne désigne la
+      cause. }
     DeleteFile(ExpandConstant('{app}\{#NomManifeste}'));
+    DeleteFile(ExpandConstant('{app}\{#NomManifesteEmpreintes}'));
   end;
 
   { Le coffre n'est jamais touché : le supprimer détruirait irrémédiablement

@@ -64,16 +64,171 @@ fn l_installeur_n_ecrit_pas_sous_hkcu() {
 #[test]
 fn l_installeur_ne_touche_pas_au_coffre() {
     // Le coffre vit dans %LOCALAPPDATA%\SidVault. Aucune section de
-    // l'installeur ne doit le nommer : le supprimer détruirait les mots de
-    // passe de l'utilisateur.
+    // l'installeur ne doit le **désigner comme un répertoire à traiter** : le
+    // supprimer détruirait les mots de passe de l'utilisateur.
+    //
+    // Ce qui est interdit est donc la constante de répertoire d'Inno Setup,
+    // sous chacune de ses formes — `{localappdata}`, `{userappdata}` et la
+    // forme « variable d'environnement » `{%LOCALAPPDATA}`. La comparaison se
+    // fait en minuscules des deux côtés : la version précédente de ce test
+    // cherchait `"localappdata"` en minuscules dans une source qui l'écrit en
+    // capitales, et ne passait donc que par coïncidence.
+    //
+    // Ce qui reste **autorisé**, et volontairement : le littéral
+    // `%LOCALAPPDATA%` dans le texte du message de désinstallation. Il y est
+    // écrit en toutes lettres précisément pour que l'utilisateur puisse le
+    // coller dans l'Explorateur, et l'installeur ne développe pas ce chemin —
+    // c'est l'absence de la constante, pas l'absence du mot, qui atteste
+    // qu'il ne sait pas où vit le coffre.
+    let source = source_de_l_installeur().to_lowercase();
+    for constante in [
+        "{localappdata}",
+        "{userappdata}",
+        "{%localappdata",
+        "{%appdata",
+    ] {
+        assert!(
+            !source.contains(constante),
+            "packaging/sidvault.iss nomme la constante de répertoire {constante} : il ne doit \
+             jamais désigner un répertoire de données utilisateur, où vit le coffre"
+        );
+    }
+}
+
+#[test]
+fn l_installeur_ecrit_le_manifeste_d_hote_natif_sans_bom() {
+    // `SaveStringsToUTF8File` écrit un BOM — c'est la raison même pour
+    // laquelle Inno Setup offre `SaveStringsToUTF8FileWithoutBOM` comme
+    // fonction distincte. Or `serde_json` ne saute pas de BOM, et les trois
+    // lecteurs de ce fichier dans le projet analysent son texte tel quel :
+    // `crates/sidvault-proxy/src/origine.rs`, `crate::diagnostic` et
+    // `sidvault_cli::commands::extension`. Un BOM faisait donc refuser tout
+    // appel par le relais, empêchait le diagnostic de confirmer une origine,
+    // et faisait répondre à « sidvault declarer-extension » que le manifeste
+    // n'est pas du JSON — en invitant à réinstaller, ce qui reproduisait le
+    // BOM. `scripts/install.ps1` documente ce point depuis toujours
+    // (`New-FichierTexteUtf8SansBom`) ; c'est le chemin `.exe` qui l'avait
+    // perdu, et rien ne l'attrapait.
     let source = source_de_l_installeur();
     assert!(
-        !source.contains("localappdata"),
-        "packaging/sidvault.iss nomme %LOCALAPPDATA% : il ne doit jamais toucher au coffre"
+        !source.contains("SaveStringsToUTF8File("),
+        "packaging/sidvault.iss appelle SaveStringsToUTF8File, qui écrit un BOM : aucun des \
+         lecteurs JSON ni TOML du projet ne le saute. Employez \
+         SaveStringsToUTF8FileWithoutBOM."
     );
+}
+
+/// Les trois clients qu'un manifeste d'empreintes **installé** décrit, avec
+/// la classe attendue pour chacun.
+///
+/// Épinglés à leurs littéraux plutôt que lus depuis `sidvault-agent` : ce
+/// crate ne dépend pas de l'agent, et n'a pas à commencer pour un test. La
+/// même correspondance est épinglée côté agent par
+/// `manifest::tests::les_noms_et_classes_du_mode_installe_sont_epingles`, et
+/// c'est ce double épinglage — non un partage de code — qui tient les deux
+/// d'accord, comme pour le nom du manifeste d'hôte natif ci-dessous.
+const CLIENTS_INSTALLES: [(&str, &str); 3] = [
+    ("sidvault.exe", "terminal"),
+    ("sidvault-ui.exe", "renderer"),
+    ("sidvault-proxy.exe", "browser"),
+];
+
+#[test]
+fn l_installeur_ecrit_le_manifeste_d_empreintes_des_clients() {
+    // Sans ce fichier, `sidvault_agent::manifest::resolve` retombe en mode
+    // développement : le manifeste est rebalayé du disque à chaque démarrage,
+    // l'épinglage SHA-256 que la spec §1 dit non négociable ne défend plus
+    // rien, et la fenêtre affiche l'avertissement de manifeste de
+    // développement sur son écran d'accueil — après une installation depuis
+    // la release officielle.
+    let source = source_de_l_installeur();
     assert!(
-        !source.contains("{userappdata}") && !source.contains("{localappdata}"),
-        "packaging/sidvault.iss nomme un répertoire de données utilisateur"
+        source.contains("clients.manifest.toml"),
+        "packaging/sidvault.iss n'écrit pas clients.manifest.toml : l'agent installé tournerait \
+         en mode développement, sans épinglage d'empreintes"
+    );
+    for (champ, role) in [
+        ("filename = \"", "le nom de fichier"),
+        ("fingerprint = \"", "l'empreinte"),
+        ("class = \"", "la classe de confiance"),
+    ] {
+        assert!(
+            source.contains(champ),
+            "packaging/sidvault.iss n'écrit pas {role} au format que \
+             ClientManifest::load_installed valide : « {champ}… » attendu"
+        );
+    }
+    for (nom, classe) in CLIENTS_INSTALLES {
+        assert!(
+            source.contains(nom) && source.contains(classe),
+            "packaging/sidvault.iss ne décrit pas {nom} en classe {classe} : une entrée absente \
+             ou d'une autre classe fait rejeter le manifeste entier au démarrage de l'agent"
+        );
+    }
+    // La casse n'est pas un détail : `load_installed` refuse une empreinte
+    // portant une seule majuscule, et la casse rendue par `GetSHA256OfFile`
+    // n'est pas une propriété que ce projet contrôle.
+    assert!(
+        source.contains("Lowercase(GetSHA256OfFile("),
+        "packaging/sidvault.iss ne met pas l'empreinte en minuscules : ClientManifest::\
+         load_installed exige 64 caractères hexadécimaux minuscules et rejette tout le fichier \
+         sinon"
+    );
+}
+
+#[test]
+fn l_installeur_ne_declare_jamais_le_client_de_test() {
+    // `sidvault-testclient.exe` n'existe qu'en mode développement
+    // (`docs/j2a-spec.md` §4.2.1). L'installeur ne le copie pas, et son
+    // manifeste d'empreintes ne doit surtout pas le nommer : une entrée à ce
+    // nom élargirait la racine de confiance à un binaire de test — et serait
+    // de toute façon rejetée par `load_installed`, ce qui empêcherait l'agent
+    // de démarrer.
+    //
+    // Ce sont les formes **entre guillemets** qui sont interdites, non le mot
+    // lui-même : toute section d'Inno Setup qui copierait ou nommerait ce
+    // fichier devrait le citer entre apostrophes (Pascal) ou entre guillemets
+    // droits (paramètre de section). Le nommer en prose dans un commentaire
+    // est au contraire souhaitable — c'est là qu'on explique pourquoi il est
+    // exclu, et un test qui l'interdirait pousserait à retirer l'explication.
+    let source = source_de_l_installeur();
+    for forme in ["'sidvault-testclient", "\"sidvault-testclient"] {
+        assert!(
+            !source.contains(forme),
+            "packaging/sidvault.iss cite sidvault-testclient.exe ({forme}…) : le mode installé \
+             n'a pas de quatrième client à connaître"
+        );
+    }
+}
+
+#[test]
+fn la_desinstallation_efface_le_manifeste_d_empreintes() {
+    // Écrit par [Code], donc inconnu d'Inno Setup, qui ne l'effacerait pas de
+    // lui-même. Un manifeste survivant à sa propre installation ferait passer
+    // en mode installé un agent réinstallé plus tard au même endroit, en
+    // décrivant des binaires qui n'existent plus : refus de tous les clients,
+    // sans rien qui désigne la cause.
+    let source = source_de_l_installeur();
+    assert!(
+        source.contains("DeleteFile(ExpandConstant('{app}\\{#NomManifesteEmpreintes}'))"),
+        "packaging/sidvault.iss ne supprime pas clients.manifest.toml à la désinstallation"
+    );
+}
+
+#[test]
+fn l_installeur_borne_ce_qu_il_embarque_de_l_extension() {
+    // `recursesubdirs` sans `Excludes` embarque tout ce qui traîne dans
+    // `extension\`. Depuis une machine où un `npm ci` est passé, c'est
+    // `node_modules\` — un arbre de dépendances arbitraire — qui partirait
+    // dans l'extension que le navigateur charge.
+    let source = source_de_l_installeur();
+    let ligne = source
+        .lines()
+        .find(|l| l.contains(r"..\extension\*"))
+        .expect("packaging/sidvault.iss n'embarque plus le dossier de l'extension");
+    assert!(
+        ligne.contains("Excludes:") && ligne.contains("node_modules"),
+        "l'entrée [Files] de l'extension n'exclut pas node_modules : {ligne}"
     );
 }
 
