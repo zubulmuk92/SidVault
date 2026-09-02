@@ -70,3 +70,11 @@ recovery-kit*.png
 # Sortie de l'installeur (packaging/sidvault.iss). L'artefact publié est
 # construit par la CI, jamais commis.
 /dist/
+
+# Outillage local d'éditeur : utile sur un poste, sans intérêt pour qui
+# clone ce dépôt. Les deux fichiers de `web/` sont régénérés par l'outillage
+# Next.js — ignorés ici pour qu'ils ne reviennent pas d'eux-mêmes.
+.claude/
+.superpowers/
+web/AGENTS.md
+web/CLAUDE.md

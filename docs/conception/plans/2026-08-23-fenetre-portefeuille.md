@@ -1,6 +1,5 @@
 # Fenêtre native pour les portefeuilles crypto — Plan d'implémentation
 
-
 **Goal:** Remplacer, sur demande explicite (`--fenetre`), les prompts terminal de `sidvault add-wallet`/`reveal-wallet-seed` par une vraie fenêtre native Win32/GDI, et donner à `sidvault-ui` un bouton qui la déclenche en sous-processus — sans jamais faire traverser un secret de portefeuille par l'agent ni par WebView2.
 
 **Architecture:** Un nouveau module `sidvault-cli::wallet_window`, sur le modèle de `sidvault-agent::win32::unlock_window` (contrôles `EDIT` natifs, aucun moteur de rendu), avec trois écrans séquentiels (ouverture, puis ajout OU révélation selon la commande). `sidvault-ui` lance `sidvault.exe add-wallet --fenetre` / `reveal-wallet-seed <id> --fenetre` en sous-processus et attend sa sortie — aucun nouveau message protocolaire.

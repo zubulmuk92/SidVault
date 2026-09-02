@@ -1,6 +1,5 @@
 # Installeur `.exe` publiable — plan d'implémentation
 
-
 **Goal:** Publier dans les releases GitHub un `.exe` qui installe SidVault sur une machine Windows propre, sans dépôt cloné ni chaîne Rust.
 
 **Architecture:** Un script Inno Setup (`packaging/sidvault.iss`) embarque les quatre binaires, la licence et le dossier de l'extension, installe sous `%ProgramFiles%\SidVault`, pose le PATH machine, le raccourci de démarrage commun, les clés HKLM de native messaging et un manifeste d'hôte natif à liste d'origines vide. La déclaration d'une extension, qui exige d'écrire sous `%ProgramFiles%`, passe par une sous-commande CLI élevée que la fenêtre lance avec une invite UAC. Un workflow `release.yml` déclenché par un tag rejoue toute la vérification, construit, empaquette et publie.

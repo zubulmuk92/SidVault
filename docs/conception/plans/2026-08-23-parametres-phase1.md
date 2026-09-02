@@ -1,6 +1,5 @@
 # Page Paramètres, Phase 1 (export + machines enrôlées) — Plan d'implémentation
 
-
 **Goal:** Ajouter une section « Paramètres » à `sidvault-ui` avec deux outils fonctionnels — exporter une copie du fichier coffre chiffré, consulter la liste des machines enrôlées — plus deux entrées visibles mais désactivées annonçant la Phase 2.
 
 **Architecture:** Un nouveau message protocolaire `ExportVault` (agent : copie de fichier chiffré, aucun déchiffrement) ; réutilisation intégrale du message `ListKeyslots` déjà livré pour les machines enrôlées (aucun changement d'agent nécessaire pour cette partie) ; un nouveau panneau HTML/JS dans `sidvault-ui`, au même schéma que le panneau de formulaire existant (`#voile`).

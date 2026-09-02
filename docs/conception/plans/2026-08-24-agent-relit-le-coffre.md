@@ -1,6 +1,5 @@
 # L'agent relit le coffre à chaque déverrouillage — Plan d'implémentation
 
-
 **Goal:** `handle_unlock` relit le fichier coffre depuis le disque à chaque tentative, et `Status` vérifie l'existence du fichier en direct — au lieu qu'une copie figée depuis le démarrage de l'agent gouverne les deux — pour qu'une écriture externe (fenêtre native de portefeuille, `change-mot-de-passe`, restauration de sauvegarde) devienne visible au prochain déverrouillage sans redémarrer l'agent.
 
 **Architecture:** Un seul fichier modifié, `crates/sidvault-agent/src/actor.rs` : `store::vault_exists`/`store::read_vault_bytes` (déjà existants) remplacent `self.vault_bytes.is_some()`/`self.vault_bytes.clone()` aux deux points d'usage, sans changer l'ordre des contrôles ni aucune signature.
