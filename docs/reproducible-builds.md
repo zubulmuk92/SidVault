@@ -112,6 +112,14 @@ SHA256SUMS.txt` fait la même vérification en une commande — mais ce n'est
 pas ce que ce document ni `docs/installation.md` supposent disponible par
 défaut, d'où la forme PowerShell ci-dessus en premier.
 
+Cette forme-là fonctionne parce que `SHA256SUMS.txt` est publié en **LF, sans
+BOM** : `sha256sum -c` ne retire pas le retour chariot d'une fin de ligne
+CRLF et déclarerait chaque fichier absent, sur une release pourtant saine.
+C'est le workflow qui s'en charge (`.github/workflows/release.yml`, étape
+« Archiver les binaires et calculer les empreintes »), pas vous. La forme
+PowerShell, elle, s'accommode des deux — ce n'est donc pas d'elle que venait
+la contrainte.
+
 ## Ce que ceci ne couvre pas encore
 
 - **`sidvault-ui.exe`** lie Tauri et WebView2 Loader ; leur propre

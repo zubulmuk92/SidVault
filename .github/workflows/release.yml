@@ -120,6 +120,24 @@ jobs:
       - run: cargo build --workspace --all-features
       - run: cargo test --workspace --all-features
 
+      # La suite de l'extension, rejouée pour la même raison que les quatre
+      # étapes ci-dessus : l'installeur embarque `extension\` dans
+      # %ProgramFiles% et `docs/installation.md` dit à l'utilisateur de la
+      # charger depuis là. C'est donc un composant **publié**, et il partait
+      # sans qu'aucun de ses 274 tests n'ait tourné sur le commit publié — dont
+      # `tests/manifeste.test.js`, qui interdit `key` et `update_url`, c'est-à-dire
+      # l'absence d'identité de boutique dont dépend tout ce jalon (spec §1).
+      #
+      # `node --test` est intégré à Node : rien n'est installé ici, comme dans
+      # le job `extension` de `ci.yml` dont ceci est la reprise. `npm test`
+      # plutôt que la commande dépliée, pour la même raison que là-bas : c'est
+      # le script de `package.json`, donc exactement ce qui tourne en local.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm test
+        working-directory: extension
+
       - run: cargo build --release
 
       # Inno Setup 6 est préinstallé sur les images `windows-2022` et
@@ -159,7 +177,20 @@ jobs:
             $h = (Get-FileHash -Algorithm SHA256 -Path $f).Hash.ToLower()
             $lignes += "$h  $(Split-Path $f -Leaf)"
           }
-          $lignes | Out-File -FilePath 'dist\SHA256SUMS.txt' -Encoding utf8
+          # Écrit en LF, sans BOM, et **pas** avec `Out-File` : ce fichier est
+          # relu par des outils qui ne pardonnent ni l'un ni l'autre.
+          # `sha256sum -c SHA256SUMS.txt`, que `docs/reproducible-builds.md`
+          # propose à qui dispose de Git Bash ou de WSL, ne retire pas le
+          # retour chariot d'une fin de ligne CRLF : chaque nom de fichier
+          # ressortait alors comme « absent », sur une release parfaitement
+          # saine. Un BOM produirait la même chose sur la première ligne. La
+          # forme PowerShell du même document, elle, s'accommode des deux —
+          # c'est donc bien ce fichier-ci qu'il faut corriger, pas la doc.
+          $contenu = ($lignes -join "`n") + "`n"
+          [System.IO.File]::WriteAllText(
+            (Join-Path (Get-Location) 'dist\SHA256SUMS.txt'),
+            $contenu,
+            (New-Object System.Text.UTF8Encoding($false)))
           Get-Content 'dist\SHA256SUMS.txt'
 
       - name: Rédiger les notes de release
@@ -210,12 +241,14 @@ jobs:
           Cet identifiant dépend du chemin et change à chaque rechargement : il ne peut
           pas être connu à l'avance, d'où cette étape.
           "@
-          # Le bloc `run: |` de la YAML impose que chaque ligne du here-string soit
-          # indentée comme le reste du script, sans quoi le YAML devient invalide.
-          # PowerShell ne retire pas cette indentation de lui-même : sans cette
-          # étape, chaque paragraphe des notes se retrouverait préfixé d'espaces,
-          # et Markdown afficherait chacun comme un bloc de code.
-          $notes = ($noteBrute -split '\r?\n' | ForEach-Object { $_ -replace '^ {10}', '' }) -join "`r`n"
+          # Rien à désindenter ici, contrairement à ce qu'on pourrait croire :
+          # le YAML retire l'indentation commune d'un bloc `run: |` **avant**
+          # que PowerShell ne voie ce texte. C'est d'ailleurs ce qui fait que
+          # le terminateur `"@` du here-string ci-dessus se retrouve en colonne
+          # 0 — la seule position que PowerShell accepte, et sans laquelle
+          # cette étape ne s'analyserait même pas. Seules les fins de ligne
+          # sont donc normalisées.
+          $notes = ($noteBrute -split '\r?\n') -join "`r`n"
           $notes | Out-File -FilePath 'dist\NOTES.md' -Encoding utf8
 
       - name: Publier la release
