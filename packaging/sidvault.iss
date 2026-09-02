@@ -113,24 +113,16 @@ Name: "{group}\SidVault"; Filename: "{app}\sidvault-ui.exe"
 Name: "{commonstartup}\SidVault Agent"; Filename: "{app}\sidvault-agent.exe"
 
 [Run]
-; L'agent d'abord, sans quoi la fenêtre qui s'ouvre juste après afficherait
-; « Aucun agent SidVault n'écoute ». Le raccourci de {commonstartup} ne prend
-; effet qu'à l'ouverture de session **suivante** : rien ne démarrait l'agent
-; pour la session en cours.
+; L'agent n'a plus d'entrée ici : il démarre depuis [Code], à la fin du bloc
+; ssPostInstall — voir DemarrerLAgent() et le commentaire de CurStepChanged,
+; qui établit contre les sources d'Inno Setup pourquoi une entrée [Run] sans
+; `postinstall` se serait exécutée trop tôt pour ce qu'elle a besoin de
+; trouver déjà en place.
 ;
-; `runasoriginaluser` n'est pas facultatif ici. Une entrée [Run] sans
-; `postinstall` hérite du jeton élevé, et un agent lancé en administrateur
-; servirait le %LOCALAPPDATA% et le tube nommé d'après le SID de
-; l'administrateur — pas ceux de l'utilisateur qui installe. Ce serait le
-; défaut de la spec §4.3 réintroduit à un nouvel endroit : la fenêtre, elle,
-; tourne bien sous le compte de l'utilisateur et ne trouverait donc jamais cet
-; agent. L'entrée de la fenêtre ci-dessous n'a pas besoin du drapeau parce que
-; `postinstall` l'implique déjà.
-;
-; Pas de `skipifsilent` : une installation silencieuse a autant besoin de son
-; agent qu'une autre. Pas de `Description` non plus — ce champ ne sert qu'aux
-; entrées `postinstall`, qui s'affichent en case à cocher sur la dernière page.
-Filename: "{app}\sidvault-agent.exe"; Flags: nowait runasoriginaluser
+; `postinstall` implique `runasoriginaluser` : l'entrée ci-dessous n'a donc
+; pas besoin du drapeau séparément. Sans lui — ou sans `postinstall` — elle
+; hériterait du jeton élevé de l'installeur, et la fenêtre tournerait en
+; administrateur plutôt que sous le compte de l'utilisateur qui installe.
 Filename: "{app}\sidvault-ui.exe"; Description: "Ouvrir SidVault"; Flags: postinstall nowait skipifsilent
 
 [Code]
@@ -386,6 +378,46 @@ begin
 end;
 
 { ------------------------------------------------------------------ }
+{ Démarrage de l'agent                                               }
+{ ------------------------------------------------------------------ }
+
+{ Démarre l'agent une fois les deux manifestes et le PATH en place — voir le
+  commentaire de CurStepChanged ci-dessous, qui explique pourquoi ceci n'est
+  plus une entrée [Run].
+
+  `ExecAsOriginalUser`, pas `Exec` : ce code tourne avec le jeton élevé de
+  l'installeur, et un `Exec` ordinaire lancerait donc l'agent en
+  administrateur — servant le %LOCALAPPDATA% et le tube nommé d'après le SID
+  de l'administrateur qui a validé l'invite UAC, pas ceux de l'utilisateur qui
+  installe. Ce serait le défaut que la spec §4.3
+  (docs/conception/specs/2026-09-01-installeur-exe-design.md) existe pour
+  éviter, réintroduit ici même : la fenêtre que l'entrée [Run] ci-dessus ouvre
+  tourne bien sous le compte de l'utilisateur, via `postinstall` (qui implique
+  `runasoriginaluser`), et ne trouverait donc jamais un agent démarré en
+  administrateur.
+
+  `ewNoWait` : l'agent est un processus résident, pas un outil ponctuel que
+  l'installeur devrait attendre.
+
+  Contrairement à une entrée [Run], ce code s'exécute aussi bien en
+  installation silencieuse — qui a autant besoin de son agent qu'une autre.
+
+  Un échec ici n'est pas fatal, et ne doit pas l'être : le raccourci de
+  {commonstartup} démarre l'agent à l'ouverture de session suivante de toute
+  façon. Le signaler suit donc le même principe que l'échec de lecture du
+  PATH plus haut — un message plutôt qu'un arrêt de l'installation. }
+procedure DemarrerLAgent();
+var
+  Code: Integer;
+begin
+  if not ExecAsOriginalUser(ExpandConstant('{app}\sidvault-agent.exe'), '', '',
+       SW_SHOWNORMAL, ewNoWait, Code) then
+    MsgBox('L''agent SidVault n''a pas pu être démarré immédiatement. Il le sera à la ' +
+           'prochaine ouverture de session, via son raccourci de démarrage. Le reste de ' +
+           'l''installation est en place.', mbInformation, MB_OK);
+end;
+
+{ ------------------------------------------------------------------ }
 { Points d'accroche d'Inno Setup                                     }
 { ------------------------------------------------------------------ }
 
@@ -393,15 +425,35 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then
     ArreterLAgent();
-  { `ssPostInstall` précède les entrées `[Run]` : les deux manifestes sont donc
-    écrits avant que l'agent ne soit lancé, ce qui compte pour le manifeste
-    d'empreintes — un agent démarré avant son écriture résoudrait le mode
-    développement et garderait ce mode jusqu'à son prochain démarrage. }
+  { L'ordre réel de TMainForm.Install, vérifié dans les sources d'Inno Setup
+    (jrsoftware/issrc — Projects/Src/Setup.MainForm.pas sur la branche `main`,
+    Projects/Main.pas sur `is-6_2_2`, le même ordre dans les deux) : les
+    fichiers sont copiés, puis ProcessRunEntries exécute les entrées [Run]
+    **sans** `postinstall`, puis seulement SetStep(ssPostInstall, True) est
+    appelé — et ProcessPostInstallRunEntries, qui exécute les entrées **avec**
+    `postinstall`, vient plus tard encore. `ssPostInstall` ne précède donc pas
+    les entrées [Run] : il suit celles qui n'ont pas `postinstall`, et ne
+    précède que celles qui l'ont. Le commentaire qui occupait cet endroit
+    affirmait l'inverse.
+
+    C'est pour ça que l'agent n'a plus d'entrée [Run] : une entrée sans
+    `postinstall` se serait exécutée avant ce bloc, donc avant que les deux
+    manifestes ci-dessous n'existent. `crates/sidvault-agent/src/run.rs`
+    résout le manifeste une seule fois au démarrage et le garde pour toute la
+    durée du processus : un agent lancé à ce moment-là serait resté en mode
+    développement — ou, sur une mise à jour par-dessus une installation
+    existante, avec l'ancien manifeste, dont les empreintes ne correspondent
+    plus aux binaires que [Files] vient de remplacer — jusqu'à son prochain
+    redémarrage. DemarrerLAgent() s'exécute donc depuis ce bloc, après les
+    deux manifestes et le PATH. L'entrée [Run] de la fenêtre, elle, porte
+    `postinstall` et s'exécute donc bien après ce bloc, dans
+    ProcessPostInstallRunEntries. }
   if CurStep = ssPostInstall then
   begin
     EcrireManifeste();
     EcrireManifesteEmpreintes();
     AjouterAuPath();
+    DemarrerLAgent();
   end;
 end;
 
