@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegGetValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
-    KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
+    HKEY_LOCAL_MACHINE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
 };
 
 use serde::Serialize;
@@ -64,6 +64,51 @@ pub const SOUS_CLES: [(&str, &str, &str); 2] = [
         "registre-edge",
     ),
 ];
+
+/// Ruche du registre dans laquelle une déclaration d'hôte natif peut vivre.
+///
+/// **Les deux existent, et pour de bonnes raisons.** Chrome et Edge consultent
+/// `HKEY_CURRENT_USER` puis `HKEY_LOCAL_MACHINE` : une déclaration vaut donc
+/// dans l'une comme dans l'autre. Or les deux chemins d'installation de ce
+/// projet n'écrivent pas au même endroit, et cette divergence est délibérée
+/// (spec §4.3) : l'installeur `.exe`, élevé, écrit la ruche **machine** —
+/// écrire HKCU sous élévation configurerait le compte de l'administrateur qui
+/// a validé l'invite UAC, pas celui de l'utilisateur qui installe. À
+/// l'inverse, `scripts/install.ps1` et [`reparer`] ci-dessus écrivent la ruche
+/// **utilisateur**, seule que cette fenêtre non élevée puisse toucher.
+///
+/// Un diagnostic qui ne regarderait qu'une seule des deux rapporterait « Clé
+/// absente » après une installation `.exe` parfaitement saine — et pousserait
+/// l'utilisateur à écrire la clé utilisateur que
+/// `docs/installation.md` range précisément parmi les résidus assumés.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ruche {
+    /// `HKEY_CURRENT_USER` : `install.ps1`, et la réparation de cette fenêtre.
+    Utilisateur,
+    /// `HKEY_LOCAL_MACHINE` : l'installeur `.exe`.
+    Machine,
+}
+
+impl Ruche {
+    fn racine(self) -> HKEY {
+        match self {
+            Self::Utilisateur => HKEY_CURRENT_USER,
+            Self::Machine => HKEY_LOCAL_MACHINE,
+        }
+    }
+
+    /// Nom de la ruche, tel qu'un constat du diagnostic l'affiche.
+    ///
+    /// Le sigle accompagne les mots : c'est lui qu'on tape dans `regedit` pour
+    /// vérifier soi-même, et le propos du diagnostic est de rendre ce
+    /// contrôle inutile sans le rendre impossible.
+    pub(crate) fn libelle(self) -> &'static str {
+        match self {
+            Self::Utilisateur => "ruche utilisateur (HKCU)",
+            Self::Machine => "ruche machine (HKLM), celle de l'installeur .exe",
+        }
+    }
+}
 
 /// Ce qu'une réparation a réellement obtenu, clé par clé.
 ///
@@ -209,13 +254,18 @@ fn ecrire_valeur(handle: HKEY, valeur: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Relit la valeur par défaut de `sous_cle` sous `HKEY_CURRENT_USER`.
+/// Relit la valeur par défaut de `sous_cle` dans la ruche demandée.
 ///
 /// Une clé absente rend une erreur de nature `NotFound` (le code Win32
 /// `ERROR_FILE_NOT_FOUND` s'y traduit directement) : `crate::diagnostic` s'en
 /// sert pour distinguer « la clé n'existe pas du tout » de « la clé existe
-/// mais est illisible pour une autre raison ».
-pub(crate) fn lire_valeur_par_defaut_hkcu(sous_cle: &str) -> io::Result<String> {
+/// mais est illisible pour une autre raison », et pour enchaîner sur la
+/// seconde ruche quand la première ne l'a pas.
+///
+/// La lecture porte sur les deux ruches, là où l'écriture de [`reparer`] ne
+/// touche que celle de l'utilisateur : voir [`Ruche`] pour la raison de cette
+/// asymétrie, qui est un choix et non un oubli.
+pub(crate) fn lire_valeur_par_defaut(ruche: Ruche, sous_cle: &str) -> io::Result<String> {
     const LARGEUR: usize = std::mem::size_of::<u16>();
     let sous_cle_w = wide_null(sous_cle);
     let mut tampon = vec![0u16; 512];
@@ -227,7 +277,7 @@ pub(crate) fn lire_valeur_par_defaut_hkcu(sous_cle: &str) -> io::Result<String> 
         // portant leur capacité en octets en entrée.
         let statut = unsafe {
             RegGetValueW(
-                HKEY_CURRENT_USER,
+                ruche.racine(),
                 sous_cle_w.as_ptr(),
                 std::ptr::null(),
                 RRF_RT_REG_SZ,
@@ -277,7 +327,7 @@ mod tests {
     fn ecrire_puis_relire_rend_la_meme_valeur() {
         let attendu = r"C:\ou\que\ce\soit\ch.sidvault.proxy.json";
         ecrire_valeur_par_defaut_hkcu(SOUS_CLE_TEST, attendu).expect("écriture");
-        let lu = lire_valeur_par_defaut_hkcu(SOUS_CLE_TEST).expect("lecture");
+        let lu = lire_valeur_par_defaut(Ruche::Utilisateur, SOUS_CLE_TEST).expect("lecture");
         assert_eq!(lu, attendu);
 
         let racine_w = wide_null(RACINE_TEST);
@@ -297,10 +347,37 @@ mod tests {
     }
 
     #[test]
-    fn lire_une_cle_absente_rend_notfound() {
-        let erreur =
-            lire_valeur_par_defaut_hkcu(r"Software\SidVaultTestReparation\cle-qui-n-existe-pas")
-                .expect_err("cette clé n'a jamais été créée");
-        assert_eq!(erreur.kind(), io::ErrorKind::NotFound);
+    fn lire_une_cle_absente_rend_notfound_dans_les_deux_ruches() {
+        // `NotFound` est ce qui fait enchaîner `crate::diagnostic` de la ruche
+        // utilisateur vers la ruche machine : si la lecture d'une clé absente
+        // rendait un autre genre d'erreur, le diagnostic s'arrêterait sur la
+        // première ruche et rapporterait « clé illisible » là où il n'y a
+        // qu'une clé posée ailleurs.
+        //
+        // La ruche machine est **lue** sans élévation, ce que ce test
+        // établit accessoirement : la lecture de HKLM n'exige aucun droit
+        // particulier, seule son écriture en demanderait — d'où le fait que
+        // cette fenêtre non élevée puisse constater la clé de l'installeur
+        // `.exe` sans pouvoir l'écrire.
+        for ruche in [Ruche::Utilisateur, Ruche::Machine] {
+            let erreur = lire_valeur_par_defaut(
+                ruche,
+                r"Software\SidVaultTestReparation\cle-qui-n-existe-pas",
+            )
+            .expect_err("cette clé n'a jamais été créée");
+            assert_eq!(erreur.kind(), io::ErrorKind::NotFound, "{ruche:?}");
+        }
+    }
+
+    #[test]
+    fn les_deux_ruches_se_nomment_distinctement() {
+        // Le libellé sert à dire *où* la clé a été trouvée : deux libellés
+        // identiques rendraient le constat inutile, et c'est précisément
+        // l'information qui manquait au diagnostic.
+        assert_ne!(
+            Ruche::Utilisateur.libelle(),
+            Ruche::Machine.libelle(),
+            "un constat doit dire dans quelle ruche il a trouvé la clé"
+        );
     }
 }

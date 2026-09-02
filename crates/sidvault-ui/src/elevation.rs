@@ -105,11 +105,23 @@ pub fn lancer_eleve(executable: &Path, arguments: &str) -> std::io::Result<Lance
     let mut code: u32 = 0;
     // SAFETY: même handle, toujours ouvert ; `code` est un pointeur valide.
     let lu = unsafe { GetExitCodeProcess(info.hProcess, &mut code) };
+
+    // **L'erreur se capture avant de fermer le handle.** Un `CloseHandle` qui
+    // réussit écrase le dernier code d'erreur du thread : lue après lui,
+    // `last_os_error()` rendait « L'opération a réussi », présenté comme un
+    // échec. Une panne rare, mais dont le message rendait le diagnostic
+    // impossible — ce qui est pire que la panne.
+    let echec_attente = if attente != WAIT_OBJECT_0 || lu == 0 {
+        Some(std::io::Error::last_os_error())
+    } else {
+        None
+    };
+
     // SAFETY: le handle a été obtenu ci-dessus et n'est fermé qu'ici.
     unsafe { CloseHandle(info.hProcess) };
 
-    if attente != WAIT_OBJECT_0 || lu == 0 {
-        return Err(std::io::Error::last_os_error());
+    if let Some(erreur) = echec_attente {
+        return Err(erreur);
     }
     if code == 0 {
         Ok(LancementEleve::Reussi)

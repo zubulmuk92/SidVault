@@ -138,6 +138,20 @@ fn lire_origines_manifeste(chemin: &Path) -> Option<Vec<String>> {
 /// Un constat par navigateur : la clé existe-t-elle, et pointe-t-elle vers
 /// le manifeste réellement installé ici ?
 ///
+/// **Les deux ruches sont consultées, dans l'ordre où Chromium les lit** :
+/// `HKEY_CURRENT_USER` d'abord, puis `HKEY_LOCAL_MACHINE`. Ne regarder que la
+/// première faisait rapporter « Clé absente » pour les deux navigateurs après
+/// une installation `.exe` parfaitement saine — l'installeur élevé n'écrit
+/// que la ruche machine, et c'est le bon choix (`crate::registre::Ruche`
+/// explique pourquoi). Le constat était donc faux, et il poussait à écrire la
+/// clé utilisateur que `docs/installation.md` range parmi les résidus
+/// assumés. Il compte d'autant plus que la spec §4.6 fait relancer ce
+/// diagnostic juste après une déclaration réussie, pour qu'il n'existe qu'une
+/// seule source de vérité sur l'état de l'installation.
+///
+/// Chaque constat **dit dans quelle ruche** la clé a été trouvée : sans cela,
+/// deux postes au comportement différent rendraient le même texte.
+///
 /// `manifeste` vaut `None` quand le chemin attendu n'a pas pu être établi.
 /// Le constat reste utile — clé absente, illisible, ou cible inexistante se
 /// disent toujours — seule la comparaison au manifeste est alors omise plutôt
@@ -150,15 +164,29 @@ fn verifier_cle_navigateur(
 ) -> Constat {
     let libelle = format!("Registre {navigateur}");
 
-    let valeur = match registre::lire_valeur_par_defaut_hkcu(sous_cle) {
-        Ok(v) => v,
+    // La ruche utilisateur d'abord, parce que c'est celle que Chromium
+    // consulte en premier : une clé qui y figure est celle qui décidera, même
+    // si la ruche machine en porte une autre. On ne bascule donc sur la ruche
+    // machine que si la première n'a pas de clé du tout — pas si elle en a une
+    // qui pose problème, cas où c'est bien ce problème-là qu'il faut dire.
+    let lecture = match registre::lire_valeur_par_defaut(registre::Ruche::Utilisateur, sous_cle) {
+        Err(erreur) if erreur.kind() == std::io::ErrorKind::NotFound => {
+            registre::lire_valeur_par_defaut(registre::Ruche::Machine, sous_cle)
+                .map(|valeur| (valeur, registre::Ruche::Machine))
+        }
+        autre => autre.map(|valeur| (valeur, registre::Ruche::Utilisateur)),
+    };
+
+    let (valeur, ruche) = match lecture {
+        Ok(trouve) => trouve,
         Err(erreur) if erreur.kind() == std::io::ErrorKind::NotFound => {
             return constat(
                 id,
                 &libelle,
                 false,
-                "Clé absente : ce navigateur ne trouvera pas le relais. \
-                 Corrigez avec le bouton « Réparer la connexion navigateur » ci-dessous.",
+                "Clé absente des deux ruches, utilisateur (HKCU) comme machine (HKLM) : ce \
+                 navigateur ne trouvera pas le relais. Corrigez avec le bouton « Réparer la \
+                 connexion navigateur » ci-dessous.",
             );
         }
         Err(erreur) if erreur.raw_os_error() == Some(ERROR_UNSUPPORTED_TYPE as i32) => {
@@ -185,8 +213,9 @@ fn verifier_cle_navigateur(
             &libelle,
             false,
             format!(
-                "La clé pointe vers {valeur}, mais le manifeste attendu n'a pas pu être \
-                 localisé (voir le constat ci-dessus) : impossible de dire si c'est le bon."
+                "La clé pointe vers {valeur} — {}, mais le manifeste attendu n'a pas pu être \
+                 localisé (voir le constat ci-dessus) : impossible de dire si c'est le bon.",
+                ruche.libelle()
             ),
         );
     };
@@ -196,8 +225,9 @@ fn verifier_cle_navigateur(
             &libelle,
             false,
             format!(
-                "La clé pointe vers {valeur}, pas vers le manifeste installé ici \
+                "La clé pointe vers {valeur} — {}, pas vers le manifeste installé ici \
                  ({}). Corrigez avec « Réparer la connexion navigateur ».",
+                ruche.libelle(),
                 manifeste.display()
             ),
         );
@@ -207,11 +237,19 @@ fn verifier_cle_navigateur(
             id,
             &libelle,
             false,
-            format!("La clé pointe vers {valeur}, mais ce fichier n'existe pas."),
+            format!(
+                "La clé pointe vers {valeur} — {}, mais ce fichier n'existe pas.",
+                ruche.libelle()
+            ),
         );
     }
 
-    constat(id, &libelle, true, format!("Pointe vers {valeur}"))
+    constat(
+        id,
+        &libelle,
+        true,
+        format!("Pointe vers {valeur} — {}", ruche.libelle()),
+    )
 }
 
 /// Deux chemins désignent-ils le même fichier, sans dépendre d'une casse ou
