@@ -88,9 +88,16 @@ machine où vous n'êtes pas vous-même administrateur, l'installation
 configurerait alors le mauvais compte, silencieusement. Les emplacements
 machine évitent ce piège.
 
-À la fin, l'installeur propose d'ouvrir SidVault. La fenêtre démarre à vide :
-aucun coffre n'est créé par l'installation elle-même. C'est `sidvault init`,
-sur votre décision, qui en crée un — voir plus bas « Où vivent vos données ».
+À la fin, l'installeur **démarre l'agent**, puis propose d'ouvrir SidVault.
+L'agent est lancé sous **votre** compte, pas sous celui de l'administrateur
+dont vous avez éventuellement saisi les identifiants à l'invite UAC : son tube
+et son coffre sont nommés d'après votre session, et un agent lancé sous un
+autre compte serait introuvable pour la fenêtre. Le raccourci du dossier
+Démarrage, lui, prend le relais aux ouvertures de session suivantes.
+
+La fenêtre s'ouvre donc sur un agent joignable, mais **sans coffre** : aucun
+coffre n'est créé par l'installation elle-même. C'est `sidvault init`, sur
+votre décision, qui en crée un — voir plus bas « Où vivent vos données ».
 
 ### Ce que l'installation change sur la machine
 
@@ -101,6 +108,7 @@ sur votre décision, qui en crée un — voir plus bas « Où vivent vos donnée
 | Raccourci de démarrage de l'agent | dossier **Démarrage commun**, pas le vôtre |
 | Clés de native messaging | `HKLM\Software\Google\Chrome\NativeMessagingHosts\ch.sidvault.proxy` et l'équivalent Edge |
 | Manifeste d'hôte natif | `%ProgramFiles%\SidVault\ch.sidvault.proxy.json`, liste d'autorisation **vide** |
+| Manifeste d'empreintes des clients | `%ProgramFiles%\SidVault\clients.manifest.toml` |
 
 Le raccourci commun n'est pas une approximation : le tube de l'agent est nommé
 d'après le SID de l'utilisateur qui ouvre une session, et le coffre vit dans
@@ -111,6 +119,15 @@ voulue, pas un raccourci grossier posé pour tout le monde par erreur.
 Le manifeste part avec une liste d'autorisation vide : tant qu'aucune
 extension n'a été déclarée, le relais refuse tout appel. C'est la direction
 sûre — une liste permissive laisserait passer n'importe quelle extension.
+
+Le manifeste d'empreintes, lui, est ce qui fait tourner l'agent installé en
+**mode installé** : il porte l'empreinte SHA-256 de chacun des trois clients
+tels qu'ils viennent d'être copiés, et l'agent n'accepte de connexion que
+d'un binaire dont l'empreinte y figure. Sans ce fichier, l'agent
+reconstruirait sa liste en balayant son répertoire à chaque démarrage, ce qui
+ne défend contre personne — et la fenêtre vous le dirait en ces termes sur son
+écran d'accueil. Les ACL de `%ProgramFiles%` sont ce qui protège ce fichier ;
+c'est la même raison qui interdit de choisir le répertoire d'installation.
 
 **Jamais touché : `%LOCALAPPDATA%\SidVault`.** L'installeur ne crée pas de
 coffre, ne le lit pas, ne le déplace pas.
@@ -332,8 +349,12 @@ Pour le voir (chemin de l'installeur `.exe` — le dossier commun à tous les
 comptes) :
 
 ```powershell
-explorer.exe shell:common startup
+explorer.exe "shell:common startup"
 ```
+
+Les guillemets comptent : le dossier s'appelle `Common Startup`, avec une
+espace. Sans eux, PowerShell passe deux arguments à `explorer.exe`, qui
+n'ouvre alors pas ce dossier.
 
 Le supprimer suffit à désactiver le démarrage automatique ; le reste de
 l'installation continue de fonctionner, au prix du mot de passe maître
@@ -355,7 +376,8 @@ L'identifiant de l'application (`AppId` dans `packaging/sidvault.iss`) est
 stable d'une version à l'autre : Windows reconnaît une installation
 existante et met à jour en place plutôt que d'en créer une seconde.
 L'installeur arrête l'agent en cours avant de remplacer les fichiers, comme
-à l'installation initiale.
+à l'installation initiale, et le relance à la fin — verrouillé, comme à
+chaque démarrage : le mot de passe maître est redemandé.
 
 **Chemin des sources** : reconstruire et relancer le même script, depuis un
 PowerShell élevé comme à la première installation :
@@ -396,7 +418,12 @@ Droits administrateur requis pour l'emplacement par défaut
 Dans les deux cas, le désinstalleur arrête l'agent, supprime le raccourci de
 démarrage, retire les clés de registre qui déclarent le relais auprès de
 Chrome et d'Edge, retire l'entrée du `PATH` et efface le répertoire
-d'installation — y compris le manifeste d'hôte natif qu'il contient.
+d'installation — y compris le manifeste d'hôte natif et le manifeste
+d'empreintes des clients qu'il contient. Ces deux fichiers ne sont pas
+« installés » au sens d'Inno Setup, qui ne les connaît donc pas : le
+désinstalleur les supprime explicitement. Un manifeste d'empreintes laissé
+derrière lui décrirait des binaires disparus et ferait refuser tous ses
+clients à un agent réinstallé plus tard au même endroit.
 
 **Ce qu'aucun des deux ne peut défaire pour vous** : l'extension reste
 chargée dans votre navigateur. Retirez-la depuis `chrome://extensions` ou

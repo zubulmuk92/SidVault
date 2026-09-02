@@ -113,6 +113,24 @@ Name: "{group}\SidVault"; Filename: "{app}\sidvault-ui.exe"
 Name: "{commonstartup}\SidVault Agent"; Filename: "{app}\sidvault-agent.exe"
 
 [Run]
+; L'agent d'abord, sans quoi la fenêtre qui s'ouvre juste après afficherait
+; « Aucun agent SidVault n'écoute ». Le raccourci de {commonstartup} ne prend
+; effet qu'à l'ouverture de session **suivante** : rien ne démarrait l'agent
+; pour la session en cours.
+;
+; `runasoriginaluser` n'est pas facultatif ici. Une entrée [Run] sans
+; `postinstall` hérite du jeton élevé, et un agent lancé en administrateur
+; servirait le %LOCALAPPDATA% et le tube nommé d'après le SID de
+; l'administrateur — pas ceux de l'utilisateur qui installe. Ce serait le
+; défaut de la spec §4.3 réintroduit à un nouvel endroit : la fenêtre, elle,
+; tourne bien sous le compte de l'utilisateur et ne trouverait donc jamais cet
+; agent. L'entrée de la fenêtre ci-dessous n'a pas besoin du drapeau parce que
+; `postinstall` l'implique déjà.
+;
+; Pas de `skipifsilent` : une installation silencieuse a autant besoin de son
+; agent qu'une autre. Pas de `Description` non plus — ce champ ne sert qu'aux
+; entrées `postinstall`, qui s'affichent en case à cocher sur la dernière page.
+Filename: "{app}\sidvault-agent.exe"; Flags: nowait runasoriginaluser
 Filename: "{app}\sidvault-ui.exe"; Description: "Ouvrir SidVault"; Flags: postinstall nowait skipifsilent
 
 [Code]
