@@ -10,13 +10,36 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  # Comme `ci.yml` : ce job rejoue les mêmes vérifications que la CI, sur le
-  # même commit, et doit donc réagir aux mêmes avertissements du compilateur.
-  # `cargo clippy -- -D warnings` seul ne couvre pas les lints de `rustc`
-  # déclenchés uniquement par `cargo build`/`cargo test` ; sans ce réglage, un
-  # tel avertissement pourrait glisser dans un artefact publié alors qu'il
-  # aurait fait échouer `ci.yml`.
-  RUSTFLAGS: "-D warnings"
+  # Deux propriétés dans une seule variable, et elles doivent y tenir
+  # **ensemble**.
+  #
+  # `-D warnings`, comme `ci.yml` : ce job rejoue les mêmes vérifications que
+  # la CI, sur le même commit, et doit donc réagir aux mêmes avertissements du
+  # compilateur. `cargo clippy -- -D warnings` seul ne couvre pas les lints de
+  # `rustc` déclenchés uniquement par `cargo build`/`cargo test` ; sans ce
+  # réglage, un tel avertissement pourrait glisser dans un artefact publié
+  # alors qu'il aurait fait échouer `ci.yml`.
+  #
+  # `-C link-arg=/Brepro` n'est **pas** une recopie décorative de
+  # `.cargo/config.toml` : les sources de drapeaux de cargo sont
+  # **mutuellement exclusives**, consultées dans l'ordre
+  # `CARGO_ENCODED_RUSTFLAGS`, `RUSTFLAGS`, `target.<triple>.rustflags`,
+  # `build.rustflags` — la première trouvée gagne, les suivantes sont
+  # ignorées. Poser `RUSTFLAGS` sans le drapeau du lieur effaçait donc
+  # `/Brepro` pour tout ce job, `cargo build --release` compris : les binaires
+  # publiés étaient liés avec un horodatage PE et un GUID de PDB tirés au
+  # hasard, pendant que les notes de release et `docs/reproducible-builds.md`
+  # invitent à recompiler depuis le tag et à comparer les empreintes. Le
+  # premier vérificateur en aurait conclu que la release ne correspond pas à
+  # ses sources — précisément l'issue que la spec §4.8 nomme comme la seule à
+  # ne pas produire.
+  #
+  # Étendre `RUSTFLAGS` plutôt que le retirer : ainsi les deux propriétés
+  # valent pour **toutes** les invocations de cargo du job, sans qu'un `env:`
+  # d'étape oublié quelque part n'en perde une. Le prix est cette recopie, que
+  # `crates/sidvault-ui/tests/accord_reproductibilite.rs` garde d'accord avec
+  # `.cargo/config.toml`.
+  RUSTFLAGS: "-D warnings -C link-arg=/Brepro"
 
 permissions:
   contents: write

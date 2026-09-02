@@ -10,11 +10,26 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Volontairement sans `-C link-arg=/Brepro` : ce réglage s'applique à tout
+  # le workflow, jobs Linux compris, et `/Brepro` est un drapeau du lieur MSVC
+  # que le lieur GNU de `fuzz-smoke` refuserait. Le seul job qui construit le
+  # workspace sous Windows le rajoute dans son propre `env` — voir ci-dessous.
   RUSTFLAGS: "-D warnings"
 
 jobs:
   test:
     runs-on: windows-latest
+    # Un `env:` de job **remplace** celui du workflow pour les variables qu'il
+    # nomme, et il doit ici porter les deux drapeaux à la fois : les sources de
+    # drapeaux de cargo sont mutuellement exclusives, donc un `RUSTFLAGS` posé
+    # masque entièrement `target.x86_64-pc-windows-msvc.rustflags` de
+    # `.cargo/config.toml`. Sans cette ligne, le workspace n'avait jamais été
+    # construit avec `/Brepro` en CI : le réglage dont dépend
+    # `docs/reproducible-builds.md` n'était exercé nulle part avant la
+    # release. Ce job ne publie rien — c'est justement pourquoi il est le bon
+    # endroit pour éprouver le drapeau avant qu'un tag n'en dépende.
+    env:
+      RUSTFLAGS: "-D warnings -C link-arg=/Brepro"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97
