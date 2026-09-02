@@ -105,6 +105,53 @@ fn release_yml_ne_peut_pas_poser_rustflags_sans_brepro() {
     }
 }
 
+/// `CARGO_ENCODED_RUSTFLAGS` n'apparaît dans aucun des deux workflows sous
+/// forme d'une affectation `env:` réelle.
+///
+/// Elle passe **avant** `RUSTFLAGS` dans l'ordre de préséance des sources de
+/// drapeaux de cargo (voir le commentaire de tête de ce fichier) : un
+/// workflow qui la poserait — même sans toucher à `RUSTFLAGS` — masquerait
+/// silencieusement `/Brepro` de la même façon, sans qu'aucun des tests
+/// ci-dessus ou ci-dessous ne le remarque, puisqu'ils ne lisent que
+/// `RUSTFLAGS:`. Le défaut que ce fichier existe pour rendre impossible se
+/// rouvrirait alors par une porte que ces tests ne surveillent pas.
+///
+/// Une simple recherche de sous-chaîne se serait trompée de cible : le
+/// commentaire de tête de `release.yml` **nomme** `CARGO_ENCODED_RUSTFLAGS`
+/// entre apostrophes inverses, précisément pour expliquer cet ordre de
+/// préséance — le nommer en prose est ce qui permet à un futur lecteur de
+/// comprendre pourquoi la variable ne doit pas apparaître ailleurs. Ce qui
+/// est interdit est donc la clé YAML d'une affectation `env:`, en début de
+/// ligne (au recul près), et non le mot lui-même.
+fn aucun_workflow_ne_pose(nom_variable: &str, chemin_relatif: &[&str]) {
+    let source = lire_fichier_du_depot(chemin_relatif);
+    let prefixe = format!("{nom_variable}:");
+    assert!(
+        !source
+            .lines()
+            .any(|ligne| ligne.trim_start().starts_with(&prefixe)),
+        "{} pose {nom_variable} : cette variable est consultée avant RUSTFLAGS par cargo et \
+         masquerait /Brepro même si RUSTFLAGS reste correct",
+        chemin_relatif.join("/")
+    );
+}
+
+#[test]
+fn release_yml_ne_pose_pas_cargo_encoded_rustflags() {
+    aucun_workflow_ne_pose(
+        "CARGO_ENCODED_RUSTFLAGS",
+        &[".github", "workflows", "release.yml"],
+    );
+}
+
+#[test]
+fn ci_yml_ne_pose_pas_cargo_encoded_rustflags() {
+    aucun_workflow_ne_pose(
+        "CARGO_ENCODED_RUSTFLAGS",
+        &[".github", "workflows", "ci.yml"],
+    );
+}
+
 #[test]
 fn ci_yml_construit_le_workspace_avec_brepro() {
     // `ci.yml` ne publie rien, donc aucun artefact n'y était faux — mais le

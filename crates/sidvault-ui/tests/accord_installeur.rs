@@ -133,6 +133,39 @@ const CLIENTS_INSTALLES: [(&str, &str); 3] = [
     ("sidvault-proxy.exe", "browser"),
 ];
 
+/// Repère chaque paire nom/classe telle qu'`EcrireManifesteEmpreintes` les
+/// déclare dans `packaging/sidvault.iss` — une ligne par client, de la forme
+/// `Noms[i] := 'nom';  Classes[i] := 'classe';` — et les renvoie **dans
+/// l'ordre du fichier**.
+///
+/// L'ordre est ce qui fait la différence avec un simple `contains` sur
+/// chaque nom et chaque classe pris séparément : un script qui associerait
+/// `sidvault.exe` à `browser` et `sidvault-proxy.exe` à `terminal` verrait
+/// chaque nom et chaque classe présents *quelque part* dans le fichier, sans
+/// qu'aucun ne le soit au bon endroit. `ClientManifest::load_installed`
+/// (crates/sidvault-agent/src/manifest.rs) rejette pourtant le manifeste en
+/// bloc sur une seule classe qui ne correspond pas au nom qu'elle accompagne
+/// — c'est cette correspondance-là qu'il faut vérifier, pas la simple
+/// présence des littéraux.
+fn paires_nom_classe_de_l_installeur(source: &str) -> Vec<(String, String)> {
+    source
+        .lines()
+        .filter(|ligne| ligne.contains("Noms[") && ligne.contains("Classes["))
+        .filter_map(|ligne| {
+            // "Noms[i] := 'nom';       Classes[i] := 'classe';" se découpe en
+            // cinq morceaux par l'apostrophe : texte, nom, texte, classe,
+            // texte. Les indices 1 et 3 sont donc le nom puis la classe,
+            // dans l'ordre où le script les écrit.
+            let parties: Vec<&str> = ligne.split('\'').collect();
+            if parties.len() >= 4 {
+                Some((parties[1].to_owned(), parties[3].to_owned()))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 #[test]
 fn l_installeur_ecrit_le_manifeste_d_empreintes_des_clients() {
     // Sans ce fichier, `sidvault_agent::manifest::resolve` retombe en mode
@@ -158,13 +191,20 @@ fn l_installeur_ecrit_le_manifeste_d_empreintes_des_clients() {
              ClientManifest::load_installed valide : « {champ}… » attendu"
         );
     }
-    for (nom, classe) in CLIENTS_INSTALLES {
-        assert!(
-            source.contains(nom) && source.contains(classe),
-            "packaging/sidvault.iss ne décrit pas {nom} en classe {classe} : une entrée absente \
-             ou d'une autre classe fait rejeter le manifeste entier au démarrage de l'agent"
-        );
-    }
+    // La *pairing* compte, pas seulement la présence de chaque nom et de
+    // chaque classe : voir la documentation de `paires_nom_classe_de_l_installeur`.
+    let paires = paires_nom_classe_de_l_installeur(&source);
+    let attendu: Vec<(String, String)> = CLIENTS_INSTALLES
+        .iter()
+        .map(|(nom, classe)| (nom.to_string(), classe.to_string()))
+        .collect();
+    assert_eq!(
+        paires, attendu,
+        "packaging/sidvault.iss n'associe pas nom et classe dans l'ordre attendu {attendu:?} : \
+         une classe échangée entre deux clients passerait ce test si seule la présence des \
+         littéraux était vérifiée, alors que ClientManifest::load_installed rejette le \
+         manifeste entier dès qu'une classe ne correspond pas au nom qu'elle accompagne"
+    );
     // La casse n'est pas un détail : `load_installed` refuse une empreinte
     // portant une seule majuscule, et la casse rendue par `GetSHA256OfFile`
     // n'est pas une propriété que ce projet contrôle.
