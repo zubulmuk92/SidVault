@@ -67,6 +67,13 @@ body {
   -webkit-font-smoothing: antialiased;
   user-select: none;
   width: 360px;
+  /*
+   * La barre de défilement par défaut de Chrome est claire, et tranchait sur
+   * le fond sombre dès que la liste d'entrées dépassait la hauteur de la
+   * fenêtre — le seul élément de la fenêtre qui ne suivait pas le thème.
+   */
+  scrollbar-width: thin;
+  scrollbar-color: var(--trait-fort) transparent;
 }
 
 button {
@@ -217,7 +224,56 @@ button:disabled {
   display: flex;
   gap: 8px;
   margin-bottom: 6px;
-  padding: 8px 10px;
+  padding: 8px 10px 8px 11px;
+  position: relative;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+/*
+ * Le même liseré d'accent que le panneau injecté dans les pages
+ * (`../contenu/theme-sidvault.js`). Les deux surfaces montrent la même liste
+ * d'entrées : les faire réagir différemment au survol donnerait deux produits
+ * là où il n'y en a qu'un.
+ *
+ * En `::before` plutôt qu'en `border-left`, pour la même raison que là-bas : la
+ * largeur de la ligne ne doit pas bouger d'un pixel au passage de la souris.
+ */
+.candidat::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 50%;
+  width: 2px;
+  height: 0;
+  border-radius: 2px;
+  background: var(--accent);
+  transform: translateY(-50%);
+  transition: height 140ms ease;
+}
+
+.candidat:hover {
+  background: var(--fond-creux);
+  border-color: var(--trait-fort);
+}
+
+.candidat:hover::before {
+  height: calc(100% - 16px);
+}
+
+/*
+ * Les voisines sont montrées pour être lues, pas pour être remplies. Elles
+ * gardent donc leur bordure tiretée et ne prennent pas le liseré d'accent :
+ * réagir comme une ligne remplissable serait leur promettre ce que SidVault
+ * refuse justement de faire.
+ */
+.sobre .candidat:hover {
+  background: transparent;
+}
+
+.sobre .candidat:hover::before {
+  height: 0;
 }
 
 .candidat-texte {
@@ -276,10 +332,28 @@ button:disabled {
 }
 
 .voisines summary {
+  border-radius: 6px;
   color: var(--texte-doux);
   cursor: pointer;
   font-size: 12px;
   margin-bottom: 6px;
+  padding: 2px 4px;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.voisines summary:hover {
+  background: var(--fond-creux);
+  color: var(--texte);
+}
+
+/*
+ * `summary` est un élément focalisable, et il ne portait aucune marque de
+ * focus : au clavier, le seul repli entre les boutons de la liste et le pied
+ * de fenêtre était invisible.
+ */
+.voisines summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 /* ---------- Pied ---------- */
