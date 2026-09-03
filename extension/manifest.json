@@ -49,6 +49,7 @@
         "src/contenu/modele-champs.js",
         "src/contenu/generateur-mdp.js",
         "src/contenu/marque-sidvault.js",
+        "src/contenu/theme-sidvault.js",
         "src/contenu/contenu.js"
       ],
       "all_frames": true,

@@ -185,6 +185,7 @@ describe("manifeste", () => {
       ["src/contenu/modele-champs.js", "src/contenu/contenu.js"],
       ["src/contenu/generateur-mdp.js", "src/contenu/contenu.js"],
       ["src/contenu/marque-sidvault.js", "src/contenu/contenu.js"],
+      ["src/contenu/theme-sidvault.js", "src/contenu/contenu.js"],
     ]) {
       const rangAvant = scripts.indexOf(avant);
       const rangApres = scripts.indexOf(apres);

@@ -571,8 +571,10 @@
     const hote = document.createElement("div");
     styler(hote, { all: "initial", position: "static" });
     const racine = hote.attachShadow({ mode: "closed" });
+    habiller(racine);
 
     const boite = document.createElement("div");
+    boite.className = "sv-invite";
     styler(boite, {
       position: "fixed",
       top: "16px",
@@ -592,22 +594,33 @@
     });
 
     const titre = document.createElement("div");
+    titre.className = "sv-invite-titre";
     titre.textContent = "Mot de passe fort suggéré";
     styler(titre, { "font-weight": "600", "font-size": "15px", "margin-bottom": "8px" });
 
     const zoneValeur = document.createElement("div");
+    zoneValeur.className = "sv-invite-valeur";
     styler(zoneValeur, {
       background: c.creux,
       border: `1px solid ${c.trait}`,
       "border-radius": "7px",
-      padding: "7px 9px",
+      padding: "8px 10px",
       "margin-bottom": "12px",
       "word-break": "break-all",
-      font: '13px/1.4 ui-monospace, "Cascadia Code", "Segoe UI Mono", monospace',
+      // Un mot de passe se relit caractère par caractère. Un chasse fixe et un
+      // peu d'interlettrage rendent la différence entre `l`, `1` et `I`
+      // lisible sans avoir à la deviner.
+      "letter-spacing": "0.02em",
+      font: `13px/1.5 ${POLICE_MONO}`,
     });
 
     const actions = document.createElement("div");
-    styler(actions, { display: "flex", gap: "8px" });
+    // `wrap` plutôt qu'un débordement : trois boutons de largeur variable ne
+    // tiennent pas toujours sur une invite de 310 px, et « Pas maintenant » se
+    // brisait alors en deux lignes **à l'intérieur** du bouton. Le `nowrap` de
+    // `bouton()` garde chaque libellé entier ; celui-ci laisse le dernier
+    // bouton passer dessous quand il le faut, ce qui reste lisible.
+    styler(actions, { display: "flex", "flex-wrap": "wrap", gap: "8px" });
 
     const boutonUtiliser = bouton("Utiliser", c, true);
     const boutonRegenerer = bouton("Régénérer", c, false);
@@ -882,9 +895,11 @@
     hote.setAttribute("data-sidvault-role", "remplissage-rapide");
     styler(hote, { all: "initial", position: "fixed", "z-index": "2147483647" });
     const racine = hote.attachShadow({ mode: "closed" });
+    habiller(racine);
 
     const bouton = document.createElement("button");
     bouton.type = "button";
+    bouton.className = "sv-icone";
     bouton.title = "Remplir avec SidVault";
     bouton.setAttribute("aria-label", "Remplir avec SidVault");
     styler(bouton, {
@@ -896,6 +911,7 @@
       height: "100%",
       cursor: "pointer",
       "border-radius": "6px",
+      transition: "transform 110ms ease, box-shadow 110ms ease",
     });
     poserLaMarque(bouton, c);
     bouton.addEventListener("click", (evenement) => {
@@ -931,18 +947,20 @@
       "max-width": "calc(100vw - 16px)",
     });
     const racine = hote.attachShadow({ mode: "closed" });
+    habiller(racine);
 
     const corps = document.createElement("div");
+    corps.className = "sv-panneau";
     styler(corps, {
       background: c.fond,
       color: c.texte,
       border: `1px solid ${c.trait}`,
       "border-radius": "12px",
       "box-shadow": "0 1px 2px rgba(0,0,0,.2), 0 10px 30px rgba(0,0,0,.25)",
-      padding: "6px",
-      font: '13px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif',
+      padding: "5px",
+      font: `13px/1.45 ${POLICE}`,
       "box-sizing": "border-box",
-      "max-height": "260px",
+      "max-height": "268px",
       "overflow-y": "auto",
     });
     racine.append(corps);
@@ -951,8 +969,9 @@
 
   function ligneMessage(texte) {
     const ligne = document.createElement("div");
+    ligne.className = "sv-message";
     ligne.textContent = texte;
-    styler(ligne, { padding: "10px 8px", color: palette().doux, "font-size": "12.5px" });
+    styler(ligne, { padding: "10px 9px", color: palette().doux, "font-size": "12.5px" });
     return ligne;
   }
 
@@ -960,6 +979,7 @@
     const c = palette();
     const b = document.createElement("button");
     b.type = "button";
+    b.className = principal ? "sv-bouton sv-bouton--principal" : "sv-bouton";
     b.textContent = texte;
     styler(b, {
       all: "initial",
@@ -970,10 +990,25 @@
       cursor: "pointer",
       "border-radius": "8px",
       padding: "9px 10px",
-      "font-size": "13px",
+      // `all: initial` remet la police à celle par défaut du navigateur — un
+      // romain à empattements, sur un panneau dont le corps déclare pourtant
+      // Segoe UI. Les lignes du panneau s'affichaient donc dans une autre
+      // police que le reste de l'extension, sans que personne l'ait choisi.
+      // La déclarer ici est la seule façon de la récupérer après ce `initial`.
+      font: `13px/1.45 ${POLICE}`,
       "font-weight": principal ? "600" : "400",
       color: principal ? c.accentTexte : c.texte,
-      background: principal ? c.accent : "transparent",
+      // La transition est un réglage statique, pas un état : elle a sa place
+      // ici. La poser dans la feuille serait inutile — `all: initial`
+      // ci-dessus met `transition-property` à `all` avec une durée nulle, et
+      // cette déclaration en ligne l'emporterait sur la feuille.
+      transition: "background-color 110ms ease, box-shadow 110ms ease, filter 110ms ease",
+      // Le fond n'est posé que pour le bouton principal. Un `transparent` en
+      // ligne sur les autres serait une déclaration **plus forte** que la
+      // règle `:hover` de la feuille, qui ne prendrait donc jamais — sans rien
+      // signaler. `all: initial` rend déjà le fond transparent : ne rien
+      // écrire est ici la seule façon de laisser la feuille faire son travail.
+      ...(principal ? { background: c.accent } : {}),
     });
     return b;
   }
@@ -981,16 +1016,28 @@
   function construireLignePanneau(entree, corps) {
     const c = palette();
     const ligne = construireBoutonPanneau("", false);
+    ligne.className = "sv-ligne";
+    // Le liseré d'accent du survol se pose en `::before`, donc dans le flux
+    // positionné de la ligne. Sans cette ancre, il se placerait par rapport à
+    // la première ascendance positionnée — le corps du panneau — et glisserait
+    // le long de la liste au lieu de tenir sa ligne.
+    styler(ligne, { position: "relative", padding: "9px 10px 9px 11px" });
+
     const titre = document.createElement("div");
+    titre.className = "sv-ligne-titre";
     titre.textContent = entree.title || "Sans titre";
     styler(titre, { "font-weight": "600" });
+
     const sous = document.createElement("div");
+    sous.className = "sv-ligne-sous";
     sous.textContent = entree.username || "sans identifiant";
     styler(sous, { color: c.doux, "font-size": "11.5px" });
     ligne.append(titre, sous);
 
-    ligne.addEventListener("mouseenter", () => styler(ligne, { background: c.creux }));
-    ligne.addEventListener("mouseleave", () => styler(ligne, { background: "transparent" }));
+    // Le survol et le focus sont désormais deux règles de la feuille
+    // (`theme-sidvault.js`). Les simuler par `mouseenter`/`mouseleave` posait
+    // un fond **en ligne**, qui aurait battu la feuille en silence — et ne
+    // donnait rien au clavier, la souris étant le seul événement écouté.
 
     ligne.addEventListener("click", async () => {
       const monPanneau = icone?.panneauHote ?? null;
@@ -1119,12 +1166,13 @@
   // (docs/extension.md, `modele-champs.js` : « cette partie ne sera jamais
   // terminée »). L'icône n'est de toute façon créée qu'une fois.
   //
-  // Différée : `construireIcone` appelle `palette()`, qui lit `SOMBRE`,
-  // définie plus bas dans ce fichier (`const`, jamais hissée comme le sont
-  // les déclarations `function`). Appelée en synchrone ici, à la toute
-  // première ligne exécutée du script, ça la lirait avant son
-  // initialisation. `setTimeout(…, 0)` suffit à différer au tour suivant,
-  // une fois `SOMBRE` posée par la fin de cette même exécution synchrone.
+  // Différée : `construireIcone` appelle `palette()`, qui lit `theme` et
+  // `PALETTE_DE_REPLI`, définis plus bas dans ce fichier (`const`, jamais
+  // hissés comme le sont les déclarations `function`). Appelée en synchrone
+  // ici, à la toute première ligne exécutée du script, ça les lirait avant
+  // leur initialisation. `setTimeout(…, 0)` suffit à différer au tour
+  // suivant, une fois ces deux `const` posées par la fin de cette même
+  // exécution synchrone.
   setTimeout(() => {
     const champInitial = trouverChampAncre();
     if (champInitial !== null) construireIcone(champInitial);
@@ -1205,33 +1253,64 @@
     invite = null;
   }
 
-  const SOMBRE = () => window.matchMedia?.("(prefers-color-scheme: dark)").matches === true;
+  /*
+   * Les couleurs viennent de `theme-sidvault.js`, chargé avant ce fichier :
+   * elles y sont écrites une fois, sous les mêmes noms que `popup.css` et
+   * `app.css`, et `tests/jetons.test.js` tient les trois d'accord. Elles
+   * étaient recopiées ici en dur, ce qui faisait une troisième copie que rien
+   * ne surveillait.
+   *
+   * Le repli n'est pas décoratif : si le thème manquait — fichier retiré de la
+   * liste du manifeste, ordre de chargement inversé — l'ensemble des surfaces
+   * injectées deviendrait invisible ou illisible sur une page sombre. Un
+   * gestionnaire de mots de passe qui n'affiche plus son icône est un geste
+   * offert qui ne se voit pas, exactement le défaut que `poserLaMarque`
+   * traite pour le logo. D'où ces sept valeurs claires, qui ne servent
+   * jamais quand le chargement est correct.
+   */
+  const PALETTE_DE_REPLI = {
+    fond: "#ffffff",
+    trait: "#c3c3cb",
+    texte: "#1c1c20",
+    doux: "#5c5c68",
+    accent: "#8a6a33",
+    accentTexte: "#ffffff",
+    creux: "#ececed",
+  };
+
+  const theme = globalThis.SidVaultTheme ?? null;
+
+  /*
+   * Mêmes replis, même raison : rien qui se télécharge, uniquement ce que
+   * Windows fournit déjà. Une surface sans police déclarée hériterait de celle
+   * de la page, qui peut être n'importe quoi.
+   */
+  const POLICE = theme?.POLICE ?? '"Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif';
+  const POLICE_MONO =
+    theme?.POLICE_MONO ?? 'ui-monospace, "Cascadia Code", "Segoe UI Mono", Consolas, monospace';
 
   function palette() {
-    return SOMBRE()
-      ? {
-          fond: "#1e1e22",
-          trait: "#43434e",
-          texte: "#ececef",
-          doux: "#a8a8b4",
-          accent: "#d7b273",
-          accentTexte: "#1e1e22",
-          creux: "#26262b",
-        }
-      : {
-          fond: "#ffffff",
-          trait: "#c3c3cb",
-          texte: "#1c1c20",
-          doux: "#5c5c68",
-          accent: "#8a6a33",
-          accentTexte: "#ffffff",
-          creux: "#ececed",
-        };
+    return theme?.palette() ?? PALETTE_DE_REPLI;
+  }
+
+  /**
+   * Pose la feuille d'apparence sur une racine fantôme.
+   *
+   * Tout ce qui tient l'encapsulation et la lisibilité est posé par
+   * `styler()` sur les éléments eux-mêmes, avant cet appel. La feuille
+   * n'ajoute que le vernis — survol, focus visible, transitions, `@media`.
+   * Son échec est donc sans conséquence, et n'ouvre aucun chemin de repli :
+   * voir `theme-sidvault.js` pour le partage exact et pour la mesure sous CSP
+   * stricte qui le justifie.
+   */
+  function habiller(racine) {
+    theme?.adopter(racine);
   }
 
   function bouton(texte, couleurs, principal) {
     const b = document.createElement("button");
     b.type = "button";
+    b.className = principal ? "sv-b sv-b--principal" : "sv-b sv-b--discret";
     b.textContent = texte;
     styler(b, {
       font: "inherit",
@@ -1240,9 +1319,16 @@
       cursor: "pointer",
       "border-radius": "7px",
       border: `1px solid ${principal ? couleurs.accent : couleurs.trait}`,
-      background: principal ? couleurs.accent : "transparent",
       color: principal ? couleurs.accentTexte : couleurs.doux,
-      padding: "6px 13px",
+      padding: "6px 12px",
+      // Un libellé de bouton ne se coupe pas : « Pas maintenant » sur deux
+      // lignes donne un bouton deux fois plus haut que ses voisins, et se lit
+      // comme deux mots sans rapport.
+      "white-space": "nowrap",
+      // Même raison qu'à `construireBoutonPanneau` : pas de fond en ligne sur
+      // le bouton discret, sinon la règle `:hover` de la feuille ne mordrait
+      // jamais.
+      ...(principal ? { background: couleurs.accent } : {}),
     });
     return b;
   }
@@ -1308,8 +1394,10 @@
     hote.setAttribute("aria-hidden", "false");
     styler(hote, { all: "initial", position: "static" });
     const racine = hote.attachShadow({ mode: "closed" });
+    habiller(racine);
 
     const boite = document.createElement("div");
+    boite.className = "sv-invite";
     styler(boite, {
       position: "fixed",
       top: "16px",
@@ -1396,7 +1484,12 @@
     });
 
     const actions = document.createElement("div");
-    styler(actions, { display: "flex", gap: "8px" });
+    // `wrap` plutôt qu'un débordement : trois boutons de largeur variable ne
+    // tiennent pas toujours sur une invite de 310 px, et « Pas maintenant » se
+    // brisait alors en deux lignes **à l'intérieur** du bouton. Le `nowrap` de
+    // `bouton()` garde chaque libellé entier ; celui-ci laisse le dernier
+    // bouton passer dessous quand il le faut, ce qui reste lisible.
+    styler(actions, { display: "flex", "flex-wrap": "wrap", gap: "8px" });
 
     const etat = document.createElement("div");
     styler(etat, { color: c.doux, "font-size": "12.5px", "margin-top": "10px" });

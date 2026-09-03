@@ -65,7 +65,34 @@ const SOURCE_MARQUE = readFileSync(
   new URL("../src/contenu/marque-sidvault.js", import.meta.url),
   "utf8",
 );
+// Les jetons et la feuille des surfaces injectées, au même rang que le
+// manifeste les déclare. Sans eux, `contenu.js` retomberait sur sa palette de
+// repli et les tests ne verraient jamais le chemin normal — même raison que
+// pour le logo ci-dessus.
+const SOURCE_THEME = readFileSync(
+  new URL("../src/contenu/theme-sidvault.js", import.meta.url),
+  "utf8",
+);
 const SOURCE_CONTENU = readFileSync(new URL("../src/contenu/contenu.js", import.meta.url), "utf8");
+
+/**
+ * De quoi exercer `SidVaultTheme.adopter`.
+ *
+ * Un contexte `vm` n'a pas de `CSSStyleSheet` : sans cette classe, `adopter`
+ * lèverait, serait rattrapé par son propre `catch`, et le chemin normal ne
+ * serait jamais parcouru en test. Elle retient le texte adopté, ce qui permet
+ * de vérifier **ce qui** est injecté dans une racine fantôme et pas seulement
+ * qu'on y injecte quelque chose.
+ */
+class FausseFeuilleDeStyle {
+  constructor() {
+    this.cssText = "";
+  }
+
+  replaceSync(texte) {
+    this.cssText = String(texte);
+  }
+}
 
 /** URL de la fenêtre de l'extension, telle que le navigateur la rapporterait. */
 const PREFIXE_EXTENSION = "chrome-extension://fauxfauxfauxfauxfauxfauxfauxfaux/";
@@ -170,6 +197,10 @@ function creerNoeud(nom) {
       noeud.modeDOmbre = options?.mode ?? null;
       noeud.ombre = creerNoeud("racine-fantome");
       noeud.ombre.parent = noeud;
+      // Le tableau que `SidVaultTheme.adopter` remplace. Le laisser vide plutôt
+      // qu'absent permet de distinguer « aucune feuille adoptée » de « racine
+      // qui n'accepte pas d'en recevoir ».
+      noeud.ombre.adoptedStyleSheets = [];
       return noeud.ombre;
     },
   };
@@ -541,11 +572,13 @@ export async function creerFauxNavigateur(options = {}) {
               },
             },
           },
+          CSSStyleSheet: FausseFeuilleDeStyle,
         };
         const contexte = vm.createContext(bac);
         vm.runInContext(SOURCE_MODELE, contexte, { filename: "modele-champs.js" });
         vm.runInContext(SOURCE_GENERATEUR, contexte, { filename: "generateur-mdp.js" });
         vm.runInContext(SOURCE_MARQUE, contexte, { filename: "marque-sidvault.js" });
+        vm.runInContext(SOURCE_THEME, contexte, { filename: "theme-sidvault.js" });
         vm.runInContext(SOURCE_CONTENU, contexte, { filename: "contenu.js" });
       }
 
