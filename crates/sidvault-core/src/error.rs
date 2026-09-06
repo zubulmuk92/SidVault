@@ -99,11 +99,34 @@ pub enum Error {
     )]
     DuplicateKeyslotKind,
 
-    /// Une phrase mnémonique BIP-39 soumise n'a ni 12 ni 24 mots, ou porte un
-    /// mot absent de la liste anglaise standard.
+    /// Une phrase mnémonique BIP-39 soumise n'a pas une longueur admise par
+    /// la norme (12, 15, 18, 21 ou 24 mots).
     #[cfg(feature = "wallet-seed")]
-    #[error("cette phrase mnémonique n'est pas valide : il faut 12 ou 24 mots de la liste BIP-39 anglaise")]
-    InvalidMnemonic,
+    #[error(
+        "cette phrase mnémonique n'a pas une longueur valide : il faut 12, 15, 18, 21 ou 24 mots"
+    )]
+    MnemonicWordCount,
+
+    /// Un des mots de la phrase ne figure pas dans la liste BIP-39 anglaise.
+    ///
+    /// Ne dit pas lequel, ni à quelle position : ce message peut s'afficher
+    /// dans une fenêtre que quelqu'un d'autre regarde.
+    #[cfg(feature = "wallet-seed")]
+    #[error("un des mots de cette phrase n'appartient pas à la liste BIP-39 anglaise")]
+    MnemonicUnknownWord,
+
+    /// Les mots sont tous légitimes et la longueur est bonne, mais la somme
+    /// de contrôle que la norme place en fin de phrase ne correspond pas.
+    ///
+    /// C'est le refus qui rattrape une faute de recopie ayant atterri sur un
+    /// autre mot de la liste — la seule que les deux contrôles précédents
+    /// laissent passer.
+    #[cfg(feature = "wallet-seed")]
+    #[error(
+        "les mots de cette phrase sont valides, mais leur somme de contrôle BIP-39 ne l'est \
+         pas : c'est presque toujours une faute de recopie"
+    )]
+    MnemonicChecksum,
 
     /// Le fichier des graines de portefeuille est tronqué, malformé, ou ne
     /// commence pas par son magic propre.
