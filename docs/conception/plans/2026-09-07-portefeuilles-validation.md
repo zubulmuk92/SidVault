@@ -540,16 +540,17 @@ avec, dans le même fichier :
 ```rust
 /// Traduit un refus de validation en constante affichable.
 ///
-/// Un `match` exhaustif plutôt qu'un `_ =>` fourre-tout : si une quatrième
-/// nature de refus apparaît un jour dans le noyau, cette fonction doit
-/// cesser de compiler, pas afficher un message faux.
+/// Le bras fourre-tout est inévitable : `sidvault_core::Error` couvre tout
+/// le noyau, et `parse` n'en rend que trois variantes. Le ramener au refus
+/// le plus sévère plutôt qu'à une panique est la seule option tenable — ce
+/// message s'affiche depuis un `WNDPROC`, où une panique tuerait le
+/// processus (`docs/design.md` §8). Le test
+/// `chaque_nature_de_refus_a_son_propre_message` tient lieu de garde-fou à
+/// la place de l'exhaustivité du `match`.
 pub(crate) fn message_de_refus(erreur: &sidvault_core::Error) -> &'static str {
     match erreur {
         sidvault_core::Error::MnemonicWordCount => ETAT_GRAINE_LONGUEUR,
         sidvault_core::Error::MnemonicUnknownWord => ETAT_GRAINE_MOT_INCONNU,
-        sidvault_core::Error::MnemonicChecksum => ETAT_GRAINE_CONTROLE,
-        // Aucune autre erreur ne peut sortir de `parse` : la ramener au
-        // refus le plus général vaut mieux qu'une panique dans un `WNDPROC`.
         _ => ETAT_GRAINE_CONTROLE,
     }
 }
