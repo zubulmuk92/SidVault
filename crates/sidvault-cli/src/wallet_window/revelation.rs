@@ -312,8 +312,8 @@ fn lignes_numerotees(mots: &[String]) -> Zeroizing<String> {
         // mot n'est recopié que dans le tampon `Zeroizing` de sortie.
         //
         // `position + 1` ne peut pas déborder, et le rembourrage reproduit
-        // exactement `{:>2}` : `WalletSeed` n'admet que 12 ou 24 mots, donc
-        // des numéros à un ou deux chiffres.
+        // exactement `{:>2}` : `WalletSeed` n'admet pas plus de 24 mots — 12,
+        // 15, 18, 21 ou 24 —, donc des numéros à un ou deux chiffres.
         let numero = position + 1;
         if numero < 10 {
             sortie.push(' ');

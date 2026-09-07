@@ -200,19 +200,25 @@ const ETAT_AGENT_A_REDEMARRER: &str =
     "Si un agent SidVault tourne, il détient encore l'ancien état du coffre : redémarrez-le pour \
      qu'il relise le fichier.";
 
-/// Vocabulaire de la saisie d'une phrase mnémonique, **partagé** avec
-/// [`super::revelation`], qui propose la même saisie quand aucune graine n'est
-/// encore enregistrée pour l'entrée consultée.
+/// Vocabulaire de la saisie d'une phrase mnémonique, **partagé** par les trois
+/// écrans qui en demandent une : celui-ci, [`super::revelation`] — qui propose
+/// la même saisie quand aucune graine n'est encore enregistrée pour l'entrée
+/// consultée — et [`super::verification`], qui demande la phrase à comparer.
 ///
 /// Ce qui est mis en commun ici est le **contenu** — ce que la fenêtre dit du
 /// format attendu, de ce qu'un refus signifie, de l'endroit où la phrase
 /// finit —, pas la disposition : chaque écran place ses contrôles lui-même,
 /// comme [`super::ouverture`] et ce module le font déjà chacun de leur côté.
-/// La raison est étroite et vérifiable : deux écrans qui valident la même
-/// chose par le même `WalletSeed::parse` ne doivent pas décrire deux formats
-/// différents, sans quoi l'un des deux finirait par mentir.
+/// La raison est étroite et vérifiable : des écrans qui valident la même chose
+/// par le même `WalletSeed::parse` ne doivent pas décrire des formats
+/// différents, sans quoi l'un d'eux finirait par mentir.
+///
+/// Les cinq longueurs annoncées ici sont **exactement** celles que
+/// [`ETAT_GRAINE_LONGUEUR`] cite en cas de refus. Annoncer moins que ce que
+/// la validation accepte est le mensonge que ce partage existe pour éviter :
+/// une phrase de 18 mots serait crue impossible à enregistrer.
 pub(crate) const ETIQUETTE_GRAINE: &str =
-    "Phrase mnémonique (12 ou 24 mots séparés par des espaces)";
+    "Phrase mnémonique (12, 15, 18, 21 ou 24 mots séparés par des espaces)";
 /// `pub(crate)` : voir [`ETIQUETTE_GRAINE`].
 pub(crate) const ETIQUETTE_AVERTISSEMENT_GRAINE: &str =
     "La saisie reste masquée. La phrase est scellée dans un fichier distinct du coffre, \

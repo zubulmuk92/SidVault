@@ -457,11 +457,11 @@ impl WalletSeedStore {
     /// BIP-39), à temps constant sur le contenu via `subtle`. Seul le nombre
     /// de mots reste distinguable au temps **de cette comparaison** : deux
     /// tampons de tailles différentes ne se comparent pas en temps constant.
-    /// C'est un fait de trois bits — laquelle des cinq longueurs admises —
-    /// sur un secret de 128 à 256 bits, et il ne mène à aucun chemin vers son
-    /// contenu. Si [`forme_canonique`] rend `None` (mot hors liste BIP-39,
-    /// cas inatteignable en pratique — voir sa documentation), le verdict est
-    /// `Some(false)`, jamais une panique.
+    /// C'est un fait d'environ 2,3 bits — laquelle des cinq longueurs
+    /// admises — sur un secret de 128 à 256 bits, et il ne mène à aucun
+    /// chemin vers son contenu. Si [`forme_canonique`] rend `None` (mot hors
+    /// liste BIP-39, cas inatteignable en pratique — voir sa documentation),
+    /// le verdict est `Some(false)`, jamais une panique.
     ///
     /// Cette borne de temps constant ne couvre que la comparaison ci-dessous,
     /// pas la *construction* de `forme_canonique` : celle-ci appelle
@@ -473,33 +473,25 @@ impl WalletSeedStore {
     ///
     /// - son amplitude est bornée : au plus 2048 comparaisons de `&str` par
     ///   mot, soit quelques microsecondes ;
-    /// - aucun moyen de déclencher et chronométrer cette mesure sans une
-    ///   action humaine par mesure : chaque appel naît d'une pression du
-    ///   bouton « Vérifier » d'une fenêtre Win32 native, elle-même
-    ///   inatteignable sans être passé par une saisie interactive du mot de
-    ///   passe maître (`master_password::read_once`, hors fonctionnalité
-    ///   `devtest`) — rien ne peut poser ce clic à la place d'un humain ;
+    /// - dans le binaire livré, aucun moyen de déclencher et chronométrer
+    ///   cette mesure sans une action humaine par mesure. Les deux sites
+    ///   d'appel de production sont le bouton « Vérifier » d'une fenêtre
+    ///   Win32 native (`wallet_window::verification`) et le chemin terminal
+    ///   de `verify-wallet-seed` sans `--fenetre`, qui lit la phrase
+    ///   candidate à une invite masquée ; l'un comme l'autre exige d'avoir
+    ///   déjà saisi le mot de passe maître de façon interactive — invite
+    ///   masquée du terminal (`master_password::read_once`) ou champ de la
+    ///   fenêtre d'ouverture (`wallet_window::ouverture`) —, puis un clic ou
+    ///   une frappe de plus **par mesure**, que rien ne peut poser à la place
+    ///   d'un humain. Compilé avec la fonctionnalité `devtest`, en revanche,
+    ///   `--mot-de-passe-de-test` et `--graine-de-test` rendent la mesure
+    ///   entièrement scriptable : cette borne ne vaut que pour le binaire
+    ///   livré ;
     /// - surtout, atteindre `verifie` exige d'avoir **déjà ouvert le
     ///   coffre** — et quiconque peut l'ouvrir peut simplement lancer
     ///   `reveal-wallet-seed`, qui affiche la phrase directement. C'est
     ///   cette raison-là qui porte l'acceptation ; les deux autres ne font
     ///   que la border.
-    ///
-    /// **Deux justifications ont été retirées d'ici**, parce que l'écran
-    /// de `sidvault-cli` qui appelle cette fonction les a rendues fausses et
-    /// qu'elles rassuraient plus que le code ne tient : « une seule mesure
-    /// par lancement de processus, jamais en boucle » et « noyé dans
-    /// l'Argon2 de l'ouverture du coffre ». La fenêtre de vérification
-    /// (`wallet_window::verification`) ne se referme pas sur un verdict
-    /// négatif — c'est délibéré, retaper vingt-quatre mots pour une
-    /// faute sur l'un d'eux ferait abandonner la vérification. « Vérifier »
-    /// se presse donc autant de fois qu'on veut, et chaque pression
-    /// reconstruit la forme canonique des **mêmes** mots enregistrés, sans
-    /// repasser par l'Argon2 de l'ouverture. Le même signal est ainsi
-    /// mesurable N fois, ce qui permet d'en moyenner le bruit : c'est un
-    /// gain réel pour qui mesure, et le nier serait faux. Ce gain ne mène
-    /// nulle part que la troisième raison ne rende déjà sans objet — mais ce
-    /// n'est pas la même affirmation.
     pub fn verifie(&self, id: &EntryId, candidate: &WalletSeed) -> Option<bool> {
         let enregistree = self.get(id)?;
         let attendue = match forme_canonique(enregistree) {

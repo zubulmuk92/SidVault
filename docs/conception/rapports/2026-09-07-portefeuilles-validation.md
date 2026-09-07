@@ -41,12 +41,9 @@ dépôt plutôt qu'à une correction isolée :
   à un moment, affirmé plus large que ce que le code tenait réellement — resserré
   en cours de jalon, voir plus bas.
 - Côté tests : quelques longueurs de phrase intermédiaires (16, 17, 19, 20,
-  22 mots) ne sont couvertes que par leurs voisines aux bords ; un scénario de
-  bout en bout recopie un assistant de test au lieu de le paramétrer, avec une
-  assertion un peu plus faible que celle qu'il copie ; et sans compiler avec
-  toutes les fonctionnalités actives, deux tests échouent avec un message
-  trompeur au lieu d'être simplement ignorés — sans conséquence pratique,
-  l'intégration continue compile toujours avec toutes les fonctionnalités.
+  22 mots) ne sont couvertes que par leurs voisines aux bords ; et un scénario
+  de bout en bout recopie un assistant de test au lieu de le paramétrer, avec
+  une assertion un peu plus faible que celle qu'il copie.
 - Côté fenêtres natives : un message de sortie de test ne nomme pas, entre
   deux vérifications jumelles, laquelle a échoué ; un lien de documentation
   pointe vers un élément qui n'est pas public, sans effet puisque la
@@ -69,6 +66,21 @@ dépôt plutôt qu'à une correction isolée :
   chaque mesure ; et surtout, l'atteindre suppose d'avoir déjà ouvert le
   coffre — or quiconque peut l'ouvrir peut tout aussi bien lancer
   `reveal-wallet-seed` et lire la phrase directement.
+- **La contrainte « tout octet dérivé de la phrase vit dans un `Zeroizing` »
+  souffre trois exceptions, assumées.** Le plan la pose en contrainte globale ;
+  la vérification de la somme de contrôle
+  (`crates/sidvault-core/src/wallet_seed/mod.rs`) ne la tient pas partout.
+  L'entropie reconstruite, elle, vit bien dans un `Zeroizing` — mais le tampon
+  de bloc interne de `sha2` en conserve une copie que ce code ne possède pas,
+  et les deux variables de pile `queue` et `attendu`, qui portent les bits de
+  contrôle, sont de simples `u8`. Le motif de cette acceptation n'est pas
+  l'inaccessibilité — `sha2` 0.10 expose une fonctionnalité `zeroize`, et
+  `zeroize` est déjà dépendance de l'espace de travail : la fermer serait un
+  changement de dépendance, pas un obstacle. Le motif est la portée du fait :
+  ce qui subsiste tient en 4 à 8 bits redérivables depuis l'entropie, et
+  quiconque lit cette mémoire lit déjà la clé du coffre. Ce serait donc un
+  changement de dépendance pour un gain nul, à décider hors d'un jalon dont ce
+  n'est pas l'objet.
 - **`verify-wallet-seed` n'est délibérément pas scriptable.** Le verdict
   s'affiche à l'écran ; il n'entre jamais dans le code de sortie du processus.
   Un code de sortie qui porterait « ça correspond / ça ne correspond pas »
@@ -119,8 +131,12 @@ dépôt plutôt qu'à une correction isolée :
   fait — à dessein. Le bouton a été vérifié autrement : par une relecture
   syntaxique du script (`crates/sidvault-ui/ui/app.js`), par comparaison avec
   le bouton voisin « Révéler la phrase… » dont il reprend l'agencement, et par
-  un test qui épingle le comportement de la commande Tauri
-  `ouvrir_verification_portefeuille`.
+  un test (`crates/sidvault-ui/src/commands.rs`) qui épingle la sémantique du
+  booléen rendu — les deux verdicts restent indiscernables, seul un échec de
+  comparaison se distingue. Ce test n'appelle jamais
+  `ouvrir_verification_portefeuille` : il exerce `lancer` sur un
+  sous-processus quelconque. Que la commande passe bien `verify-wallet-seed`
+  et `--fenetre` au binaire n'est donc épinglé par rien.
 - **Deux étapes de la fonction de comparaison n'ont aucune preuve de cycle
   rouge-vert.** Le code de `WalletSeedStore::verifie` a été écrit avant qu'on
   ait pu constater l'échec du test censé le couvrir. Sa réussite finale est

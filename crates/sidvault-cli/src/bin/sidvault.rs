@@ -308,9 +308,13 @@ enum Commande {
         /// Ouvre une fenêtre native au lieu des invites du terminal.
         #[arg(long = "fenetre")]
         fenetre: bool,
-        /// Enregistre la phrase même si sa somme de contrôle BIP-39 échoue.
-        /// Nécessaire pour les portefeuilles qui utilisent la liste de mots
-        /// BIP-39 avec un autre schéma de contrôle — Electrum, notamment.
+        /// Enregistre la phrase même si sa somme de contrôle BIP-39 échoue,
+        /// dans le seul cas où cette commande en enregistre une — quand
+        /// aucune graine n'existe encore pour l'entrée visée ; sans effet
+        /// quand il y en a déjà une, cette commande ne faisant alors que la
+        /// révéler. Nécessaire pour les portefeuilles qui utilisent la liste
+        /// de mots BIP-39 avec un autre schéma de contrôle — Electrum,
+        /// notamment.
         #[arg(long = "sans-controle")]
         sans_controle: bool,
     },
@@ -1827,13 +1831,14 @@ fn enregistrer_la_graine(
     #[cfg(feature = "devtest")]
     let ligne = match &contexte.graine_de_test {
         Some(valeur) => Zeroizing::new(valeur.clone()),
-        None => {
-            terminal::read_masked("Phrase mnémonique (12 ou 24 mots séparés par des espaces) : ")?
-        }
+        None => terminal::read_masked(
+            "Phrase mnémonique (12, 15, 18, 21 ou 24 mots séparés par des espaces) : ",
+        )?,
     };
     #[cfg(not(feature = "devtest"))]
-    let ligne =
-        terminal::read_masked("Phrase mnémonique (12 ou 24 mots séparés par des espaces) : ")?;
+    let ligne = terminal::read_masked(
+        "Phrase mnémonique (12, 15, 18, 21 ou 24 mots séparés par des espaces) : ",
+    )?;
 
     let mots: Vec<String> = ligne.split_whitespace().map(|m| m.to_lowercase()).collect();
     let graine = if sans_controle {
