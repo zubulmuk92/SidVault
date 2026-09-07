@@ -68,6 +68,11 @@ fn nombre_de_mots_valide(n: usize) -> bool {
 }
 
 /// Indice d'un mot dans la liste canonique, ou `None` s'il n'y figure pas.
+///
+/// Balayage linéaire qui s'arrête au premier mot trouvé : son temps
+/// d'exécution dépend donc de la position du mot dans la liste — un canal
+/// dont la portée est discutée dans la documentation de
+/// [`WalletSeedStore::verifie`].
 fn indice_du_mot(mot: &str) -> Option<u16> {
     liste_de_mots()
         .position(|connu| connu == mot)
@@ -84,20 +89,23 @@ fn indice_du_mot(mot: &str) -> Option<u16> {
 /// longueur varie avec le contenu et fuirait donc plus qu'un simple compte
 /// de mots.
 ///
-/// Tout mot d'un [`WalletSeed`] figure dans la liste par construction :
-/// [`WalletSeed::parse`] et [`WalletSeed::parse_sans_controle`] le
-/// garantissent tous deux, et [`WalletSeed::depuis_contenu_dechiffre`] ne
-/// reconstruit que des mots déjà scellés par ce même code. L'`expect`
-/// ci-dessous ne peut donc se déclencher que si cet invariant est rompu
-/// ailleurs.
-fn forme_canonique(graine: &WalletSeed) -> Zeroizing<Vec<u8>> {
+/// Rend `None` si un mot ne figure pas dans la liste BIP-39. Tout mot d'un
+/// [`WalletSeed`] y figure en principe par construction : [`WalletSeed::parse`]
+/// et [`WalletSeed::parse_sans_controle`] le garantissent tous deux, et
+/// [`WalletSeed::depuis_contenu_dechiffre`] ne reconstruit que des mots déjà
+/// scellés par ce même code — ce cas est donc inatteignable aujourd'hui.
+/// Il est néanmoins rendu, jamais paniqué, parce que
+/// [`WalletSeedStore::verifie`] sera appelée depuis un `WNDPROC` Win32
+/// (Task 4 de ce jalon), où une panique tue le processus entier
+/// (`docs/design.md` §8) : un invariant rompu ailleurs doit produire un
+/// verdict, jamais un chemin capable d'abattre la fenêtre qui l'affiche.
+fn forme_canonique(graine: &WalletSeed) -> Option<Zeroizing<Vec<u8>>> {
     let mut octets = Zeroizing::new(Vec::with_capacity(graine.words().len() * 2));
     for mot in graine.words() {
-        let indice =
-            indice_du_mot(mot).expect("invariant WalletSeed : mot garanti dans la liste BIP-39");
+        let indice = indice_du_mot(mot)?;
         octets.extend_from_slice(&indice.to_be_bytes());
     }
-    octets
+    Some(octets)
 }
 
 /// Vrai si la somme de contrôle BIP-39 de ces indices est correcte.
@@ -443,14 +451,42 @@ impl WalletSeedStore {
     /// seulement de sa forme. Elle porte à la place sur [`forme_canonique`],
     /// une largeur fixe de deux octets par mot (son indice dans la liste
     /// BIP-39), à temps constant sur le contenu via `subtle`. Seul le nombre
-    /// de mots reste distinguable au temps : deux tampons de tailles
-    /// différentes ne se comparent pas en temps constant. C'est un fait de
-    /// trois bits — laquelle des cinq longueurs admises — sur un secret de
-    /// 128 à 256 bits, et il ne mène à aucun chemin vers son contenu.
+    /// de mots reste distinguable au temps **de cette comparaison** : deux
+    /// tampons de tailles différentes ne se comparent pas en temps constant.
+    /// C'est un fait de trois bits — laquelle des cinq longueurs admises —
+    /// sur un secret de 128 à 256 bits, et il ne mène à aucun chemin vers son
+    /// contenu. Si [`forme_canonique`] rend `None` (mot hors liste BIP-39,
+    /// cas inatteignable en pratique — voir sa documentation), le verdict est
+    /// `Some(false)`, jamais une panique.
+    ///
+    /// Cette borne de temps constant ne couvre que la comparaison ci-dessous,
+    /// pas la *construction* de `forme_canonique` : celle-ci appelle
+    /// [`indice_du_mot`], dont le balayage de la liste s'arrête au premier
+    /// mot trouvé, si bien que le temps de construction dépend des indices
+    /// des mots **enregistrés** — une statistique du contenu, réintroduite au
+    /// temps, à côté de la comparaison elle-même qui, elle, reste à temps
+    /// constant. Ce canal est accepté, pas fermé, pour quatre raisons :
+    ///
+    /// - il est borné : au plus 2048 comparaisons de `&str` par mot, une
+    ///   seule fois par lancement de processus, jamais en boucle ;
+    /// - il est noyé dans l'Argon2 de l'ouverture du coffre, qui précède
+    ///   nécessairement tout appel à `verifie` ;
+    /// - il n'y a aucun oracle scriptable pour l'exploiter : ce verdict
+    ///   n'entre jamais dans un code de sortie, et la commande qui l'expose
+    ///   (`verify-wallet-seed`) n'est pas scriptable ;
+    /// - surtout, atteindre `verifie` exige d'avoir **déjà ouvert le
+    ///   coffre** — et quiconque peut l'ouvrir peut simplement lancer
+    ///   `reveal-wallet-seed`, qui affiche la phrase directement.
     pub fn verifie(&self, id: &EntryId, candidate: &WalletSeed) -> Option<bool> {
         let enregistree = self.get(id)?;
-        let attendue = forme_canonique(enregistree);
-        let proposee = forme_canonique(candidate);
+        let attendue = match forme_canonique(enregistree) {
+            Some(forme) => forme,
+            None => return Some(false),
+        };
+        let proposee = match forme_canonique(candidate) {
+            Some(forme) => forme,
+            None => return Some(false),
+        };
         if attendue.len() != proposee.len() {
             return Some(false);
         }
