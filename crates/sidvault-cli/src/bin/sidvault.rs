@@ -149,10 +149,13 @@ struct Cli {
     mot_de_passe_de_test: Option<String>,
 
     /// Phrase mnémonique fournie par un harnais de vérification, pour
-    /// `add-wallet` — même raison que `--mot-de-passe-de-test` : la lecture
-    /// masquée de la graine (`terminal::read_masked`) exige elle aussi un
-    /// vrai terminal, ce qui rend le chemin normal aussi peu scriptable que
-    /// l'invite du mot de passe maître.
+    /// `add-wallet` et `verify-wallet-seed` — même raison que
+    /// `--mot-de-passe-de-test` : la lecture masquée d'une phrase
+    /// (`terminal::read_masked`) exige elle aussi un vrai terminal, ce qui
+    /// rend le chemin normal aussi peu scriptable que l'invite du mot de
+    /// passe maître. Les deux commandes lisent une phrase de la même forme
+    /// (mots séparés par des espaces) ; rien ne justifie un second nom
+    /// d'option pour la même substitution de test.
     #[cfg(feature = "devtest")]
     #[arg(long = "graine-de-test", global = true, hide = true)]
     graine_de_test: Option<String>,
@@ -310,6 +313,22 @@ enum Commande {
         /// BIP-39 avec un autre schéma de contrôle — Electrum, notamment.
         #[arg(long = "sans-controle")]
         sans_controle: bool,
+    },
+    /// Vérifie qu'une phrase correspond à celle enregistrée pour un
+    /// portefeuille, **sans jamais l'afficher**.
+    ///
+    /// Toujours en mode direct, pour la même raison que `add-wallet`. Le
+    /// verdict s'affiche ; il n'entre jamais dans le code de sortie, sinon
+    /// cette commande deviendrait un oracle qu'un script local pourrait
+    /// interroger en boucle pour tester des phrases. Conséquence assumée :
+    /// elle n'est pas scriptable.
+    #[command(name = "verify-wallet-seed")]
+    VerifyWalletSeed {
+        /// Préfixe d'identifiant ou sous-chaîne de titre, insensible à la casse.
+        selecteur: String,
+        /// Ouvre une fenêtre native au lieu des invites du terminal.
+        #[arg(long = "fenetre")]
+        fenetre: bool,
     },
     /// Modifie une entrée existante.
     Edit {
@@ -525,6 +544,9 @@ fn run(cli: Cli) -> Result<(), CliError> {
             fenetre,
             sans_controle,
         } => run_reveal_wallet_seed(&contexte, &selecteur, afficher, fenetre, sans_controle),
+        Commande::VerifyWalletSeed { selecteur, fenetre } => {
+            run_verify_wallet_seed(&contexte, &selecteur, fenetre)
+        }
         Commande::Edit { selecteur } => run_edit(&contexte, &selecteur),
         Commande::Remove { selecteur, oui } => run_remove(&contexte, &selecteur, oui),
         Commande::Generate {
@@ -1933,6 +1955,65 @@ fn run_reveal_wallet_seed(
          ne la saisissez que sur un appareil de confiance."
     );
     Ok(())
+}
+
+/// Vérifie une phrase contre celle enregistrée, sans jamais l'afficher.
+///
+/// Le candidat est lu par `parse_sans_controle`, délibérément : cette
+/// commande n'écrit rien, une phrase dont la somme de contrôle échoue ne
+/// correspondra tout simplement pas, et le contrôle n'apporterait donc
+/// aucune protection ici. En échange, une graine enregistrée avec
+/// `--sans-controle` se vérifie normalement, sans répéter l'échappatoire.
+fn run_verify_wallet_seed(
+    contexte: &Contexte,
+    selecteur: &str,
+    fenetre: bool,
+) -> Result<(), CliError> {
+    if fenetre {
+        return Err(CliError::FenetrePortefeuilleAnnulee);
+    }
+
+    let vault = ouvrir_en_direct(contexte)?;
+    let entree = selector::resolve(vault.list(), selecteur)?;
+    let id = entree.id;
+    let titre = entree.title.clone();
+
+    let magasin = vault_ops::load_wallet_seeds(&contexte.paths, &vault)?;
+
+    #[cfg(feature = "devtest")]
+    let ligne = match &contexte.graine_de_test {
+        Some(valeur) => Zeroizing::new(valeur.clone()),
+        None => terminal::read_masked("Phrase à vérifier (elle ne sera pas affichée) : ")?,
+    };
+    #[cfg(not(feature = "devtest"))]
+    let ligne = terminal::read_masked("Phrase à vérifier (elle ne sera pas affichée) : ")?;
+
+    let mots: Vec<String> = ligne.split_whitespace().map(|m| m.to_lowercase()).collect();
+    drop(ligne);
+    let candidate = sidvault_core::wallet_seed::WalletSeed::parse_sans_controle(mots)?;
+
+    match magasin.verifie(&id, &candidate) {
+        // Le verdict s'affiche et ne franchit pas le code de sortie : voir la
+        // documentation de `Commande::VerifyWalletSeed`. Les deux issues
+        // rendent donc `Ok(())`.
+        Some(true) => {
+            println!("Cette phrase est bien celle enregistrée pour « {titre} ».");
+            Ok(())
+        }
+        Some(false) => {
+            println!(
+                "Cette phrase n'est PAS celle enregistrée pour « {titre} ». Rien n'a été \
+                 modifié, et la phrase enregistrée n'a pas été affichée."
+            );
+            Ok(())
+        }
+        // Ici, en revanche, la comparaison n'a pas pu avoir lieu : c'est bien
+        // un échec, et le code de sortie le dit.
+        None => {
+            println!("Aucune graine n'est enregistrée pour « {titre} » : rien à vérifier.");
+            Err(sidvault_core::Error::WalletSeedNotFound.into())
+        }
+    }
 }
 
 fn run_edit(contexte: &Contexte, selecteur: &str) -> Result<(), CliError> {

@@ -37,6 +37,7 @@
 //! d'utilisateur de connexion.
 
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::crypto::aead::{open, random_nonce, seal, NONCE_LEN};
@@ -384,6 +385,30 @@ impl WalletSeedStore {
             Some((_, existante)) => *existante = seed,
             None => self.entries.push((id, seed)),
         }
+    }
+
+    /// Compare une phrase candidate à celle enregistrée pour cette entrée,
+    /// sans jamais rendre ni afficher la phrase enregistrée.
+    ///
+    /// `None` quand aucune graine n'est enregistrée : un état distinct de
+    /// « ça ne correspond pas », que l'appelant doit pouvoir dire autrement à
+    /// l'utilisateur — l'un se corrige en enregistrant une graine, l'autre en
+    /// relisant son papier.
+    ///
+    /// La comparaison est à temps constant **sur le contenu**. La longueur de
+    /// la phrase enregistrée, elle, reste distinguable au temps : deux
+    /// tampons de tailles différentes ne se comparent pas en temps constant.
+    /// C'est un fait de trois bits — laquelle des cinq longueurs — sur un
+    /// secret de 128 à 256 bits, et il ne mène à aucun chemin vers son
+    /// contenu. Le noter plutôt que prétendre le contraire.
+    pub fn verifie(&self, id: &EntryId, candidate: &WalletSeed) -> Option<bool> {
+        let enregistree = self.get(id)?;
+        let attendue = Zeroizing::new(enregistree.words().join(" ").into_bytes());
+        let proposee = Zeroizing::new(candidate.words().join(" ").into_bytes());
+        if attendue.len() != proposee.len() {
+            return Some(false);
+        }
+        Some(bool::from(attendue.ct_eq(&proposee)))
     }
 
     /// Retire la graine d'une entrée, si elle existait — sans effet sinon.
@@ -776,5 +801,36 @@ mod tests {
         let relu = WalletSeedStore::load(&octets, &key, vault_id).unwrap();
         assert_eq!(relu.get(&id_a), Some(&graine_a));
         assert_eq!(relu.get(&id_b), Some(&graine_b));
+    }
+
+    #[test]
+    fn verifie_reconnait_la_phrase_exacte_et_rejette_toute_autre() {
+        let vault_id = VaultId::from_bytes([1u8; 32]);
+        let id = EntryId::from_bytes([2u8; 16]);
+        let mut magasin = WalletSeedStore::empty(vault_id);
+        magasin.set(id, WalletSeed::parse(mots_valides_12_variés()).unwrap());
+
+        let exacte = WalletSeed::parse(mots_valides_12_variés()).unwrap();
+        assert_eq!(magasin.verifie(&id, &exacte), Some(true));
+
+        // Une phrase qui n'en diffère que par un mot — le cas d'une
+        // sauvegarde papier recopiée de travers.
+        let mut mots = mots_valides_12_variés();
+        mots[5] = "salt".to_owned();
+        let approchante = WalletSeed::parse_sans_controle(mots).unwrap();
+        assert_eq!(magasin.verifie(&id, &approchante), Some(false));
+
+        // Une phrase valide mais d'une autre longueur.
+        let autre = WalletSeed::parse(mots_valides_24()).unwrap();
+        assert_eq!(magasin.verifie(&id, &autre), Some(false));
+    }
+
+    #[test]
+    fn verifie_distingue_l_absence_de_graine_d_une_non_correspondance() {
+        let vault_id = VaultId::from_bytes([1u8; 32]);
+        let magasin = WalletSeedStore::empty(vault_id);
+        let inconnue = EntryId::from_bytes([7u8; 16]);
+        let candidate = WalletSeed::parse(mots_valides_12()).unwrap();
+        assert_eq!(magasin.verifie(&inconnue, &candidate), None);
     }
 }
