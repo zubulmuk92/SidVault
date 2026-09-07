@@ -74,6 +74,32 @@ fn indice_du_mot(mot: &str) -> Option<u16> {
         .map(|i| i as u16)
 }
 
+/// Forme canonique de largeur fixe d'une graine, pour une comparaison à
+/// temps constant qui ne fuit que le nombre de mots, jamais leur contenu.
+///
+/// Chaque mot est remplacé par son indice dans la liste BIP-39, deux octets
+/// gros-boutistes : la longueur en octets du résultat est alors exactement
+/// le double du nombre de mots, et cesse de dépendre de la longueur des mots
+/// eux-mêmes — contrairement au texte joint (`words().join(" ")`), dont la
+/// longueur varie avec le contenu et fuirait donc plus qu'un simple compte
+/// de mots.
+///
+/// Tout mot d'un [`WalletSeed`] figure dans la liste par construction :
+/// [`WalletSeed::parse`] et [`WalletSeed::parse_sans_controle`] le
+/// garantissent tous deux, et [`WalletSeed::depuis_contenu_dechiffre`] ne
+/// reconstruit que des mots déjà scellés par ce même code. L'`expect`
+/// ci-dessous ne peut donc se déclencher que si cet invariant est rompu
+/// ailleurs.
+fn forme_canonique(graine: &WalletSeed) -> Zeroizing<Vec<u8>> {
+    let mut octets = Zeroizing::new(Vec::with_capacity(graine.words().len() * 2));
+    for mot in graine.words() {
+        let indice =
+            indice_du_mot(mot).expect("invariant WalletSeed : mot garanti dans la liste BIP-39");
+        octets.extend_from_slice(&indice.to_be_bytes());
+    }
+    octets
+}
+
 /// Vrai si la somme de contrôle BIP-39 de ces indices est correcte.
 ///
 /// Chaque mot vaut son indice sur 11 bits ; la concaténation donne
@@ -146,6 +172,14 @@ impl WalletSeed {
     ///
     /// [`WalletSeed::parse_sans_controle`] saute la somme de contrôle, pour
     /// les portefeuilles dont le schéma n'est pas celui de BIP-39.
+    ///
+    /// Sur toute issue `Err`, `mots` est effacé avant de rendre la main —
+    /// jamais laissé sur le tas non effacé le temps que l'appelant s'en
+    /// débarrasse. Après [`WalletSeed::parse_sans_controle`], qui porte déjà
+    /// cette garantie sur ses propres retours d'erreur, les mots vivent dans
+    /// le `WalletSeed` intermédiaire (`ZeroizeOnDrop`) : un rejet plus loin
+    /// ici (mot inconnu à la relecture, somme de contrôle) l'efface donc tout
+    /// autant, par la destruction normale de cette valeur.
     pub fn parse(mots: Vec<String>) -> Result<Self> {
         let graine = Self::parse_sans_controle(mots)?;
         let indices = Zeroizing::new(
@@ -171,12 +205,19 @@ impl WalletSeed {
     /// construction — et lire une phrase candidate destinée à une simple
     /// comparaison, où le contrôle n'apporterait rien puisque rien n'est
     /// écrit.
-    pub fn parse_sans_controle(mots: Vec<String>) -> Result<Self> {
+    ///
+    /// Sur toute issue `Err`, `mots` est effacé avant de rendre la main :
+    /// sinon les mots corrects d'une phrase mal recopiée resteraient sur le
+    /// tas, non effacés, à la merci de l'allocateur — précisément le cas le
+    /// plus courant d'appel à cette fonction.
+    pub fn parse_sans_controle(mut mots: Vec<String>) -> Result<Self> {
         if !nombre_de_mots_valide(mots.len()) {
+            mots.zeroize();
             return Err(Error::MnemonicWordCount);
         }
         for mot in &mots {
             if indice_du_mot(mot).is_none() {
+                mots.zeroize();
                 return Err(Error::MnemonicUnknownWord);
             }
         }
@@ -395,16 +436,21 @@ impl WalletSeedStore {
     /// l'utilisateur — l'un se corrige en enregistrant une graine, l'autre en
     /// relisant son papier.
     ///
-    /// La comparaison est à temps constant **sur le contenu**. La longueur de
-    /// la phrase enregistrée, elle, reste distinguable au temps : deux
-    /// tampons de tailles différentes ne se comparent pas en temps constant.
-    /// C'est un fait de trois bits — laquelle des cinq longueurs — sur un
-    /// secret de 128 à 256 bits, et il ne mène à aucun chemin vers son
-    /// contenu. Le noter plutôt que prétendre le contraire.
+    /// La comparaison ne porte jamais sur le texte joint des mots : sa
+    /// longueur en octets varie avec le choix des mots eux-mêmes (de 47 à 107
+    /// octets pour 12 mots, par exemple une soixantaine de valeurs), et
+    /// fuirait donc au temps une statistique **du contenu** de la phrase, pas
+    /// seulement de sa forme. Elle porte à la place sur [`forme_canonique`],
+    /// une largeur fixe de deux octets par mot (son indice dans la liste
+    /// BIP-39), à temps constant sur le contenu via `subtle`. Seul le nombre
+    /// de mots reste distinguable au temps : deux tampons de tailles
+    /// différentes ne se comparent pas en temps constant. C'est un fait de
+    /// trois bits — laquelle des cinq longueurs admises — sur un secret de
+    /// 128 à 256 bits, et il ne mène à aucun chemin vers son contenu.
     pub fn verifie(&self, id: &EntryId, candidate: &WalletSeed) -> Option<bool> {
         let enregistree = self.get(id)?;
-        let attendue = Zeroizing::new(enregistree.words().join(" ").into_bytes());
-        let proposee = Zeroizing::new(candidate.words().join(" ").into_bytes());
+        let attendue = forme_canonique(enregistree);
+        let proposee = forme_canonique(candidate);
         if attendue.len() != proposee.len() {
             return Some(false);
         }
@@ -813,16 +859,45 @@ mod tests {
         let exacte = WalletSeed::parse(mots_valides_12_variés()).unwrap();
         assert_eq!(magasin.verifie(&id, &exacte), Some(true));
 
-        // Une phrase qui n'en diffère que par un mot — le cas d'une
-        // sauvegarde papier recopiée de travers.
+        // Une phrase qui n'en diffère que par un mot de même longueur que
+        // l'original ("sausage" → "satisfy", sept caractères chacun) : le
+        // même nombre de mots, donc la même forme canonique en longueur
+        // (`forme_canonique`), donc une décision qui ne peut venir que de
+        // `ct_eq` sur le contenu — jamais du court-circuit de longueur
+        // ci-dessous. C'est le cas qui épingle un défaut de `ct_eq` lui-même,
+        // pas seulement du contrôle de longueur qui le précède.
+        let mut mots = mots_valides_12_variés();
+        mots[5] = "satisfy".to_owned();
+        let approchante = WalletSeed::parse_sans_controle(mots).unwrap();
+        assert_eq!(magasin.verifie(&id, &approchante), Some(false));
+
+        // Une phrase valide mais d'une autre longueur (nombre de mots
+        // différent) : c'est la seule chose que le court-circuit de longueur
+        // observe désormais, voir `forme_canonique`.
+        let autre = WalletSeed::parse(mots_valides_24()).unwrap();
+        assert_eq!(magasin.verifie(&id, &autre), Some(false));
+    }
+
+    #[test]
+    fn verifie_rejette_un_mot_de_longueur_differente_sans_court_circuiter_dessus() {
+        // Même nombre de mots que l'original, mais un mot remplacé par un
+        // mot d'une longueur en caractères différente ("sausage", sept
+        // caractères, → "salt", quatre). Sous l'ancienne comparaison par
+        // texte joint, ce cas sortait par le court-circuit de longueur sans
+        // jamais atteindre `ct_eq` : le texte joint de la candidate était
+        // plus court de trois octets. Avec `forme_canonique` (deux octets
+        // par mot, quel que soit sa longueur en caractères), la longueur en
+        // octets comparée ne dépend plus que du nombre de mots — identique
+        // ici — et ce cas est donc, lui aussi, décidé par `ct_eq`.
+        let vault_id = VaultId::from_bytes([1u8; 32]);
+        let id = EntryId::from_bytes([3u8; 16]);
+        let mut magasin = WalletSeedStore::empty(vault_id);
+        magasin.set(id, WalletSeed::parse(mots_valides_12_variés()).unwrap());
+
         let mut mots = mots_valides_12_variés();
         mots[5] = "salt".to_owned();
         let approchante = WalletSeed::parse_sans_controle(mots).unwrap();
         assert_eq!(magasin.verifie(&id, &approchante), Some(false));
-
-        // Une phrase valide mais d'une autre longueur.
-        let autre = WalletSeed::parse(mots_valides_24()).unwrap();
-        assert_eq!(magasin.verifie(&id, &autre), Some(false));
     }
 
     #[test]

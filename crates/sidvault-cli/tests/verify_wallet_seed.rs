@@ -7,6 +7,14 @@
 //! sortie du système d'exploitation. `sidvault_cli::errors::CliError` a beau
 //! avoir la bonne forme, seul un processus réel prouve que rien ne l'a
 //! réencodée en route.
+//!
+//! `#![cfg(feature = "devtest")]` : sans cette fonctionnalité, `clap` refuse
+//! `--mot-de-passe-de-test` et `--graine-de-test`, sur lesquels ce fichier
+//! repose entièrement pour piloter un binaire sans terminal réel. Sans ce
+//! garde, l'échec serait « add-wallet a échoué » sans dire pourquoi ; avec
+//! lui, `cargo test` sans `--all-features` saute ce fichier proprement.
+
+#![cfg(feature = "devtest")]
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -145,9 +153,12 @@ fn le_code_de_sortie_ne_distingue_jamais_les_deux_verdicts() {
 
     // Une phrase qui ne diffère de l'originale que par un seul mot — la
     // faute de recopie qu'une vérification de sauvegarde papier existe pour
-    // attraper.
+    // attraper. Un mot de même longueur que l'original ("sausage" →
+    // "satisfy", sept caractères chacun), comme dans
+    // `sidvault_core::wallet_seed::tests`, pour la même raison : la longueur
+    // ne doit rien décider ici, seul le contenu doit.
     let mut mots: Vec<&str> = PHRASE.split_whitespace().collect();
-    mots[5] = "salt";
+    mots[5] = "satisfy";
     let mauvaise_phrase = mots.join(" ");
     let mauvaise = verifier(&paths, "Portefeuille de vérification", &mauvaise_phrase);
 
