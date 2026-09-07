@@ -98,12 +98,13 @@ use crate::paths::VaultPaths;
 use crate::vault_ops;
 
 use super::ajout::{
-    mots_de_la_phrase, ETAT_GRAINE_EN_COURS, ETAT_GRAINE_REFUSEE, ETIQUETTE_AVERTISSEMENT_GRAINE,
-    ETIQUETTE_GRAINE, MAX_GRAINE,
+    message_de_refus, mots_de_la_phrase, ETAT_GRAINE_EN_COURS, ETIQUETTE_AVERTISSEMENT_GRAINE,
+    ETIQUETTE_CASE_SANS_CONTROLE, ETIQUETTE_GRAINE, MAX_GRAINE,
 };
 use super::win32::{
-    amener_au_premier_plan, appliquer_police, creer_controle, creer_etiquette, definir_texte,
-    ligne, lire_texte, montrer, police_systeme, to_wide_null, Place, LARGEUR_CLIENT, MARGE,
+    amener_au_premier_plan, appliquer_police, case_est_cochee, cocher, creer_case_a_cocher,
+    creer_controle, creer_etiquette, definir_texte, ligne, lire_texte, montrer, police_systeme,
+    to_wide_null, Place, LARGEUR_CLIENT, MARGE,
 };
 
 /// Nom de classe de fenêtre, propre à cet écran. Distinct de celles de
@@ -126,6 +127,9 @@ const TITRE: &str = "SidVault — phrase mnémonique";
 /// — agir, fermer — ne change pas.
 const ID_ZONE_PHRASE: usize = 201;
 const ID_CHAMP_GRAINE: usize = 202;
+/// Identifiant de la case qui contourne la somme de contrôle — voir
+/// [`ETIQUETTE_CASE_SANS_CONTROLE`].
+const ID_CASE_SANS_CONTROLE: usize = 203;
 
 /// Identifiant de la sous-classe posée sur [`ID_ZONE_PHRASE`] par
 /// [`sous_classe_zone_phrase`]. Distinct de l'espace des identifiants de
@@ -188,6 +192,10 @@ struct Etat {
     zone_phrase: HWND,
     /// Champ masqué de saisie d'une phrase (état [`Etape::Saisie`]).
     champ_graine: HWND,
+    /// Case « sans vérifier la somme de contrôle » (état [`Etape::Saisie`]),
+    /// lue au moment de la validation par [`case_est_cochee`] — c'est elle
+    /// qui décide, jamais un indicateur séparé.
+    case_sans_controle: HWND,
     /// Les deux groupes de contrôles ne figurent **pas** ici, contrairement à
     /// [`super::ajout`] : l'étape est fixée avant la création de la fenêtre et
     /// n'en change plus, le groupe inutile est masqué une fois pour toutes, et
@@ -334,7 +342,16 @@ fn lignes_numerotees(mots: &[String]) -> Zeroizing<String> {
 /// - `Err(_)` : un vrai échec — magasin de graines illisible, fenêtre
 ///   impossible à créer, écriture ratée. Jamais une phrase refusée ni un
 ///   presse-papiers occupé, qui laissent la fenêtre ouverte.
-pub fn afficher(vault: &UnlockedVault, paths: &VaultPaths, id: EntryId) -> Result<bool, CliError> {
+///
+/// `sans_controle` ne fait qu'une chose : pré-cocher, à l'état
+/// [`Etape::Saisie`], la case qui contourne la somme de contrôle. C'est elle,
+/// une fois affichée, qui décide — jamais cet argument directement.
+pub fn afficher(
+    vault: &UnlockedVault,
+    paths: &VaultPaths,
+    id: EntryId,
+    sans_controle: bool,
+) -> Result<bool, CliError> {
     // Lu **avant** toute fenêtre : un magasin illisible est un vrai échec, que
     // l'appelant doit voir sur la sortie d'erreur du terminal avec son message
     // complet — pas dans une étiquette d'une fenêtre visible de loin.
@@ -443,7 +460,17 @@ pub fn afficher(vault: &UnlockedVault, paths: &VaultPaths, id: EntryId) -> Resul
     let etiquette_absente = creer_etiquette(fenetre, ETIQUETTE_ABSENTE, 54, 34);
     let etiquette_graine = creer_etiquette(fenetre, ETIQUETTE_GRAINE, 96, 18);
     let champ_graine = creer_champ_graine(fenetre, 116);
-    let etiquette_avertissement = creer_etiquette(fenetre, ETIQUETTE_AVERTISSEMENT_GRAINE, 148, 48);
+    let case_sans_controle = creer_case_a_cocher(
+        fenetre,
+        ETIQUETTE_CASE_SANS_CONTROLE,
+        148,
+        ID_CASE_SANS_CONTROLE,
+    );
+    // Coche la case dès la création si `--sans-controle` accompagnait
+    // `--fenetre` : voir la documentation de `afficher` — c'est la case qui
+    // décide ensuite, pas ce paramètre.
+    cocher(case_sans_controle, sans_controle);
+    let etiquette_avertissement = creer_etiquette(fenetre, ETIQUETTE_AVERTISSEMENT_GRAINE, 176, 48);
 
     // `etiquette_finale` (y 292–324) s'enveloppe sur deux lignes à sa largeur
     // réelle ; `etiquette_statut` démarre à 330, sous sa seconde ligne, pour
@@ -486,6 +513,7 @@ pub fn afficher(vault: &UnlockedVault, paths: &VaultPaths, id: EntryId) -> Resul
         etiquette_absente,
         etiquette_graine,
         champ_graine,
+        case_sans_controle,
         etiquette_avertissement,
     ];
 
@@ -515,6 +543,7 @@ pub fn afficher(vault: &UnlockedVault, paths: &VaultPaths, id: EntryId) -> Resul
     let mut etat = Box::new(Etat {
         zone_phrase,
         champ_graine,
+        case_sans_controle,
         etiquette_statut,
         bouton_ok,
         bouton_fermer,
@@ -815,6 +844,7 @@ unsafe fn tenter_enregistrement(fenetre: HWND, etat: *mut Etat) {
     // reste vivant pendant les appels qui réentrent dans le `WNDPROC`
     // (`UpdateWindow`, `SendMessageW`) ni pendant l'écriture du fichier.
     let champ_graine = (*etat).champ_graine;
+    let case_sans_controle = (*etat).case_sans_controle;
     let statut = (*etat).etiquette_statut;
     let bouton_ok = (*etat).bouton_ok;
     let bouton_fermer = (*etat).bouton_fermer;
@@ -834,14 +864,21 @@ unsafe fn tenter_enregistrement(fenetre: HWND, etat: *mut Etat) {
     let mots = mots_de_la_phrase(&phrase);
     drop(phrase);
 
-    let graine = match WalletSeed::parse(mots) {
+    let sans_controle = case_est_cochee(case_sans_controle);
+    let issue = if sans_controle {
+        WalletSeed::parse_sans_controle(mots)
+    } else {
+        WalletSeed::parse(mots)
+    };
+    let graine = match issue {
         Ok(graine) => graine,
-        Err(_) => {
+        Err(erreur) => {
             // Le champ n'est **pas** vidé, pour la même raison que dans
             // `super::ajout` : une faute de frappe sur un mot ne doit pas
-            // coûter la ressaisie des vingt-trois autres. Le message ne dit ni
-            // quel mot ni combien de mots ont été saisis.
-            definir_texte(statut, ETAT_GRAINE_REFUSEE);
+            // coûter la ressaisie des vingt-trois autres. Le message dit la
+            // nature du refus, jamais quel mot ni combien de mots ont été
+            // saisis.
+            definir_texte(statut, message_de_refus(&erreur));
             SetFocus(champ_graine);
             return;
         }
@@ -851,6 +888,7 @@ unsafe fn tenter_enregistrement(fenetre: HWND, etat: *mut Etat) {
     EnableWindow(bouton_ok, 0);
     EnableWindow(bouton_fermer, 0);
     EnableWindow(champ_graine, 0);
+    EnableWindow(case_sans_controle, 0);
     UpdateWindow(fenetre);
 
     let mut rng = OsRng;
@@ -860,6 +898,7 @@ unsafe fn tenter_enregistrement(fenetre: HWND, etat: *mut Etat) {
     });
 
     EnableWindow(champ_graine, 1);
+    EnableWindow(case_sans_controle, 1);
     EnableWindow(bouton_ok, 1);
     EnableWindow(bouton_fermer, 1);
 
@@ -1101,7 +1140,7 @@ mod tests {
         id: EntryId,
         verifier: impl FnOnce(HWND),
     ) -> Option<Result<bool, CliError>> {
-        let fil = std::thread::spawn(move || afficher(&coffre, &paths, id));
+        let fil = std::thread::spawn(move || afficher(&coffre, &paths, id, false));
 
         // Attend l'apparition, sans attendre indéfiniment : sur une machine
         // sans station de fenêtre, le fil a déjà rendu son erreur.

@@ -285,6 +285,11 @@ enum Commande {
         /// Ouvre une fenêtre native au lieu des invites du terminal.
         #[arg(long = "fenetre")]
         fenetre: bool,
+        /// Enregistre la phrase même si sa somme de contrôle BIP-39 échoue.
+        /// Nécessaire pour les portefeuilles qui utilisent la liste de mots
+        /// BIP-39 avec un autre schéma de contrôle — Electrum, notamment.
+        #[arg(long = "sans-controle")]
+        sans_controle: bool,
     },
     /// Affiche la phrase mnémonique d'un portefeuille déjà enregistré.
     /// Toujours en mode direct, pour la même raison que `add-wallet`. Copiée
@@ -300,6 +305,11 @@ enum Commande {
         /// Ouvre une fenêtre native au lieu des invites du terminal.
         #[arg(long = "fenetre")]
         fenetre: bool,
+        /// Enregistre la phrase même si sa somme de contrôle BIP-39 échoue.
+        /// Nécessaire pour les portefeuilles qui utilisent la liste de mots
+        /// BIP-39 avec un autre schéma de contrôle — Electrum, notamment.
+        #[arg(long = "sans-controle")]
+        sans_controle: bool,
     },
     /// Modifie une entrée existante.
     Edit {
@@ -505,12 +515,16 @@ fn run(cli: Cli) -> Result<(), CliError> {
             afficher,
         } => run_show(&contexte, &selecteur, afficher),
         Commande::Add { generer, longueur } => run_add(&contexte, generer, longueur),
-        Commande::AddWallet { fenetre } => run_add_wallet(&contexte, fenetre),
+        Commande::AddWallet {
+            fenetre,
+            sans_controle,
+        } => run_add_wallet(&contexte, fenetre, sans_controle),
         Commande::RevealWalletSeed {
             selecteur,
             afficher,
             fenetre,
-        } => run_reveal_wallet_seed(&contexte, &selecteur, afficher, fenetre),
+            sans_controle,
+        } => run_reveal_wallet_seed(&contexte, &selecteur, afficher, fenetre, sans_controle),
         Commande::Edit { selecteur } => run_edit(&contexte, &selecteur),
         Commande::Remove { selecteur, oui } => run_remove(&contexte, &selecteur, oui),
         Commande::Generate {
@@ -1735,13 +1749,13 @@ fn run_add(contexte: &Contexte, generer: bool, longueur: Option<usize>) -> Resul
 /// L'adresse et la note suivent le chemin ordinaire ; la phrase mnémonique,
 /// proposée ensuite, n'est écrite que si l'utilisateur l'a effectivement
 /// saisie — une entrée de portefeuille peut exister sans graine enregistrée.
-fn run_add_wallet(contexte: &Contexte, fenetre: bool) -> Result<(), CliError> {
+fn run_add_wallet(contexte: &Contexte, fenetre: bool, sans_controle: bool) -> Result<(), CliError> {
     if fenetre {
         let mut vault = match wallet_window::ouverture::afficher(&contexte.paths)? {
             Some(vault) => vault,
             None => return Err(CliError::FenetrePortefeuilleAnnulee),
         };
-        return match wallet_window::ajout::afficher(&mut vault, &contexte.paths)? {
+        return match wallet_window::ajout::afficher(&mut vault, &contexte.paths, sans_controle)? {
             true => Ok(()),
             false => Err(CliError::FenetrePortefeuilleAnnulee),
         };
@@ -1767,7 +1781,7 @@ fn run_add_wallet(contexte: &Contexte, fenetre: bool) -> Result<(), CliError> {
         "Enregistrer la phrase mnémonique maintenant ? (recommandé)",
         true,
     )? {
-        enregistrer_la_graine(contexte, &vault, id)?;
+        enregistrer_la_graine(contexte, &vault, id, sans_controle)?;
     } else {
         println!(
             "Aucune graine enregistrée. Utilisez « sidvault reveal-wallet-seed » plus tard pour \
@@ -1786,6 +1800,7 @@ fn enregistrer_la_graine(
     contexte: &Contexte,
     vault: &sidvault_core::UnlockedVault,
     id: sidvault_core::model::EntryId,
+    sans_controle: bool,
 ) -> Result<(), CliError> {
     #[cfg(feature = "devtest")]
     let ligne = match &contexte.graine_de_test {
@@ -1799,7 +1814,17 @@ fn enregistrer_la_graine(
         terminal::read_masked("Phrase mnémonique (12 ou 24 mots séparés par des espaces) : ")?;
 
     let mots: Vec<String> = ligne.split_whitespace().map(|m| m.to_lowercase()).collect();
-    let graine = sidvault_core::wallet_seed::WalletSeed::parse(mots)?;
+    let graine = if sans_controle {
+        sidvault_core::wallet_seed::WalletSeed::parse_sans_controle(mots)?
+    } else {
+        sidvault_core::wallet_seed::WalletSeed::parse(mots)?
+    };
+    if sans_controle {
+        println!(
+            "Somme de contrôle BIP-39 non vérifiée, à votre demande : cette phrase est \
+             enregistrée telle quelle. SidVault ne peut pas dire si elle est correcte."
+        );
+    }
 
     let mut magasin = vault_ops::load_wallet_seeds(&contexte.paths, vault)?;
     magasin.set(id, graine);
@@ -1831,6 +1856,7 @@ fn run_reveal_wallet_seed(
     selecteur: &str,
     afficher: bool,
     fenetre: bool,
+    sans_controle: bool,
 ) -> Result<(), CliError> {
     if fenetre {
         let vault = match wallet_window::ouverture::afficher(&contexte.paths)? {
@@ -1843,7 +1869,12 @@ fn run_reveal_wallet_seed(
         // rien est donc rapporté sur le terminal, une fois la fenêtre
         // refermée — pas dans une fenêtre qui ne saurait qu'en faire.
         let id = selector::resolve(vault.list(), selecteur)?.id;
-        return match wallet_window::revelation::afficher(&vault, &contexte.paths, id)? {
+        return match wallet_window::revelation::afficher(
+            &vault,
+            &contexte.paths,
+            id,
+            sans_controle,
+        )? {
             true => Ok(()),
             false => Err(CliError::FenetrePortefeuilleAnnulee),
         };
@@ -1863,7 +1894,7 @@ fn run_reveal_wallet_seed(
         drop(magasin);
         println!("Aucune graine n'est enregistrée pour « {titre} ».");
         if terminal::read_yes_no("En enregistrer une maintenant ?", true)? {
-            enregistrer_la_graine(contexte, &vault, id)?;
+            enregistrer_la_graine(contexte, &vault, id, sans_controle)?;
         }
         return Ok(());
     };

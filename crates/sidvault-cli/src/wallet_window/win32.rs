@@ -35,6 +35,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows_sys::Win32::UI::Controls::{BST_CHECKED, BST_UNCHECKED};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SetActiveWindow, SetFocus, VK_ESCAPE, VK_RETURN,
 };
@@ -42,10 +43,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, CreateWindowExW, DispatchMessageW, FlashWindowEx, GetForegroundWindow,
     GetMessageW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsDialogMessageW,
     LoadCursorW, PostMessageW, RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowPos,
-    SetWindowTextW, ShowWindow, SystemParametersInfoW, TranslateMessage, FLASHWINFO, FLASHW_ALL,
-    FLASHW_TIMERNOFG, HWND_NOTOPMOST, HWND_TOPMOST, IDCANCEL, IDC_ARROW, IDOK, MSG,
-    NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOW,
-    WM_COMMAND, WM_KEYDOWN, WM_SETFONT, WNDCLASSW, WNDPROC, WS_CHILD, WS_VISIBLE,
+    SetWindowTextW, ShowWindow, SystemParametersInfoW, TranslateMessage, BM_GETCHECK, BM_SETCHECK,
+    BS_AUTOCHECKBOX, FLASHWINFO, FLASHW_ALL, FLASHW_TIMERNOFG, HWND_NOTOPMOST, HWND_TOPMOST,
+    IDCANCEL, IDC_ARROW, IDOK, MSG, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SWP_NOMOVE,
+    SWP_NOSIZE, SW_HIDE, SW_SHOW, WM_COMMAND, WM_KEYDOWN, WM_SETFONT, WNDCLASSW, WNDPROC, WS_CHILD,
+    WS_TABSTOP, WS_VISIBLE,
 };
 use zeroize::Zeroizing;
 
@@ -55,6 +57,10 @@ use zeroize::Zeroizing;
 pub(super) const MARGE: i32 = 16;
 pub(super) const LARGEUR_CLIENT: i32 = 468;
 pub(super) const LARGEUR_CHAMP: i32 = LARGEUR_CLIENT - 2 * MARGE;
+/// Hauteur d'une case à cocher : le texte qui l'accompagne joue le rôle
+/// d'une étiquette d'une ligne (18px ailleurs dans ces écrans), pas celui,
+/// plus haut, d'un champ de saisie — 20px lui laisse la même respiration.
+pub(super) const HAUTEUR_CASE: i32 = 20;
 
 pub(super) fn to_wide_null(s: &str) -> Vec<u16> {
     let mut wide: Vec<u16> = s.encode_utf16().collect();
@@ -174,6 +180,55 @@ pub(super) fn ligne(y: i32, hauteur: i32) -> Place {
 /// Étiquette non interactive, pleine largeur, au-dessus d'un champ ou seule.
 pub(super) fn creer_etiquette(parent: HWND, texte: &str, y: i32, hauteur: i32) -> HWND {
     creer_controle(parent, "STATIC", texte, 0, ligne(y, hauteur), 0)
+}
+
+/// Case à cocher standard, décochée à la création.
+///
+/// Aucune case n'existait dans ce module avant le jalon de validation
+/// BIP-39 : c'est le premier contrôle de ce type ici, d'où sa place dans les
+/// fondations partagées plutôt que dans l'un des deux écrans qui s'en
+/// servent.
+pub(super) fn creer_case_a_cocher(parent: HWND, texte: &str, y: i32, id: usize) -> HWND {
+    creer_controle(
+        parent,
+        "BUTTON",
+        texte,
+        WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+        ligne(y, HAUTEUR_CASE),
+        id,
+    )
+}
+
+/// Vrai si la case est cochée.
+pub(super) fn case_est_cochee(case: HWND) -> bool {
+    if case.is_null() {
+        return false;
+    }
+    // SAFETY: `case` est une fenêtre vivante créée par `creer_case_a_cocher`,
+    // et `BM_GETCHECK` ne fait que lire un état, sans toucher à la mémoire de
+    // l'appelant.
+    unsafe { SendMessageW(case, BM_GETCHECK, 0, 0) as u32 == BST_CHECKED }
+}
+
+/// Coche ou décoche une case, sans effet sur une case nulle (création
+/// échouée) — même précaution que [`definir_texte`]. Contre-partie de
+/// [`case_est_cochee`], pour le seul usage qui en a besoin : pré-cocher la
+/// case à la création quand `--sans-controle` accompagne `--fenetre`.
+pub(super) fn cocher(case: HWND, coche: bool) {
+    if case.is_null() {
+        return;
+    }
+    // SAFETY: `case` est une fenêtre vivante créée par `creer_case_a_cocher`,
+    // et `BM_SETCHECK` ne fait qu'écrire un état d'affichage, sans toucher à
+    // la mémoire de l'appelant.
+    unsafe {
+        SendMessageW(
+            case,
+            BM_SETCHECK,
+            if coche { BST_CHECKED } else { BST_UNCHECKED } as WPARAM,
+            0,
+        );
+    }
 }
 
 pub(super) fn appliquer_police(controle: HWND, police: HFONT) {

@@ -715,6 +715,53 @@ mod tests {
     }
 
     #[test]
+    fn le_chemin_sans_controle_accepte_une_somme_de_controle_fausse() {
+        let mut mots = mots_valides_12_variés();
+        mots[5] = "salt".to_owned();
+        // Refusée par le chemin par défaut…
+        assert_eq!(
+            WalletSeed::parse(mots.clone()),
+            Err(Error::MnemonicChecksum)
+        );
+        // …acceptée par le chemin explicite, qui existe pour Electrum.
+        assert!(WalletSeed::parse_sans_controle(mots).is_ok());
+    }
+
+    #[test]
+    fn le_chemin_sans_controle_refuse_quand_meme_les_deux_autres_motifs() {
+        let mut mots = mots_valides_12();
+        mots[5] = "cecinestpasunmotbip39".to_owned();
+        assert_eq!(
+            WalletSeed::parse_sans_controle(mots),
+            Err(Error::MnemonicUnknownWord)
+        );
+        assert_eq!(
+            WalletSeed::parse_sans_controle(mots_valides_12().into_iter().take(11).collect()),
+            Err(Error::MnemonicWordCount)
+        );
+    }
+
+    #[test]
+    fn une_graine_enregistree_sans_controle_se_relit_normalement() {
+        // La preuve que le contournement ne crée pas un second format : ce
+        // qu'il écrit passe par le même scellement et la même relecture.
+        let mut mots = mots_valides_12_variés();
+        mots[0] = "lemon".to_owned();
+        let graine = WalletSeed::parse_sans_controle(mots).unwrap();
+
+        let vault_id = VaultId::from_bytes([3u8; 32]);
+        let cle = random_key(&mut TestRng::new(4));
+        let id = EntryId::from_bytes([9u8; 16]);
+
+        let mut magasin = WalletSeedStore::empty(vault_id);
+        magasin.set(id, graine.clone());
+        let octets = magasin.save(&cle, &mut TestRng::new(5)).unwrap();
+
+        let relu = WalletSeedStore::load(&octets, &cle, vault_id).unwrap();
+        assert_eq!(relu.get(&id), Some(&graine));
+    }
+
+    #[test]
     fn deux_entrees_distinctes_cohabitent() {
         let mut rng = TestRng::new(12);
         let key = random_key(&mut rng);
