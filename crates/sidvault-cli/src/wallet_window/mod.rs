@@ -1,5 +1,6 @@
-//! Fenêtre native (Win32/GDI) pour ajouter ou consulter un portefeuille
-//! crypto — `sidvault add-wallet --fenetre` / `reveal-wallet-seed --fenetre`.
+//! Fenêtre native (Win32/GDI) pour ajouter, consulter ou vérifier un
+//! portefeuille crypto — `sidvault add-wallet --fenetre`,
+//! `reveal-wallet-seed --fenetre`, `verify-wallet-seed --fenetre`.
 //!
 //! Même raison d'être que `crate::recovery_kit` et
 //! `sidvault_agent::win32::unlock_window` : la phrase mnémonique d'un
@@ -23,7 +24,9 @@
 //!   ouvre le coffre en mode direct.
 //! - [`ajout`] : écran du flux `add-wallet --fenetre`.
 //! - [`revelation`] : écran du flux `reveal-wallet-seed --fenetre`.
-//! - `win32` : les fondations Win32 que les trois partagent (création de
+//! - [`verification`] : écran du flux `verify-wallet-seed --fenetre` — le
+//!   seul des quatre qui n'écrit rien, ni coffre ni fichier de graines.
+//! - `win32` : les fondations Win32 que les quatre partagent (création de
 //!   contrôles, police, lecture et écriture de texte, mise au premier plan).
 //!   **Privé** : c'est un détail d'implémentation de ce module tree, pas une
 //!   bibliothèque — voir son en-tête pour ce qui y entre et ce qui n'y entre
@@ -32,4 +35,5 @@
 pub mod ajout;
 pub mod ouverture;
 pub mod revelation;
+pub mod verification;
 mod win32;

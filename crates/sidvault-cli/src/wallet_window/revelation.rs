@@ -109,8 +109,9 @@ use super::win32::{
 
 /// Nom de classe de fenêtre, propre à cet écran. Distinct de celles de
 /// l'écran d'ouverture (`SidVaultFenetrePortefeuilleOuverture`) et de l'écran
-/// d'ajout (`SidVaultFenetrePortefeuilleAjout`), des deux que ce binaire
-/// enregistre déjà (`SidVaultFenetreKitRecuperation`,
+/// d'ajout (`SidVaultFenetrePortefeuilleAjout`), de celle de l'écran de
+/// vérification (`SidVaultFenetrePortefeuilleVerification`), des deux que ce
+/// binaire enregistre déjà (`SidVaultFenetreKitRecuperation`,
 /// `SidVaultFenetreExportTotp`) et de celle de l'agent
 /// (`SidVaultFenetreDeverrouillage`) : deux `RegisterClassW` du même nom dans
 /// un même processus, le second échoue et la fenêtre ne s'affiche jamais.
@@ -1008,6 +1009,7 @@ mod tests {
         for autre in [
             "SidVaultFenetrePortefeuilleOuverture",
             "SidVaultFenetrePortefeuilleAjout",
+            "SidVaultFenetrePortefeuilleVerification",
             "SidVaultFenetreKitRecuperation",
             "SidVaultFenetreExportTotp",
             "SidVaultFenetreDeverrouillage",

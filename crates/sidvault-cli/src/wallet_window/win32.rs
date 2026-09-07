@@ -1,4 +1,4 @@
-//! Fondations Win32 communes aux trois écrans de [`super`].
+//! Fondations Win32 communes aux quatre écrans de [`super`].
 //!
 //! # Pourquoi ce module existe, et jusqu'où il va
 //!
@@ -12,7 +12,7 @@
 //! endroits où oublier de le faire.
 //!
 //! La mise en commun s'arrête là où commence ce qui distingue réellement les
-//! trois écrans, et **rien de plus n'est généralisé** :
+//! quatre écrans, et **rien de plus n'est généralisé** :
 //!
 //! - Chaque module garde son `WNDPROC`, son `Etat`, son `etat_de`, son nom de
 //!   classe et sa disposition. Ce sont eux, l'écran.
@@ -51,7 +51,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use zeroize::Zeroizing;
 
-/// Disposition commune, en pixels de la zone client. Les trois écrans ont la
+/// Disposition commune, en pixels de la zone client. Les quatre écrans ont la
 /// même marge et la même largeur : seule leur **hauteur** diffère, et elle
 /// reste déclarée par chacun d'eux.
 pub(super) const MARGE: i32 = 16;
@@ -360,7 +360,7 @@ pub(super) fn amener_au_premier_plan(fenetre: HWND, focus: HWND) {
 /// Boucle de messages bloquante, où Entrée vaut « valider » et Échap
 /// « annuler ».
 ///
-/// **Deux des trois écrans l'emploient.** [`super::revelation`] garde la
+/// **Trois des quatre écrans l'emploient.** [`super::revelation`] garde la
 /// sienne : sur un écran de lecture, Entrée doit refermer plutôt que copier un
 /// secret irrécupérable au presse-papiers, ce qui est une vraie différence de
 /// comportement et non de forme.

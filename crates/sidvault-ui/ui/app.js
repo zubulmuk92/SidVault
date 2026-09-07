@@ -900,7 +900,24 @@ async function rafraichirPortefeuilles() {
         annoncer("La fenêtre de révélation ne s'est pas ouverte comme prévu.", "echec");
       }
     });
-    item.append(libelle, boutonReveler);
+    const boutonVerifier = document.createElement("button");
+    boutonVerifier.type = "button";
+    boutonVerifier.className = "discret";
+    boutonVerifier.textContent = "Vérifier…";
+    boutonVerifier.addEventListener("click", async () => {
+      const ouverte = await appeler("ouvrir_verification_portefeuille", {
+        id: portefeuille.id,
+      });
+      // `undefined` : l'appel a échoué et `traiterErreur` l'a déjà dit.
+      if (ouverte === undefined) return;
+      // `false` : le sous-processus s'est terminé sur un code non nul. Ce
+      // n'est **pas** « la phrase était fausse » — cette page n'apprend
+      // jamais le verdict, qui reste dans la fenêtre native.
+      if (!ouverte) {
+        annoncer("La fenêtre de vérification ne s'est pas ouverte comme prévu.", "echec");
+      }
+    });
+    item.append(libelle, boutonReveler, boutonVerifier);
     liste.append(item);
   }
 }

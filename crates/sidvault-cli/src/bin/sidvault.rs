@@ -1970,7 +1970,24 @@ fn run_verify_wallet_seed(
     fenetre: bool,
 ) -> Result<(), CliError> {
     if fenetre {
-        return Err(CliError::FenetrePortefeuilleAnnulee);
+        let vault = match wallet_window::ouverture::afficher(&contexte.paths)? {
+            Some(vault) => vault,
+            None => return Err(CliError::FenetrePortefeuilleAnnulee),
+        };
+        // Le sélecteur est résolu **après** l'écran d'ouverture, comme pour
+        // la révélation : il n'y a pas d'index à consulter avant que le
+        // coffre ne soit déchiffré.
+        let id = selector::resolve(vault.list(), selecteur)?.id;
+        // Le booléen rendu par la fenêtre dit si la comparaison a **pu**
+        // avoir lieu, jamais son verdict — voir la documentation de
+        // `wallet_window::verification::afficher`. Il suit donc la même
+        // règle de codes de sortie que le chemin terminal ci-dessous : `0`
+        // dès qu'un verdict a été montré, quel qu'il soit, et non nul quand
+        // rien n'a été comparé.
+        return match wallet_window::verification::afficher(&vault, &contexte.paths, id)? {
+            true => Ok(()),
+            false => Err(CliError::FenetrePortefeuilleAnnulee),
+        };
     }
 
     let vault = ouvrir_en_direct(contexte)?;

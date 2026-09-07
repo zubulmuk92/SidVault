@@ -95,10 +95,14 @@ fn indice_du_mot(mot: &str) -> Option<u16> {
 /// [`WalletSeed::depuis_contenu_dechiffre`] ne reconstruit que des mots déjà
 /// scellés par ce même code — ce cas est donc inatteignable aujourd'hui.
 /// Il est néanmoins rendu, jamais paniqué, parce que
-/// [`WalletSeedStore::verifie`] sera appelée depuis un `WNDPROC` Win32
-/// (Task 4 de ce jalon), où une panique tue le processus entier
-/// (`docs/design.md` §8) : un invariant rompu ailleurs doit produire un
-/// verdict, jamais un chemin capable d'abattre la fenêtre qui l'affiche.
+/// [`WalletSeedStore::verifie`] est appelée depuis un `WNDPROC` Win32 — la
+/// fenêtre de `verify-wallet-seed --fenetre` —, où une panique tue le
+/// processus entier (`docs/design.md` §8) : un invariant rompu ailleurs doit
+/// produire un verdict, jamais un chemin capable d'abattre la fenêtre qui
+/// l'affiche. Le test
+/// `une_graine_aux_mots_hors_liste_ne_correspond_a_rien_sans_paniquer`
+/// couvre cette branche, pour qu'un retour à `.expect(...)` échoue au lieu
+/// de passer au vert.
 fn forme_canonique(graine: &WalletSeed) -> Option<Zeroizing<Vec<u8>>> {
     let mut octets = Zeroizing::new(Vec::with_capacity(graine.words().len() * 2));
     for mot in graine.words() {
@@ -465,18 +469,34 @@ impl WalletSeedStore {
     /// mot trouvé, si bien que le temps de construction dépend des indices
     /// des mots **enregistrés** — une statistique du contenu, réintroduite au
     /// temps, à côté de la comparaison elle-même qui, elle, reste à temps
-    /// constant. Ce canal est accepté, pas fermé, pour quatre raisons :
+    /// constant. Ce canal est accepté, pas fermé, pour trois raisons :
     ///
-    /// - il est borné : au plus 2048 comparaisons de `&str` par mot, une
-    ///   seule fois par lancement de processus, jamais en boucle ;
-    /// - il est noyé dans l'Argon2 de l'ouverture du coffre, qui précède
-    ///   nécessairement tout appel à `verifie` ;
+    /// - son amplitude est bornée : au plus 2048 comparaisons de `&str` par
+    ///   mot, soit quelques microsecondes ;
     /// - il n'y a aucun oracle scriptable pour l'exploiter : ce verdict
     ///   n'entre jamais dans un code de sortie, et la commande qui l'expose
     ///   (`verify-wallet-seed`) n'est pas scriptable ;
     /// - surtout, atteindre `verifie` exige d'avoir **déjà ouvert le
     ///   coffre** — et quiconque peut l'ouvrir peut simplement lancer
-    ///   `reveal-wallet-seed`, qui affiche la phrase directement.
+    ///   `reveal-wallet-seed`, qui affiche la phrase directement. C'est
+    ///   cette raison-là qui porte l'acceptation ; les deux autres ne font
+    ///   que la border.
+    ///
+    /// **Deux justifications ont été retirées d'ici**, parce que l'écran
+    /// de `sidvault-cli` qui appelle cette fonction les a rendues fausses et
+    /// qu'elles rassuraient plus que le code ne tient : « une seule mesure
+    /// par lancement de processus, jamais en boucle » et « noyé dans
+    /// l'Argon2 de l'ouverture du coffre ». La fenêtre de vérification
+    /// (`wallet_window::verification`) ne se referme pas sur un verdict
+    /// négatif — c'est délibéré, retaper vingt-quatre mots pour une
+    /// faute sur l'un d'eux ferait abandonner la vérification. « Vérifier »
+    /// se presse donc autant de fois qu'on veut, et chaque pression
+    /// reconstruit la forme canonique des **mêmes** mots enregistrés, sans
+    /// repasser par l'Argon2 de l'ouverture. Le même signal est ainsi
+    /// mesurable N fois, ce qui permet d'en moyenner le bruit : c'est un
+    /// gain réel pour qui mesure, et le nier serait faux. Ce gain ne mène
+    /// nulle part que la troisième raison ne rende déjà sans objet — mais ce
+    /// n'est pas la même affirmation.
     pub fn verifie(&self, id: &EntryId, candidate: &WalletSeed) -> Option<bool> {
         let enregistree = self.get(id)?;
         let attendue = match forme_canonique(enregistree) {
@@ -934,6 +954,40 @@ mod tests {
         mots[5] = "salt".to_owned();
         let approchante = WalletSeed::parse_sans_controle(mots).unwrap();
         assert_eq!(magasin.verifie(&id, &approchante), Some(false));
+    }
+
+    /// [`forme_canonique`] rend `None` sur un mot hors liste BIP-39, et
+    /// [`WalletSeedStore::verifie`] en fait un `Some(false)` plutôt qu'une
+    /// panique — parce qu'elle est appelée depuis un `WNDPROC` Win32, où une
+    /// panique tue le processus entier (`docs/design.md` §8).
+    ///
+    /// Cette branche est inatteignable par les portes d'entrée publiques,
+    /// qui refusent toutes un mot hors liste. Elle est atteignable **sans
+    /// aucun artifice** par [`WalletSeed::depuis_contenu_dechiffre`], `fn`
+    /// privé du module donc visible d'ici, et qui ne revalide rien par
+    /// conception : c'est exactement la porte par laquelle un invariant
+    /// rompu ailleurs (fichier scellé par une version future, bogue de
+    /// sérialisation) arriverait jusqu'ici en production.
+    ///
+    /// Sans ce test, un retour à `.expect(...)` passerait au vert et
+    /// abattrait la fenêtre de vérification.
+    #[test]
+    fn une_graine_aux_mots_hors_liste_ne_correspond_a_rien_sans_paniquer() {
+        let vault_id = VaultId::from_bytes([1u8; 32]);
+        let id = EntryId::from_bytes([5u8; 16]);
+        let hors_liste = mots("zzz zzz zzz zzz zzz zzz zzz zzz zzz zzz zzz zzz");
+
+        // Côté graine enregistrée.
+        let mut magasin = WalletSeedStore::empty(vault_id);
+        magasin.set(id, WalletSeed::depuis_contenu_dechiffre(hors_liste.clone()));
+        let candidate = WalletSeed::parse(mots_valides_12()).unwrap();
+        assert_eq!(magasin.verifie(&id, &candidate), Some(false));
+
+        // Côté candidate, l'autre appel à `forme_canonique`.
+        let mut magasin = WalletSeedStore::empty(vault_id);
+        magasin.set(id, WalletSeed::parse(mots_valides_12()).unwrap());
+        let candidate = WalletSeed::depuis_contenu_dechiffre(hors_liste);
+        assert_eq!(magasin.verifie(&id, &candidate), Some(false));
     }
 
     #[test]
