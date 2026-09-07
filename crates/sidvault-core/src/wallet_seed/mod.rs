@@ -151,8 +151,8 @@ impl WalletSeed {
             graine
                 .words
                 .iter()
-                .map(|mot| indice_du_mot(mot).expect("mot déjà validé"))
-                .collect::<Vec<u16>>(),
+                .map(|mot| indice_du_mot(mot).ok_or(Error::MnemonicUnknownWord))
+                .collect::<Result<Vec<u16>>>()?,
         );
         if !somme_de_controle_valide(&indices) {
             return Err(Error::MnemonicChecksum);
@@ -485,9 +485,6 @@ mod tests {
             } else {
                 mots_valides_24().into_iter().take(n).collect()
             };
-            if mots.len() != n {
-                continue;
-            }
             assert_eq!(
                 WalletSeed::parse(mots),
                 Err(Error::MnemonicWordCount),
