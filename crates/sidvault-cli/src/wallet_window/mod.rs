@@ -25,7 +25,9 @@
 //! - [`ajout`] : écran du flux `add-wallet --fenetre`.
 //! - [`revelation`] : écran du flux `reveal-wallet-seed --fenetre`.
 //! - [`verification`] : écran du flux `verify-wallet-seed --fenetre` — le
-//!   seul des quatre qui n'écrit rien, ni coffre ni fichier de graines.
+//!   seul des trois écrans de flux qui n'écrit rien, ni coffre ni fichier de
+//!   graines (`ouverture` non plus, mais il ne fait rien d'autre
+//!   qu'ouvrir : ce n'est pas un écran de flux).
 //! - `win32` : les fondations Win32 que les quatre partagent (création de
 //!   contrôles, police, lecture et écriture de texte, mise au premier plan).
 //!   **Privé** : c'est un détail d'implémentation de ce module tree, pas une

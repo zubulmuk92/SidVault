@@ -522,7 +522,7 @@ unsafe fn tenter_verification(etat: *mut Etat) {
     // somme de contrôle n'est donc jamais un motif de refus ici, et le
     // message qui en parle — qui renvoie à une case à cocher absente de cet
     // écran — est inatteignable ; c'est ce que fige le test
-    // `le_message_de_somme_de_controle_est_inatteignable_ici`.
+    // `une_somme_de_controle_fausse_est_comparee_et_non_refusee`.
     let candidate = match WalletSeed::parse_sans_controle(mots) {
         Ok(candidate) => candidate,
         Err(erreur) => {
@@ -708,28 +708,6 @@ mod tests {
         assert!(ETAT_NE_CORRESPOND_PAS.contains("n'a pas été affichée"));
     }
 
-    /// Le message de somme de contrôle de [`message_de_refus`] renvoie à une
-    /// case à cocher qui n'existe que dans les écrans d'écriture. Il ne peut
-    /// pas s'afficher ici, parce que le candidat est lu par
-    /// `parse_sans_controle`, qui ne rend jamais `MnemonicChecksum`.
-    ///
-    /// Ce test l'épingle : un passage à `parse` — « ce serait plus rigoureux
-    /// de valider aussi ici » — ferait apparaître dans cette fenêtre un
-    /// message qui désigne une case introuvable, et casserait au passage la
-    /// vérification d'une graine Electrum.
-    #[test]
-    fn le_message_de_somme_de_controle_est_inatteignable_ici() {
-        let mots = mots_de_la_phrase(PHRASE_SOMME_FAUSSE);
-        assert!(
-            WalletSeed::parse(mots.clone()).is_err(),
-            "la phrase témoin doit bien avoir une somme de contrôle fausse"
-        );
-        assert!(
-            WalletSeed::parse_sans_controle(mots).is_ok(),
-            "le chemin employé par cet écran doit l'accepter"
-        );
-    }
-
     /// Retrouve la fenêtre de cette classe, depuis le fil du test.
     fn trouver_la_fenetre() -> HWND {
         let nom = to_wide_null(CLASSE);
@@ -902,6 +880,52 @@ mod tests {
             std::fs::read(&chemin_graines).unwrap(),
             avant,
             "le fichier des graines a été réécrit par un écran de lecture seule"
+        );
+    }
+
+    /// Une phrase à somme de contrôle fausse mais aux mots tous connus doit
+    /// être **comparée**, pas refusée pour somme de contrôle : le candidat
+    /// est lu par `parse_sans_controle` (voir l'en-tête du module), qui
+    /// l'accepte. Le verdict affiché doit donc être [`ETAT_NE_CORRESPOND_PAS`]
+    /// — la phrase diffère bien de celle enregistrée —, jamais le message de
+    /// [`message_de_refus`] pour `MnemonicChecksum`, qui renverrait vers une
+    /// case à cocher absente de cet écran.
+    ///
+    /// Un passage de `parse_sans_controle` à `parse`, ligne où le candidat
+    /// est construit — « ce serait plus rigoureux de valider aussi ici » —
+    /// casse ce test : le refus de somme de contrôle prendrait la place du
+    /// verdict de comparaison, et casserait au passage la vérification d'une
+    /// graine Electrum enregistrée par le contournement de `--sans-controle`.
+    #[test]
+    fn une_somme_de_controle_fausse_est_comparee_et_non_refusee() {
+        let _verrou = serialiser();
+        let dossier = tempfile::tempdir().unwrap();
+        let (coffre, paths, id) = coffre_de_test(dossier.path());
+        enregistrer_une_graine(&paths, &coffre, id);
+
+        let mut verdict_lu = None;
+        let Some(issue) = afficher_piloter_puis_fermer(coffre, paths, id, |fenetre| {
+            let champ = controle(fenetre, ID_CHAMP_PHRASE);
+            let verdict = controle(fenetre, ID_ETIQUETTE_VERDICT);
+            if champ.is_null() || verdict.is_null() {
+                return;
+            }
+            saisir(champ, PHRASE_SOMME_FAUSSE);
+            presser_verifier(fenetre);
+            verdict_lu = Some(texte(verdict));
+        }) else {
+            return;
+        };
+
+        assert_eq!(
+            verdict_lu.as_deref(),
+            Some(ETAT_NE_CORRESPOND_PAS),
+            "une somme de contrôle fausse doit être comparée, pas refusée"
+        );
+        assert_eq!(
+            issue.as_ref().map_err(|e| e.to_string()),
+            Ok(&true),
+            "la comparaison a bien eu lieu"
         );
     }
 

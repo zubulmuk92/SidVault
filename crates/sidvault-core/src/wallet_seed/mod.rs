@@ -473,9 +473,12 @@ impl WalletSeedStore {
     ///
     /// - son amplitude est bornée : au plus 2048 comparaisons de `&str` par
     ///   mot, soit quelques microsecondes ;
-    /// - il n'y a aucun oracle scriptable pour l'exploiter : ce verdict
-    ///   n'entre jamais dans un code de sortie, et la commande qui l'expose
-    ///   (`verify-wallet-seed`) n'est pas scriptable ;
+    /// - aucun moyen de déclencher et chronométrer cette mesure sans une
+    ///   action humaine par mesure : chaque appel naît d'une pression du
+    ///   bouton « Vérifier » d'une fenêtre Win32 native, elle-même
+    ///   inatteignable sans être passé par une saisie interactive du mot de
+    ///   passe maître (`master_password::read_once`, hors fonctionnalité
+    ///   `devtest`) — rien ne peut poser ce clic à la place d'un humain ;
     /// - surtout, atteindre `verifie` exige d'avoir **déjà ouvert le
     ///   coffre** — et quiconque peut l'ouvrir peut simplement lancer
     ///   `reveal-wallet-seed`, qui affiche la phrase directement. C'est

@@ -895,9 +895,13 @@ async function rafraichirPortefeuilles() {
       // `undefined` : l'appel a échoué et `traiterErreur` l'a déjà dit.
       if (ouverte === undefined) return;
       // `false` : le sous-processus s'est terminé sur un code non nul. On ne
-      // sait pas lequel — le message ne prétend donc pas connaître la cause.
+      // sait pas lequel — le plus courant est l'annulation de l'écran
+      // d'ouverture (mot de passe maître), mais un vrai échec (fenêtre non
+      // créée, écriture d'une graine nouvellement saisie qui échoue) est
+      // aussi possible : le message ne prétend donc pas savoir laquelle, ni
+      // que la fenêtre ne s'est jamais ouverte.
       if (!ouverte) {
-        annoncer("La fenêtre de révélation ne s'est pas ouverte comme prévu.", "echec");
+        annoncer("La fenêtre de révélation ne s'est pas ouverte, ou s'est refermée sans avoir abouti.", "echec");
       }
     });
     const boutonVerifier = document.createElement("button");
@@ -912,9 +916,16 @@ async function rafraichirPortefeuilles() {
       if (ouverte === undefined) return;
       // `false` : le sous-processus s'est terminé sur un code non nul. Ce
       // n'est **pas** « la phrase était fausse » — cette page n'apprend
-      // jamais le verdict, qui reste dans la fenêtre native.
+      // jamais le verdict, qui reste dans la fenêtre native. C'est aussi
+      // l'issue normale d'une fermeture sans avoir pressé « Vérifier »
+      // (mauvais portefeuille, sauvegarde papier pas sous la main) ou d'une
+      // entrée sans graine enregistrée : le message reste donc muet sur la
+      // cause comme sur le verdict.
       if (!ouverte) {
-        annoncer("La fenêtre de vérification ne s'est pas ouverte comme prévu.", "echec");
+        annoncer(
+          "La fenêtre de vérification s'est refermée sans qu'aucune comparaison ait eu lieu.",
+          "echec",
+        );
       }
     });
     item.append(libelle, boutonReveler, boutonVerifier);
