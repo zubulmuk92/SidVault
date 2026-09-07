@@ -225,7 +225,7 @@ pub(super) fn cocher(case: HWND, coche: bool) {
         SendMessageW(
             case,
             BM_SETCHECK,
-            if coche { BST_CHECKED } else { BST_UNCHECKED } as WPARAM,
+            (if coche { BST_CHECKED } else { BST_UNCHECKED }) as WPARAM,
             0,
         );
     }

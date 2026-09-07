@@ -153,14 +153,23 @@ const ETAT_CREE: &str = "Portefeuille enregistré. La phrase mnémonique est fac
 const ETAT_GRAINE_VIDE: &str = "Saisissez la phrase, ou terminez sans elle.";
 /// Trois refus distincts, jamais un message générique : la longueur, le mot
 /// hors liste, la somme de contrôle. `pub(crate)`, comme [`ETIQUETTE_GRAINE`] :
-/// partagés avec [`super::revelation`], qui valide la même phrase par le même
-/// [`WalletSeed::parse`].
+/// partagés avec [`super::revelation`], qui valide la même phrase par le
+/// même choix entre [`WalletSeed::parse`] et
+/// [`WalletSeed::parse_sans_controle`] — jamais un troisième format.
 pub(crate) const ETAT_GRAINE_LONGUEUR: &str = "Phrase refusée : il faut 12, 15, 18, 21 ou 24 mots.";
 pub(crate) const ETAT_GRAINE_MOT_INCONNU: &str =
     "Phrase refusée : un des mots n'appartient pas à la liste BIP-39.";
+/// Nomme la case plutôt que de la pointer (« ci-dessus »/« ci-dessous ») :
+/// une direction serait juste aujourd'hui et redeviendrait fausse au
+/// prochain déplacement d'un contrôle — dans `ajout.rs` la case est
+/// au-dessus de cette étiquette de statut, dans `revelation.rs` aussi, mais
+/// rien ne garantit que ça reste vrai. Le libellé cité doit rester
+/// **identique** à [`ETIQUETTE_CASE_SANS_CONTROLE`] : le test
+/// `le_message_de_controle_nomme_la_case_sans_la_pointer` l'épingle.
 pub(crate) const ETAT_GRAINE_CONTROLE: &str =
     "Phrase refusée : somme de contrôle BIP-39 invalide — presque toujours une faute de \
-     recopie. Si ce portefeuille n'est pas BIP-39 (Electrum), cochez la case ci-dessous.";
+     recopie. Si ce portefeuille n'est pas BIP-39 (Electrum), cochez la case « Enregistrer \
+     sans vérifier la somme de contrôle ».";
 /// Libellé de la case elle-même. `pub(crate)` pour la même raison.
 pub(crate) const ETIQUETTE_CASE_SANS_CONTROLE: &str =
     "Enregistrer sans vérifier la somme de contrôle";
@@ -895,6 +904,23 @@ mod tests {
         ] {
             assert!(!message.contains('{'), "message paramétré : {message}");
         }
+    }
+
+    /// Le message de refus par somme de contrôle doit **nommer** la case qui
+    /// contourne la vérification, jamais la **pointer** (« ci-dessus » ou
+    /// « ci-dessous ») : une direction serait juste aujourd'hui et
+    /// redeviendrait fausse au prochain déplacement d'un contrôle, alors que
+    /// nommer la case reste vrai quelle que soit la disposition. Le libellé
+    /// cité doit rester identique à [`ETIQUETTE_CASE_SANS_CONTROLE`], sans
+    /// quoi les deux finiraient par diverger sans que rien ne le signale.
+    #[test]
+    fn le_message_de_controle_nomme_la_case_sans_la_pointer() {
+        assert!(
+            ETAT_GRAINE_CONTROLE.contains(ETIQUETTE_CASE_SANS_CONTROLE),
+            "le message ne cite pas le libellé exact de la case"
+        );
+        assert!(!ETAT_GRAINE_CONTROLE.contains("ci-dessus"));
+        assert!(!ETAT_GRAINE_CONTROLE.contains("ci-dessous"));
     }
 
     /// La correspondance refus → message doit rester exhaustive et distincte :
