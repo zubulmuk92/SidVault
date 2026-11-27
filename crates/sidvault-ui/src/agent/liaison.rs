@@ -182,6 +182,21 @@ impl Liaison {
         }
     }
 
+    /// Active ou désactive Windows Hello. Aucun secret dans aucun sens :
+    /// l'agent tire, scelle et inscrit lui-même le secret. L'activation attend
+    /// le geste de l'utilisateur dans l'invite du système.
+    pub fn basculer_hello(&mut self, activer: bool) -> Result<(), UiError> {
+        let (requete, nom) = if activer {
+            (Request::EnableHello, "EnableHello")
+        } else {
+            (Request::DisableHello, "DisableHello")
+        };
+        match self.appeler(requete)? {
+            Response::Ok => Ok(()),
+            autre => Err(Self::refus(autre, nom)),
+        }
+    }
+
     /// Copie le fichier coffre chiffré vers `destination`, choisie par
     /// l'utilisateur via une boîte de dialogue native.
     ///

@@ -261,6 +261,18 @@
         </section>
 
         <section class="ligne">
+          <h3>Windows Hello</h3>
+          <p class="aide">
+            Déverrouille le coffre par empreinte, visage ou PIN Windows, sans
+            mot de passe maître. Le mot de passe reste toujours accepté, et
+            redevient obligatoire 7 jours après le dernier. Quiconque connaît
+            votre PIN Windows peut alors ouvrir le coffre sur cette machine.
+          </p>
+          <p class="aide" id="hello-etat"></p>
+          <button type="button" id="bouton-hello" class="secondaire" hidden></button>
+        </section>
+
+        <section class="ligne">
           <h3>Machines enrôlées</h3>
           <p class="aide" id="machines-vide" hidden>
             Aucune machine enrôlée pour l'instant.

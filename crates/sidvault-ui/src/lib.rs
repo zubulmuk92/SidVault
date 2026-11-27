@@ -133,6 +133,8 @@ pub fn run() {
             commands::demander_deverrouillage,
             commands::lister_machines,
             commands::exporter_coffre,
+            commands::etat_hello,
+            commands::basculer_hello,
             commands::reparer_hote_natif,
             commands::diagnostiquer,
             commands::ouvrir_ajout_portefeuille,

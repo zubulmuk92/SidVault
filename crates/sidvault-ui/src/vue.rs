@@ -154,6 +154,12 @@ pub fn machines_enrolees(slots: &[KeyslotSummary]) -> Vec<MachineRow> {
         .collect()
 }
 
+/// Windows Hello est-il activé ? Vrai dès qu'un keyslot `Hello` existe : le
+/// coffre est local à cette machine, son slot Hello est donc le sien.
+pub fn hello_actif(slots: &[KeyslotSummary]) -> bool {
+    slots.iter().any(|s| s.kind == KeyslotKindWire::Hello)
+}
+
 /// Un portefeuille crypto, tel qu'affiché dans la page Paramètres.
 ///
 /// **Jamais la phrase mnémonique** : voir `EntryKindUi::CryptoWallet` et
@@ -401,6 +407,25 @@ mod tests {
         assert_eq!(machines.len(), 2);
         assert_eq!(machines[0].label_id, 42);
         assert_eq!(machines[1].label_id, 43);
+    }
+
+    #[test]
+    fn hello_est_actif_seulement_avec_un_slot_hello_qui_n_est_pas_une_machine() {
+        use sidvault_proto::response::{KeyslotKindWire, KeyslotSummary};
+
+        let slot = |kind, label_id| KeyslotSummary {
+            index: 0,
+            kind,
+            label_id,
+        };
+        let sans = vec![slot(KeyslotKindWire::PasswordKeyfile, 0)];
+        assert!(!hello_actif(&sans));
+        let avec = vec![
+            slot(KeyslotKindWire::PasswordKeyfile, 0),
+            slot(KeyslotKindWire::Hello, 7),
+        ];
+        assert!(hello_actif(&avec));
+        assert!(machines_enrolees(&avec).is_empty());
     }
 
     #[test]
