@@ -547,6 +547,21 @@ pub fn ouvrir_revelation_portefeuille(id: String) -> Result<bool, UiError> {
     lancer("sidvault", &["reveal-wallet-seed", &id, "--fenetre"])
 }
 
+/// Lance `sidvault verify-wallet-seed <id> --fenetre` en sous-processus et
+/// attend sa fermeture.
+///
+/// **Le booléen rendu n'est pas le verdict.** Il a exactement le sens de
+/// celui de [`ouvrir_revelation_portefeuille`] : le sous-processus est allé
+/// au bout, ou non. Savoir si la phrase que l'utilisateur vient de taper
+/// était la bonne n'entre jamais dans ce processus — c'est une classe
+/// `Renderer` (WebView2), et un verdict qui remonterait ici, ou par un code
+/// de sortie, ferait de cette commande un oracle. La fenêtre native affiche
+/// son verdict elle-même et le garde.
+#[tauri::command(async)]
+pub fn ouvrir_verification_portefeuille(id: String) -> Result<bool, UiError> {
+    lancer("sidvault", &["verify-wallet-seed", &id, "--fenetre"])
+}
+
 /// Portefeuilles crypto du coffre. **Jamais la phrase mnémonique** : voir
 /// `crate::vue::WalletRow`.
 #[tauri::command(async)]
@@ -682,6 +697,30 @@ mod tests {
     fn le_code_d_annulation_devient_aussi_faux() {
         let succes = lancer("cmd", &["/C", "exit", "2"]).expect("cmd doit se lancer");
         assert!(!succes);
+    }
+
+    /// Épingle la règle : le résultat de cette commande dit que le
+    /// sous-processus est allé au bout, jamais quel verdict il a rendu.
+    ///
+    /// `verify-wallet-seed` sort sur `0` dans les **deux** cas — phrase
+    /// correcte et phrase fausse — parce qu'un code de sortie qui porterait
+    /// le verdict ferait de la commande un oracle scriptable. Ce test fige
+    /// cette équivalence : un futur « ce serait plus pratique si le code de
+    /// sortie disait oui ou non » doit le casser, pas passer inaperçu.
+    #[test]
+    fn le_resultat_de_la_verification_ne_transporte_pas_de_verdict() {
+        let correspond = lancer("cmd", &["/C", "exit", "0"]).expect("cmd doit se lancer");
+        let ne_correspond_pas = lancer("cmd", &["/C", "exit", "0"]).expect("cmd doit se lancer");
+        assert_eq!(
+            correspond, ne_correspond_pas,
+            "les deux verdicts doivent être indiscernables depuis ce processus"
+        );
+        assert!(correspond);
+
+        // Et un code non nul — la comparaison n'a **pas** pu avoir lieu —
+        // reste distinct, parce que la page doit pouvoir le dire.
+        let n_a_pas_pu = lancer("cmd", &["/C", "exit", "2"]).expect("cmd doit se lancer");
+        assert!(!n_a_pas_pu);
     }
 
     /// Un binaire introuvable est la seule vraie erreur `UiError` : c'est

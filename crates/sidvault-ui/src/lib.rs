@@ -139,6 +139,7 @@ pub fn run() {
             commands::diagnostiquer,
             commands::ouvrir_ajout_portefeuille,
             commands::ouvrir_revelation_portefeuille,
+            commands::ouvrir_verification_portefeuille,
             commands::lister_portefeuilles,
             commands::declarer_extension,
         ])
