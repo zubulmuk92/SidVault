@@ -90,16 +90,18 @@ use crate::time_fmt;
 use crate::vault_ops;
 
 use super::win32::{
-    amener_au_premier_plan, appliquer_police, creer_controle, creer_etiquette, definir_texte,
-    ligne, lire_texte, montrer, police_systeme, pomper_les_messages, to_wide_null, Place,
-    LARGEUR_CLIENT, MARGE,
+    amener_au_premier_plan, appliquer_police, case_est_cochee, cocher, creer_case_a_cocher,
+    creer_controle, creer_etiquette, definir_texte, ligne, lire_texte, montrer, police_systeme,
+    pomper_les_messages, to_wide_null, Place, LARGEUR_CLIENT, MARGE,
 };
 
 /// Nom de classe de fenêtre, propre à cet écran. Distinct de celui de
 /// l'écran d'ouverture (`SidVaultFenetrePortefeuilleOuverture`), de celui de
-/// l'écran de révélation (`SidVaultFenetrePortefeuilleRevelation`), des deux
-/// que ce binaire enregistre déjà (`SidVaultFenetreKitRecuperation`,
-/// `SidVaultFenetreExportTotp`) et de celui de l'agent
+/// l'écran de révélation (`SidVaultFenetrePortefeuilleRevelation`), de celui
+/// de l'écran de vérification (`SidVaultFenetrePortefeuilleVerification`),
+/// des deux que ce binaire enregistre déjà
+/// (`SidVaultFenetreKitRecuperation`, `SidVaultFenetreExportTotp`) et de
+/// celui de l'agent
 /// (`SidVaultFenetreDeverrouillage`) : deux `RegisterClassW` du même nom dans
 /// un même processus, le second échoue et la fenêtre ne s'affiche jamais.
 const CLASSE: &str = "SidVaultFenetrePortefeuilleAjout";
@@ -116,6 +118,9 @@ const ID_CHAMP_TITRE: usize = 101;
 const ID_CHAMP_ADRESSE: usize = 102;
 const ID_CHAMP_NOTE: usize = 103;
 const ID_CHAMP_GRAINE: usize = 104;
+/// Identifiant de la case qui contourne la somme de contrôle — voir
+/// [`ETIQUETTE_CASE_SANS_CONTROLE`].
+const ID_CASE_SANS_CONTROLE: usize = 105;
 
 /// Bornes de saisie. Généreuses pour un titre et une adresse ; au-delà, c'est
 /// un collage accidentel, pas une saisie. La borne de la phrase couvre
@@ -128,8 +133,10 @@ const MAX_NOTE: usize = 1_024;
 pub(crate) const MAX_GRAINE: usize = 1_024;
 
 /// Hauteur de la zone client, en pixels. La marge et la largeur sont celles
-/// des trois écrans : voir [`super::win32::MARGE`].
-const HAUTEUR_CLIENT: i32 = 306;
+/// des trois écrans : voir [`super::win32::MARGE`]. Portée à 334 (au lieu de
+/// 306) pour loger la case « sans contrôle » sans resserrer aucune des lignes
+/// qui la suivent.
+const HAUTEUR_CLIENT: i32 = 334;
 
 /// Libellés des deux boutons, selon l'état affiché.
 const BOUTON_CREER: &str = "Enregistrer";
@@ -146,10 +153,28 @@ const ETAT_CREATION: &str = "Enregistrement en cours…";
 const ETAT_CREE: &str = "Portefeuille enregistré. La phrase mnémonique est facultative : \
                          saisissez-la maintenant, ou terminez sans elle.";
 const ETAT_GRAINE_VIDE: &str = "Saisissez la phrase, ou terminez sans elle.";
-/// `pub(crate)` : voir [`ETIQUETTE_GRAINE`].
-pub(crate) const ETAT_GRAINE_REFUSEE: &str =
-    "Phrase refusée : 12 ou 24 mots de la liste BIP-39 anglaise, séparés par des espaces. \
-     Rien n'a été enregistré.";
+/// Trois refus distincts, jamais un message générique : la longueur, le mot
+/// hors liste, la somme de contrôle. `pub(crate)`, comme [`ETIQUETTE_GRAINE`] :
+/// partagés avec [`super::revelation`], qui valide la même phrase par le
+/// même choix entre [`WalletSeed::parse`] et
+/// [`WalletSeed::parse_sans_controle`] — jamais un troisième format.
+pub(crate) const ETAT_GRAINE_LONGUEUR: &str = "Phrase refusée : il faut 12, 15, 18, 21 ou 24 mots.";
+pub(crate) const ETAT_GRAINE_MOT_INCONNU: &str =
+    "Phrase refusée : un des mots n'appartient pas à la liste BIP-39.";
+/// Nomme la case plutôt que de la pointer (« ci-dessus »/« ci-dessous ») :
+/// une direction serait juste aujourd'hui et redeviendrait fausse au
+/// prochain déplacement d'un contrôle — dans `ajout.rs` la case est
+/// au-dessus de cette étiquette de statut, dans `revelation.rs` aussi, mais
+/// rien ne garantit que ça reste vrai. Le libellé cité doit rester
+/// **identique** à [`ETIQUETTE_CASE_SANS_CONTROLE`] : le test
+/// `le_message_de_controle_nomme_la_case_sans_la_pointer` l'épingle.
+pub(crate) const ETAT_GRAINE_CONTROLE: &str =
+    "Phrase refusée : somme de contrôle BIP-39 invalide — presque toujours une faute de \
+     recopie. Si ce portefeuille n'est pas BIP-39 (Electrum), cochez la case « Enregistrer \
+     sans vérifier la somme de contrôle ».";
+/// Libellé de la case elle-même. `pub(crate)` pour la même raison.
+pub(crate) const ETIQUETTE_CASE_SANS_CONTROLE: &str =
+    "Enregistrer sans vérifier la somme de contrôle";
 /// `pub(crate)` : voir [`ETIQUETTE_GRAINE`].
 pub(crate) const ETAT_GRAINE_EN_COURS: &str = "Enregistrement de la phrase…";
 
@@ -175,19 +200,25 @@ const ETAT_AGENT_A_REDEMARRER: &str =
     "Si un agent SidVault tourne, il détient encore l'ancien état du coffre : redémarrez-le pour \
      qu'il relise le fichier.";
 
-/// Vocabulaire de la saisie d'une phrase mnémonique, **partagé** avec
-/// [`super::revelation`], qui propose la même saisie quand aucune graine n'est
-/// encore enregistrée pour l'entrée consultée.
+/// Vocabulaire de la saisie d'une phrase mnémonique, **partagé** par les trois
+/// écrans qui en demandent une : celui-ci, [`super::revelation`] — qui propose
+/// la même saisie quand aucune graine n'est encore enregistrée pour l'entrée
+/// consultée — et [`super::verification`], qui demande la phrase à comparer.
 ///
 /// Ce qui est mis en commun ici est le **contenu** — ce que la fenêtre dit du
 /// format attendu, de ce qu'un refus signifie, de l'endroit où la phrase
 /// finit —, pas la disposition : chaque écran place ses contrôles lui-même,
 /// comme [`super::ouverture`] et ce module le font déjà chacun de leur côté.
-/// La raison est étroite et vérifiable : deux écrans qui valident la même
-/// chose par le même `WalletSeed::parse` ne doivent pas décrire deux formats
-/// différents, sans quoi l'un des deux finirait par mentir.
+/// La raison est étroite et vérifiable : des écrans qui valident la même chose
+/// par le même `WalletSeed::parse` ne doivent pas décrire des formats
+/// différents, sans quoi l'un d'eux finirait par mentir.
+///
+/// Les cinq longueurs annoncées ici sont **exactement** celles que
+/// [`ETAT_GRAINE_LONGUEUR`] cite en cas de refus. Annoncer moins que ce que
+/// la validation accepte est le mensonge que ce partage existe pour éviter :
+/// une phrase de 18 mots serait crue impossible à enregistrer.
 pub(crate) const ETIQUETTE_GRAINE: &str =
-    "Phrase mnémonique (12 ou 24 mots séparés par des espaces)";
+    "Phrase mnémonique (12, 15, 18, 21 ou 24 mots séparés par des espaces)";
 /// `pub(crate)` : voir [`ETIQUETTE_GRAINE`].
 pub(crate) const ETIQUETTE_AVERTISSEMENT_GRAINE: &str =
     "La saisie reste masquée. La phrase est scellée dans un fichier distinct du coffre, \
@@ -212,6 +243,10 @@ struct Etat {
     champ_adresse: HWND,
     champ_note: HWND,
     champ_graine: HWND,
+    /// Case « sans vérifier la somme de contrôle », lue au moment de la
+    /// validation par [`case_est_cochee`] — c'est elle qui décide, jamais un
+    /// indicateur séparé.
+    case_sans_controle: HWND,
     /// Contrôles visibles à l'étape [`Etape::Formulaire`] seulement.
     groupe_formulaire: [HWND; 6],
     /// Contrôles visibles à l'étape [`Etape::Graine`] seulement — c'est-à-dire
@@ -219,7 +254,7 @@ struct Etat {
     /// l'agent résident ([`ETAT_AGENT_A_REDEMARRER`]) en fait partie : il ne
     /// doit apparaître qu'après une écriture réelle, et rester visible
     /// jusqu'à la fermeture de la fenêtre.
-    groupe_graine: [HWND; 4],
+    groupe_graine: [HWND; 5],
     etiquette_statut: HWND,
     bouton_ok: HWND,
     bouton_annuler: HWND,
@@ -313,7 +348,15 @@ pub(crate) fn mots_de_la_phrase(phrase: &str) -> Vec<String> {
 /// - `Err(_)` : soit aucune fenêtre n'a pu être affichée, soit une écriture
 ///   sur le disque a échoué. Jamais un titre vide ni une phrase refusée, qui
 ///   laissent la fenêtre ouverte pour une correction.
-pub fn afficher(vault: &mut UnlockedVault, paths: &VaultPaths) -> Result<bool, CliError> {
+///
+/// `sans_controle` ne fait qu'une chose : pré-cocher la case qui contourne la
+/// somme de contrôle. C'est elle, une fois affichée, qui décide — jamais cet
+/// argument directement, qui ne fait qu'en fixer l'état initial.
+pub fn afficher(
+    vault: &mut UnlockedVault,
+    paths: &VaultPaths,
+    sans_controle: bool,
+) -> Result<bool, CliError> {
     if !register_class() {
         return Err(CliError::Io(
             "impossible d'enregistrer la classe de la fenêtre d'ajout de portefeuille".to_owned(),
@@ -400,14 +443,24 @@ pub fn afficher(vault: &mut UnlockedVault, paths: &VaultPaths) -> Result<bool, C
     // Étape 2 — la phrase mnémonique, créée masquée.
     let etiquette_graine = creer_etiquette(fenetre, ETIQUETTE_GRAINE, 52, 18);
     let champ_graine = creer_champ(fenetre, 72, ID_CHAMP_GRAINE, true, MAX_GRAINE);
-    let etiquette_avertissement = creer_etiquette(fenetre, ETIQUETTE_AVERTISSEMENT_GRAINE, 104, 48);
-    // Entre l'avertissement sur la phrase (104–152) et l'étiquette d'état
-    // (212) : l'avertissement sur l'agent résident occupe cet intervalle, et
+    let case_sans_controle = creer_case_a_cocher(
+        fenetre,
+        ETIQUETTE_CASE_SANS_CONTROLE,
+        104,
+        ID_CASE_SANS_CONTROLE,
+    );
+    // Coche la case dès la création si `--sans-controle` accompagnait
+    // `--fenetre` : voir la documentation de `afficher` — c'est la case qui
+    // décide ensuite, pas ce paramètre.
+    cocher(case_sans_controle, sans_controle);
+    let etiquette_avertissement = creer_etiquette(fenetre, ETIQUETTE_AVERTISSEMENT_GRAINE, 132, 48);
+    // Entre l'avertissement sur la phrase (132–180) et l'étiquette d'état
+    // (240) : l'avertissement sur l'agent résident occupe cet intervalle, et
     // reste lisible pendant toute la saisie de la phrase — c'est-à-dire
     // jusqu'à la fermeture de la fenêtre, quelle qu'en soit l'issue.
-    let etiquette_agent = creer_etiquette(fenetre, ETAT_AGENT_A_REDEMARRER, 160, 44);
+    let etiquette_agent = creer_etiquette(fenetre, ETAT_AGENT_A_REDEMARRER, 188, 44);
 
-    let etiquette_statut = creer_etiquette(fenetre, "", 212, 44);
+    let etiquette_statut = creer_etiquette(fenetre, "", 240, 44);
     let bouton_ok = creer_controle(
         fenetre,
         "BUTTON",
@@ -415,7 +468,7 @@ pub fn afficher(vault: &mut UnlockedVault, paths: &VaultPaths) -> Result<bool, C
         WS_TABSTOP,
         Place {
             x: LARGEUR_CLIENT - MARGE - 160,
-            y: 266,
+            y: 294,
             largeur: 160,
             hauteur: 28,
         },
@@ -428,7 +481,7 @@ pub fn afficher(vault: &mut UnlockedVault, paths: &VaultPaths) -> Result<bool, C
         WS_TABSTOP,
         Place {
             x: LARGEUR_CLIENT - MARGE - 160 - 8 - 160,
-            y: 266,
+            y: 294,
             largeur: 160,
             hauteur: 28,
         },
@@ -446,6 +499,7 @@ pub fn afficher(vault: &mut UnlockedVault, paths: &VaultPaths) -> Result<bool, C
     let groupe_graine = [
         etiquette_graine,
         champ_graine,
+        case_sans_controle,
         etiquette_avertissement,
         etiquette_agent,
     ];
@@ -467,6 +521,7 @@ pub fn afficher(vault: &mut UnlockedVault, paths: &VaultPaths) -> Result<bool, C
         champ_adresse,
         champ_note,
         champ_graine,
+        case_sans_controle,
         groupe_formulaire,
         groupe_graine,
         etiquette_statut,
@@ -596,6 +651,7 @@ unsafe fn basculer_saisie(etat: *mut Etat, actif: bool) {
     EnableWindow((*etat).champ_adresse, actif);
     EnableWindow((*etat).champ_note, actif);
     EnableWindow((*etat).champ_graine, actif);
+    EnableWindow((*etat).case_sans_controle, actif);
 }
 
 /// Crée l'entrée de portefeuille, réécrit le coffre, puis bascule vers
@@ -683,6 +739,7 @@ unsafe fn passer_a_l_etape_graine(etat: *mut Etat) {
 /// `etat` doit être le pointeur d'état non nul de `fenetre`.
 unsafe fn tenter_enregistrement_graine(fenetre: HWND, etat: *mut Etat) {
     let champ_graine = (*etat).champ_graine;
+    let case_sans_controle = (*etat).case_sans_controle;
     let statut = (*etat).etiquette_statut;
     let paths = (*etat).paths.clone();
     let coffre = (*etat).coffre;
@@ -705,14 +762,20 @@ unsafe fn tenter_enregistrement_graine(fenetre: HWND, etat: *mut Etat) {
     let mots = mots_de_la_phrase(&phrase);
     drop(phrase);
 
-    let graine = match WalletSeed::parse(mots) {
+    let sans_controle = case_est_cochee(case_sans_controle);
+    let issue = if sans_controle {
+        WalletSeed::parse_sans_controle(mots)
+    } else {
+        WalletSeed::parse(mots)
+    };
+    let graine = match issue {
         Ok(graine) => graine,
-        Err(_) => {
-            // Le champ n'est **pas** vidé : voir la note de module — une faute
-            // de frappe sur un mot ne doit pas coûter la ressaisie des vingt-
-            // trois autres. Le message ne dit ni quel mot ni combien de mots
-            // ont été saisis.
-            definir_texte(statut, ETAT_GRAINE_REFUSEE);
+        Err(erreur) => {
+            // Le champ n'est **pas** vidé : voir la note de module — une
+            // faute de frappe sur un mot ne doit pas coûter la ressaisie des
+            // vingt-trois autres. Le message dit la nature du refus, jamais
+            // quel mot ni combien de mots ont été saisis.
+            definir_texte(statut, message_de_refus(&erreur));
             SetFocus(champ_graine);
             return;
         }
@@ -745,6 +808,23 @@ unsafe fn tenter_enregistrement_graine(fenetre: HWND, etat: *mut Etat) {
             (*etat).erreur = Some(erreur);
             DestroyWindow(fenetre);
         }
+    }
+}
+
+/// Traduit un refus de validation en constante affichable.
+///
+/// Le bras fourre-tout est inévitable : `sidvault_core::Error` couvre tout
+/// le noyau, et `parse` n'en rend que trois variantes. Le ramener au refus
+/// le plus sévère plutôt qu'à une panique est la seule option tenable — ce
+/// message s'affiche depuis un `WNDPROC`, où une panique tuerait le
+/// processus (`docs/design.md` §8). Le test
+/// `chaque_nature_de_refus_a_son_propre_message` tient lieu de garde-fou à
+/// la place de l'exhaustivité du `match`.
+pub(crate) fn message_de_refus(erreur: &sidvault_core::Error) -> &'static str {
+    match erreur {
+        sidvault_core::Error::MnemonicWordCount => ETAT_GRAINE_LONGUEUR,
+        sidvault_core::Error::MnemonicUnknownWord => ETAT_GRAINE_MOT_INCONNU,
+        _ => ETAT_GRAINE_CONTROLE,
     }
 }
 
@@ -798,6 +878,7 @@ mod tests {
         for autre in [
             "SidVaultFenetrePortefeuilleOuverture",
             "SidVaultFenetrePortefeuilleRevelation",
+            "SidVaultFenetrePortefeuilleVerification",
             "SidVaultFenetreKitRecuperation",
             "SidVaultFenetreExportTotp",
             "SidVaultFenetreDeverrouillage",
@@ -816,7 +897,9 @@ mod tests {
             ETAT_CREATION,
             ETAT_CREE,
             ETAT_GRAINE_VIDE,
-            ETAT_GRAINE_REFUSEE,
+            ETAT_GRAINE_LONGUEUR,
+            ETAT_GRAINE_MOT_INCONNU,
+            ETAT_GRAINE_CONTROLE,
             ETAT_GRAINE_EN_COURS,
             ETAT_AGENT_A_REDEMARRER,
             BOUTON_CREER,
@@ -825,9 +908,49 @@ mod tests {
             BOUTON_TERMINER,
             ETIQUETTE_GRAINE,
             ETIQUETTE_AVERTISSEMENT_GRAINE,
+            ETIQUETTE_CASE_SANS_CONTROLE,
             TITRE,
         ] {
             assert!(!message.contains('{'), "message paramétré : {message}");
+        }
+    }
+
+    /// Le message de refus par somme de contrôle doit **nommer** la case qui
+    /// contourne la vérification, jamais la **pointer** (« ci-dessus » ou
+    /// « ci-dessous ») : une direction serait juste aujourd'hui et
+    /// redeviendrait fausse au prochain déplacement d'un contrôle, alors que
+    /// nommer la case reste vrai quelle que soit la disposition. Le libellé
+    /// cité doit rester identique à [`ETIQUETTE_CASE_SANS_CONTROLE`], sans
+    /// quoi les deux finiraient par diverger sans que rien ne le signale.
+    #[test]
+    fn le_message_de_controle_nomme_la_case_sans_la_pointer() {
+        assert!(
+            ETAT_GRAINE_CONTROLE.contains(ETIQUETTE_CASE_SANS_CONTROLE),
+            "le message ne cite pas le libellé exact de la case"
+        );
+        assert!(!ETAT_GRAINE_CONTROLE.contains("ci-dessus"));
+        assert!(!ETAT_GRAINE_CONTROLE.contains("ci-dessous"));
+    }
+
+    /// La correspondance refus → message doit rester exhaustive et distincte :
+    /// trois natures de refus, trois messages, aucun doublon.
+    #[test]
+    fn chaque_nature_de_refus_a_son_propre_message() {
+        use sidvault_core::Error;
+        let messages = [
+            message_de_refus(&Error::MnemonicWordCount),
+            message_de_refus(&Error::MnemonicUnknownWord),
+            message_de_refus(&Error::MnemonicChecksum),
+        ];
+        // `to_vec` plutôt qu'un `dedup` direct sur le tableau : les méthodes
+        // de tranche ne sont pas toutes exposées sur `[T; N]` (`dedup`, à la
+        // différence de `sort_unstable`, ne l'est pas).
+        let mut uniques = messages.to_vec();
+        uniques.sort_unstable();
+        uniques.dedup();
+        assert_eq!(uniques.len(), 3, "deux refus partagent un message");
+        for message in messages {
+            assert!(!message.is_empty());
         }
     }
 
@@ -890,7 +1013,7 @@ mod tests {
         let chemin_graines = paths.wallet_seeds();
 
         let fil = std::thread::spawn(move || {
-            let issue = afficher(&mut coffre, &paths);
+            let issue = afficher(&mut coffre, &paths, false);
             // Le coffre est rendu au fil du test pour vérifier qu'aucune
             // entrée n'y a été ajoutée.
             (issue, coffre)

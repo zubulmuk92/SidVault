@@ -36,7 +36,9 @@
 //! être communiquée — dans `EntrySecret` ordinaire, au même titre qu'un nom
 //! d'utilisateur de connexion.
 
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::crypto::aead::{open, random_nonce, seal, NONCE_LEN};
 use crate::error::{Error, Result};
@@ -53,12 +55,101 @@ fn liste_de_mots() -> impl Iterator<Item = &'static str> {
     LISTE_BRUTE.lines()
 }
 
-/// 12 et 24 mots sont les deux seules longueurs que produisent les
-/// portefeuilles courants. La norme BIP-39 admet aussi 15, 18 et 21 (par pas
-/// de 3, jusqu'à 24) : les exclure resserre la validation d'une saisie
-/// manuelle sans écarter aucun cas réel rencontré en pratique.
+/// Longueurs admises, en mots.
+///
+/// La norme les définit par pas de trois, de 12 à 24. Ce module s'en tenait
+/// à 12 et 24 tant que rien ne validait le contenu de la phrase : resserrer
+/// les longueurs était alors le seul garde-fou disponible contre une saisie
+/// approximative. La somme de contrôle rend ce compromis inutile.
+const LONGUEURS_VALIDES: [usize; 5] = [12, 15, 18, 21, 24];
+
 fn nombre_de_mots_valide(n: usize) -> bool {
-    n == 12 || n == 24
+    LONGUEURS_VALIDES.contains(&n)
+}
+
+/// Indice d'un mot dans la liste canonique, ou `None` s'il n'y figure pas.
+///
+/// Balayage linéaire qui s'arrête au premier mot trouvé : son temps
+/// d'exécution dépend donc de la position du mot dans la liste — un canal
+/// dont la portée est discutée dans la documentation de
+/// [`WalletSeedStore::verifie`].
+fn indice_du_mot(mot: &str) -> Option<u16> {
+    liste_de_mots()
+        .position(|connu| connu == mot)
+        .map(|i| i as u16)
+}
+
+/// Forme canonique de largeur fixe d'une graine, pour une comparaison à
+/// temps constant qui ne fuit que le nombre de mots, jamais leur contenu.
+///
+/// Chaque mot est remplacé par son indice dans la liste BIP-39, deux octets
+/// gros-boutistes : la longueur en octets du résultat est alors exactement
+/// le double du nombre de mots, et cesse de dépendre de la longueur des mots
+/// eux-mêmes — contrairement au texte joint (`words().join(" ")`), dont la
+/// longueur varie avec le contenu et fuirait donc plus qu'un simple compte
+/// de mots.
+///
+/// Rend `None` si un mot ne figure pas dans la liste BIP-39. Tout mot d'un
+/// [`WalletSeed`] y figure en principe par construction : [`WalletSeed::parse`]
+/// et [`WalletSeed::parse_sans_controle`] le garantissent tous deux, et
+/// [`WalletSeed::depuis_contenu_dechiffre`] ne reconstruit que des mots déjà
+/// scellés par ce même code — ce cas est donc inatteignable aujourd'hui.
+/// Il est néanmoins rendu, jamais paniqué, parce que
+/// [`WalletSeedStore::verifie`] est appelée depuis un `WNDPROC` Win32 — la
+/// fenêtre de `verify-wallet-seed --fenetre` —, où une panique tue le
+/// processus entier (`docs/design.md` §8) : un invariant rompu ailleurs doit
+/// produire un verdict, jamais un chemin capable d'abattre la fenêtre qui
+/// l'affiche. Le test
+/// `une_graine_aux_mots_hors_liste_ne_correspond_a_rien_sans_paniquer`
+/// couvre cette branche, pour qu'un retour à `.expect(...)` échoue au lieu
+/// de passer au vert.
+fn forme_canonique(graine: &WalletSeed) -> Option<Zeroizing<Vec<u8>>> {
+    let mut octets = Zeroizing::new(Vec::with_capacity(graine.words().len() * 2));
+    for mot in graine.words() {
+        let indice = indice_du_mot(mot)?;
+        octets.extend_from_slice(&indice.to_be_bytes());
+    }
+    Some(octets)
+}
+
+/// Vrai si la somme de contrôle BIP-39 de ces indices est correcte.
+///
+/// Chaque mot vaut son indice sur 11 bits ; la concaténation donne
+/// `ENT + CS` bits, où `CS = ENT / 32`. Les `ENT` premiers bits sont
+/// l'entropie, les `CS` derniers doivent égaler les `CS` premiers bits de
+/// `SHA-256(entropie)`. `ENT` est toujours un multiple de 8 (128, 160, 192,
+/// 224, 256) : la conversion en octets est exacte, sans bourrage, et `CS`
+/// tient toujours dans le premier octet du condensat.
+///
+/// L'entropie reconstruite **est** le secret : elle vit dans un `Zeroizing`
+/// le temps du calcul et rien n'en sort.
+///
+/// Les indices sont supposés déjà validés par [`indice_du_mot`], et leur
+/// nombre par [`nombre_de_mots_valide`].
+fn somme_de_controle_valide(indices: &[u16]) -> bool {
+    let bits_total = indices.len() * 11;
+    let cs = bits_total / 33;
+    let ent = bits_total - cs;
+
+    let mut octets = Zeroizing::new(vec![0u8; ent / 8]);
+    // Les `cs` derniers bits, accumulés alignés à droite. `cs` vaut au plus
+    // 8, donc un `u8` suffit.
+    let mut queue: u8 = 0;
+
+    for (position, indice) in indices.iter().enumerate() {
+        for bit in 0..11 {
+            let valeur = ((indice >> (10 - bit)) & 1) as u8;
+            let rang = position * 11 + bit;
+            if rang < ent {
+                octets[rang / 8] |= valeur << (7 - rang % 8);
+            } else {
+                queue = (queue << 1) | valeur;
+            }
+        }
+    }
+
+    let attendu = Sha256::digest(octets.as_slice())[0] >> (8 - cs);
+    attendu == queue
 }
 
 /// Phrase mnémonique BIP-39, déjà validée : bon nombre de mots, chacun
@@ -78,20 +169,68 @@ impl core::fmt::Debug for WalletSeed {
 }
 
 impl WalletSeed {
-    /// Valide une liste de mots comme phrase mnémonique BIP-39.
+    /// Valide une liste de mots comme phrase mnémonique BIP-39, somme de
+    /// contrôle comprise.
     ///
-    /// Refuse tout ce qui n'est pas 12 ou 24 mots, et tout mot absent de la
-    /// liste anglaise standard — jamais de correction automatique (casse,
-    /// espace superflu) qui masquerait silencieusement une faute de saisie.
-    /// L'appelant est responsable d'avoir déjà mis chaque mot en minuscules
-    /// et retiré les espaces de bord, comme pour toute saisie utilisateur.
+    /// Trois refus distincts, jamais un seul : la longueur, l'appartenance à
+    /// la liste, puis la somme de contrôle — c'est cette dernière qui
+    /// rattrape la faute de recopie tombée sur un autre mot de la liste, que
+    /// les deux premières laissent passer.
+    ///
+    /// Jamais de correction automatique (casse, espace superflu) qui
+    /// masquerait silencieusement une faute de saisie : l'appelant est
+    /// responsable d'avoir déjà mis chaque mot en minuscules et retiré les
+    /// espaces de bord.
+    ///
+    /// [`WalletSeed::parse_sans_controle`] saute la somme de contrôle, pour
+    /// les portefeuilles dont le schéma n'est pas celui de BIP-39.
+    ///
+    /// Sur toute issue `Err`, `mots` est effacé avant de rendre la main —
+    /// jamais laissé sur le tas non effacé le temps que l'appelant s'en
+    /// débarrasse. Après [`WalletSeed::parse_sans_controle`], qui porte déjà
+    /// cette garantie sur ses propres retours d'erreur, les mots vivent dans
+    /// le `WalletSeed` intermédiaire (`ZeroizeOnDrop`) : un rejet plus loin
+    /// ici (mot inconnu à la relecture, somme de contrôle) l'efface donc tout
+    /// autant, par la destruction normale de cette valeur.
     pub fn parse(mots: Vec<String>) -> Result<Self> {
+        let graine = Self::parse_sans_controle(mots)?;
+        let indices = Zeroizing::new(
+            graine
+                .words
+                .iter()
+                .map(|mot| indice_du_mot(mot).ok_or(Error::MnemonicUnknownWord))
+                .collect::<Result<Vec<u16>>>()?,
+        );
+        if !somme_de_controle_valide(&indices) {
+            return Err(Error::MnemonicChecksum);
+        }
+        Ok(graine)
+    }
+
+    /// Valide la longueur et l'appartenance des mots à la liste, **sans** la
+    /// somme de contrôle.
+    ///
+    /// Existe pour deux cas, et deux seulement (voir la spec du 2026-09-07
+    /// §4.3 et §4.4) : enregistrer la graine d'un portefeuille dont le schéma
+    /// de contrôle n'est pas celui de BIP-39 — Electrum utilise la même liste
+    /// de mots et un autre schéma, donc ses graines échouent au contrôle par
+    /// construction — et lire une phrase candidate destinée à une simple
+    /// comparaison, où le contrôle n'apporterait rien puisque rien n'est
+    /// écrit.
+    ///
+    /// Sur toute issue `Err`, `mots` est effacé avant de rendre la main :
+    /// sinon les mots corrects d'une phrase mal recopiée resteraient sur le
+    /// tas, non effacés, à la merci de l'allocateur — précisément le cas le
+    /// plus courant d'appel à cette fonction.
+    pub fn parse_sans_controle(mut mots: Vec<String>) -> Result<Self> {
         if !nombre_de_mots_valide(mots.len()) {
-            return Err(Error::InvalidMnemonic);
+            mots.zeroize();
+            return Err(Error::MnemonicWordCount);
         }
         for mot in &mots {
-            if !liste_de_mots().any(|connu| connu == mot) {
-                return Err(Error::InvalidMnemonic);
+            if indice_du_mot(mot).is_none() {
+                mots.zeroize();
+                return Err(Error::MnemonicUnknownWord);
             }
         }
         Ok(Self { words: mots })
@@ -301,6 +440,74 @@ impl WalletSeedStore {
         }
     }
 
+    /// Compare une phrase candidate à celle enregistrée pour cette entrée,
+    /// sans jamais rendre ni afficher la phrase enregistrée.
+    ///
+    /// `None` quand aucune graine n'est enregistrée : un état distinct de
+    /// « ça ne correspond pas », que l'appelant doit pouvoir dire autrement à
+    /// l'utilisateur — l'un se corrige en enregistrant une graine, l'autre en
+    /// relisant son papier.
+    ///
+    /// La comparaison ne porte jamais sur le texte joint des mots : sa
+    /// longueur en octets varie avec le choix des mots eux-mêmes (de 47 à 107
+    /// octets pour 12 mots, par exemple une soixantaine de valeurs), et
+    /// fuirait donc au temps une statistique **du contenu** de la phrase, pas
+    /// seulement de sa forme. Elle porte à la place sur [`forme_canonique`],
+    /// une largeur fixe de deux octets par mot (son indice dans la liste
+    /// BIP-39), à temps constant sur le contenu via `subtle`. Seul le nombre
+    /// de mots reste distinguable au temps **de cette comparaison** : deux
+    /// tampons de tailles différentes ne se comparent pas en temps constant.
+    /// C'est un fait d'environ 2,3 bits — laquelle des cinq longueurs
+    /// admises — sur un secret de 128 à 256 bits, et il ne mène à aucun
+    /// chemin vers son contenu. Si [`forme_canonique`] rend `None` (mot hors
+    /// liste BIP-39, cas inatteignable en pratique — voir sa documentation),
+    /// le verdict est `Some(false)`, jamais une panique.
+    ///
+    /// Cette borne de temps constant ne couvre que la comparaison ci-dessous,
+    /// pas la *construction* de `forme_canonique` : celle-ci appelle
+    /// [`indice_du_mot`], dont le balayage de la liste s'arrête au premier
+    /// mot trouvé, si bien que le temps de construction dépend des indices
+    /// des mots **enregistrés** — une statistique du contenu, réintroduite au
+    /// temps, à côté de la comparaison elle-même qui, elle, reste à temps
+    /// constant. Ce canal est accepté, pas fermé, pour trois raisons :
+    ///
+    /// - son amplitude est bornée : au plus 2048 comparaisons de `&str` par
+    ///   mot, soit quelques microsecondes ;
+    /// - dans le binaire livré, aucun moyen de déclencher et chronométrer
+    ///   cette mesure sans une action humaine par mesure. Les deux sites
+    ///   d'appel de production sont le bouton « Vérifier » d'une fenêtre
+    ///   Win32 native (`wallet_window::verification`) et le chemin terminal
+    ///   de `verify-wallet-seed` sans `--fenetre`, qui lit la phrase
+    ///   candidate à une invite masquée ; l'un comme l'autre exige d'avoir
+    ///   déjà saisi le mot de passe maître de façon interactive — invite
+    ///   masquée du terminal (`master_password::read_once`) ou champ de la
+    ///   fenêtre d'ouverture (`wallet_window::ouverture`) —, puis un clic ou
+    ///   une frappe de plus **par mesure**, que rien ne peut poser à la place
+    ///   d'un humain. Compilé avec la fonctionnalité `devtest`, en revanche,
+    ///   `--mot-de-passe-de-test` et `--graine-de-test` rendent la mesure
+    ///   entièrement scriptable : cette borne ne vaut que pour le binaire
+    ///   livré ;
+    /// - surtout, atteindre `verifie` exige d'avoir **déjà ouvert le
+    ///   coffre** — et quiconque peut l'ouvrir peut simplement lancer
+    ///   `reveal-wallet-seed`, qui affiche la phrase directement. C'est
+    ///   cette raison-là qui porte l'acceptation ; les deux autres ne font
+    ///   que la border.
+    pub fn verifie(&self, id: &EntryId, candidate: &WalletSeed) -> Option<bool> {
+        let enregistree = self.get(id)?;
+        let attendue = match forme_canonique(enregistree) {
+            Some(forme) => forme,
+            None => return Some(false),
+        };
+        let proposee = match forme_canonique(candidate) {
+            Some(forme) => forme,
+            None => return Some(false),
+        };
+        if attendue.len() != proposee.len() {
+            return Some(false);
+        }
+        Some(bool::from(attendue.ct_eq(&proposee)))
+    }
+
     /// Retire la graine d'une entrée, si elle existait — sans effet sinon.
     ///
     /// À appeler quand l'entrée elle-même est supprimée du coffre, pour ne
@@ -342,52 +549,104 @@ mod tests {
     use super::*;
     use crate::rng::{random_key, TestRng};
 
+    /// Vecteur officiel BIP-39, entropie de 128 bits à zéro.
     fn mots_valides_12() -> Vec<String> {
-        vec![
-            "abandon", "abandon", "abandon", "abandon", "abandon", "abandon", "abandon", "abandon",
-            "abandon", "abandon", "abandon", "about",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect()
+        mots(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
+              abandon about",
+        )
     }
 
+    /// Vecteur officiel BIP-39, entropie de 256 bits à zéro. **Pas** le
+    /// vecteur 12 mots doublé : cette concaténation-là ne satisfait aucune
+    /// somme de contrôle, et le contrôle la refuse depuis ce jalon.
     fn mots_valides_24() -> Vec<String> {
-        let mut mots = mots_valides_12();
-        mots.extend(mots_valides_12());
-        mots
+        mots(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
+              abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
+              abandon abandon abandon art",
+        )
+    }
+
+    /// Vecteur officiel BIP-39, entropie de 128 bits à `0x7f`. Utile là où
+    /// une phrase valide ne doit pas être faite d'un seul mot répété.
+    fn mots_valides_12_variés() -> Vec<String> {
+        mots("legal winner thank year wave sausage worth useful legal winner thank yellow")
+    }
+
+    fn mots(phrase: &str) -> Vec<String> {
+        phrase.split_whitespace().map(String::from).collect()
     }
 
     #[test]
-    fn douze_mots_valides_sont_acceptes() {
+    fn les_cinq_longueurs_de_la_norme_sont_acceptees() {
+        // Vecteurs officiels, entropie à zéro sur 160, 192 et 224 bits.
+        for phrase in [
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
+             abandon abandon abandon abandon address",
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
+             abandon abandon abandon abandon abandon abandon abandon agent",
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
+             abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
+             admit",
+        ] {
+            assert!(WalletSeed::parse(mots(phrase)).is_ok(), "{phrase}");
+        }
         assert!(WalletSeed::parse(mots_valides_12()).is_ok());
-    }
-
-    #[test]
-    fn vingt_quatre_mots_valides_sont_acceptes() {
         assert!(WalletSeed::parse(mots_valides_24()).is_ok());
+        assert!(WalletSeed::parse(mots_valides_12_variés()).is_ok());
     }
 
     #[test]
-    fn un_nombre_de_mots_hors_douze_et_vingt_quatre_est_refuse() {
-        for n in [0, 1, 11, 13, 15, 18, 21, 23, 25] {
-            let mots: Vec<String> = mots_valides_24().into_iter().take(n).collect();
-            if mots.len() != n {
-                continue;
-            }
+    fn une_longueur_hors_norme_est_refusee_pour_sa_longueur() {
+        for n in [0, 1, 11, 13, 14, 23, 25] {
+            let mots: Vec<String> = if n == 25 {
+                let mut mots = mots_valides_24();
+                mots.push("about".to_owned());
+                mots
+            } else {
+                mots_valides_24().into_iter().take(n).collect()
+            };
             assert_eq!(
                 WalletSeed::parse(mots),
-                Err(Error::InvalidMnemonic),
+                Err(Error::MnemonicWordCount),
                 "n={n}"
             );
         }
     }
 
     #[test]
-    fn un_mot_hors_de_la_liste_est_refuse() {
+    fn un_mot_hors_de_la_liste_est_refuse_pour_ce_motif() {
         let mut mots = mots_valides_12();
         mots[5] = "cecinestpasunmotbip39".to_owned();
-        assert_eq!(WalletSeed::parse(mots), Err(Error::InvalidMnemonic));
+        assert_eq!(WalletSeed::parse(mots), Err(Error::MnemonicUnknownWord));
+    }
+
+    #[test]
+    fn un_mot_substitue_par_un_autre_mot_de_la_liste_est_refuse_par_la_somme_de_controle() {
+        // Le cœur de ce jalon : ces trois phrases n'ont que des mots
+        // légitimes et la bonne longueur. Seule la somme de contrôle les
+        // distingue d'une phrase authentique — et c'est exactement la faute
+        // de recopie qu'un humain commet.
+        for (position, remplacant) in [(0, "lemon"), (5, "salt"), (11, "yard")] {
+            let mut mots = mots_valides_12_variés();
+            mots[position] = remplacant.to_owned();
+            assert_eq!(
+                WalletSeed::parse(mots),
+                Err(Error::MnemonicChecksum),
+                "position={position}"
+            );
+        }
+    }
+
+    #[test]
+    fn la_somme_de_controle_ne_depend_pas_de_la_repetition_d_un_mot() {
+        // Le vecteur 12 mots doublé est fait de mots tous valides et compte
+        // 24 mots : avant ce jalon il passait, et c'est précisément le genre
+        // de phrase qu'aucun portefeuille n'a jamais produite.
+        let mut mots = mots_valides_12();
+        mots.extend(mots_valides_12());
+        assert_eq!(WalletSeed::parse(mots), Err(Error::MnemonicChecksum));
     }
 
     #[test]
@@ -575,6 +834,53 @@ mod tests {
     }
 
     #[test]
+    fn le_chemin_sans_controle_accepte_une_somme_de_controle_fausse() {
+        let mut mots = mots_valides_12_variés();
+        mots[5] = "salt".to_owned();
+        // Refusée par le chemin par défaut…
+        assert_eq!(
+            WalletSeed::parse(mots.clone()),
+            Err(Error::MnemonicChecksum)
+        );
+        // …acceptée par le chemin explicite, qui existe pour Electrum.
+        assert!(WalletSeed::parse_sans_controle(mots).is_ok());
+    }
+
+    #[test]
+    fn le_chemin_sans_controle_refuse_quand_meme_les_deux_autres_motifs() {
+        let mut mots = mots_valides_12();
+        mots[5] = "cecinestpasunmotbip39".to_owned();
+        assert_eq!(
+            WalletSeed::parse_sans_controle(mots),
+            Err(Error::MnemonicUnknownWord)
+        );
+        assert_eq!(
+            WalletSeed::parse_sans_controle(mots_valides_12().into_iter().take(11).collect()),
+            Err(Error::MnemonicWordCount)
+        );
+    }
+
+    #[test]
+    fn une_graine_enregistree_sans_controle_se_relit_normalement() {
+        // La preuve que le contournement ne crée pas un second format : ce
+        // qu'il écrit passe par le même scellement et la même relecture.
+        let mut mots = mots_valides_12_variés();
+        mots[0] = "lemon".to_owned();
+        let graine = WalletSeed::parse_sans_controle(mots).unwrap();
+
+        let vault_id = VaultId::from_bytes([3u8; 32]);
+        let cle = random_key(&mut TestRng::new(4));
+        let id = EntryId::from_bytes([9u8; 16]);
+
+        let mut magasin = WalletSeedStore::empty(vault_id);
+        magasin.set(id, graine.clone());
+        let octets = magasin.save(&cle, &mut TestRng::new(5)).unwrap();
+
+        let relu = WalletSeedStore::load(&octets, &cle, vault_id).unwrap();
+        assert_eq!(relu.get(&id), Some(&graine));
+    }
+
+    #[test]
     fn deux_entrees_distinctes_cohabitent() {
         let mut rng = TestRng::new(12);
         let key = random_key(&mut rng);
@@ -592,5 +898,99 @@ mod tests {
         let relu = WalletSeedStore::load(&octets, &key, vault_id).unwrap();
         assert_eq!(relu.get(&id_a), Some(&graine_a));
         assert_eq!(relu.get(&id_b), Some(&graine_b));
+    }
+
+    #[test]
+    fn verifie_reconnait_la_phrase_exacte_et_rejette_toute_autre() {
+        let vault_id = VaultId::from_bytes([1u8; 32]);
+        let id = EntryId::from_bytes([2u8; 16]);
+        let mut magasin = WalletSeedStore::empty(vault_id);
+        magasin.set(id, WalletSeed::parse(mots_valides_12_variés()).unwrap());
+
+        let exacte = WalletSeed::parse(mots_valides_12_variés()).unwrap();
+        assert_eq!(magasin.verifie(&id, &exacte), Some(true));
+
+        // Une phrase qui n'en diffère que par un mot de même longueur que
+        // l'original ("sausage" → "satisfy", sept caractères chacun) : le
+        // même nombre de mots, donc la même forme canonique en longueur
+        // (`forme_canonique`), donc une décision qui ne peut venir que de
+        // `ct_eq` sur le contenu — jamais du court-circuit de longueur
+        // ci-dessous. C'est le cas qui épingle un défaut de `ct_eq` lui-même,
+        // pas seulement du contrôle de longueur qui le précède.
+        let mut mots = mots_valides_12_variés();
+        mots[5] = "satisfy".to_owned();
+        let approchante = WalletSeed::parse_sans_controle(mots).unwrap();
+        assert_eq!(magasin.verifie(&id, &approchante), Some(false));
+
+        // Une phrase valide mais d'une autre longueur (nombre de mots
+        // différent) : c'est la seule chose que le court-circuit de longueur
+        // observe désormais, voir `forme_canonique`.
+        let autre = WalletSeed::parse(mots_valides_24()).unwrap();
+        assert_eq!(magasin.verifie(&id, &autre), Some(false));
+    }
+
+    #[test]
+    fn verifie_rejette_un_mot_de_longueur_differente_sans_court_circuiter_dessus() {
+        // Même nombre de mots que l'original, mais un mot remplacé par un
+        // mot d'une longueur en caractères différente ("sausage", sept
+        // caractères, → "salt", quatre). Sous l'ancienne comparaison par
+        // texte joint, ce cas sortait par le court-circuit de longueur sans
+        // jamais atteindre `ct_eq` : le texte joint de la candidate était
+        // plus court de trois octets. Avec `forme_canonique` (deux octets
+        // par mot, quel que soit sa longueur en caractères), la longueur en
+        // octets comparée ne dépend plus que du nombre de mots — identique
+        // ici — et ce cas est donc, lui aussi, décidé par `ct_eq`.
+        let vault_id = VaultId::from_bytes([1u8; 32]);
+        let id = EntryId::from_bytes([3u8; 16]);
+        let mut magasin = WalletSeedStore::empty(vault_id);
+        magasin.set(id, WalletSeed::parse(mots_valides_12_variés()).unwrap());
+
+        let mut mots = mots_valides_12_variés();
+        mots[5] = "salt".to_owned();
+        let approchante = WalletSeed::parse_sans_controle(mots).unwrap();
+        assert_eq!(magasin.verifie(&id, &approchante), Some(false));
+    }
+
+    /// [`forme_canonique`] rend `None` sur un mot hors liste BIP-39, et
+    /// [`WalletSeedStore::verifie`] en fait un `Some(false)` plutôt qu'une
+    /// panique — parce qu'elle est appelée depuis un `WNDPROC` Win32, où une
+    /// panique tue le processus entier (`docs/design.md` §8).
+    ///
+    /// Cette branche est inatteignable par les portes d'entrée publiques,
+    /// qui refusent toutes un mot hors liste. Elle est atteignable **sans
+    /// aucun artifice** par [`WalletSeed::depuis_contenu_dechiffre`], `fn`
+    /// privé du module donc visible d'ici, et qui ne revalide rien par
+    /// conception : c'est exactement la porte par laquelle un invariant
+    /// rompu ailleurs (fichier scellé par une version future, bogue de
+    /// sérialisation) arriverait jusqu'ici en production.
+    ///
+    /// Sans ce test, un retour à `.expect(...)` passerait au vert et
+    /// abattrait la fenêtre de vérification.
+    #[test]
+    fn une_graine_aux_mots_hors_liste_ne_correspond_a_rien_sans_paniquer() {
+        let vault_id = VaultId::from_bytes([1u8; 32]);
+        let id = EntryId::from_bytes([5u8; 16]);
+        let hors_liste = mots("zzz zzz zzz zzz zzz zzz zzz zzz zzz zzz zzz zzz");
+
+        // Côté graine enregistrée.
+        let mut magasin = WalletSeedStore::empty(vault_id);
+        magasin.set(id, WalletSeed::depuis_contenu_dechiffre(hors_liste.clone()));
+        let candidate = WalletSeed::parse(mots_valides_12()).unwrap();
+        assert_eq!(magasin.verifie(&id, &candidate), Some(false));
+
+        // Côté candidate, l'autre appel à `forme_canonique`.
+        let mut magasin = WalletSeedStore::empty(vault_id);
+        magasin.set(id, WalletSeed::parse(mots_valides_12()).unwrap());
+        let candidate = WalletSeed::depuis_contenu_dechiffre(hors_liste);
+        assert_eq!(magasin.verifie(&id, &candidate), Some(false));
+    }
+
+    #[test]
+    fn verifie_distingue_l_absence_de_graine_d_une_non_correspondance() {
+        let vault_id = VaultId::from_bytes([1u8; 32]);
+        let magasin = WalletSeedStore::empty(vault_id);
+        let inconnue = EntryId::from_bytes([7u8; 16]);
+        let candidate = WalletSeed::parse(mots_valides_12()).unwrap();
+        assert_eq!(magasin.verifie(&inconnue, &candidate), None);
     }
 }
