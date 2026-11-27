@@ -237,6 +237,48 @@ impl Drop for Relais {
     }
 }
 
+/// Place ce processus de test dans un job Windows qui tue toute sa
+/// descendance quand il se termine, une seule fois par binaire de test.
+///
+/// L'agent se relance sous un jeton restreint puis le processus d'origine se
+/// termine : `AgentReel::enfant` est mort aussitôt, et le tuer au `Drop`
+/// laissait le vrai agent orphelin. Un enfant créé dans le job y entre
+/// d'office, sans course ; le handle n'est jamais fermé à la main, sa
+/// fermeture par Windows à la sortie de ce processus (même sur panique) est
+/// ce qui tue les agents. Même mécanisme que
+/// `crates/sidvault-agent/tests/support/mod.rs`.
+fn rattacher_a_un_job_tueur() {
+    use std::sync::Once;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    static UNE_FOIS: Once = Once::new();
+    UNE_FOIS.call_once(|| {
+        // SAFETY: appels Win32 sans pointeur entrant hormis `info`, une
+        // structure locale initialisée et vivante pendant l'appel, dont la
+        // taille passée est exactement la sienne.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            assert!(!job.is_null(), "CreateJobObjectW a échoué");
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                std::ptr::from_ref(&info).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            assert!(ok != 0, "SetInformationJobObject a échoué");
+            let ok = AssignProcessToJobObject(job, GetCurrentProcess());
+            assert!(ok != 0, "AssignProcessToJobObject a échoué");
+        }
+    });
+}
+
 /// Agent réel, avec son `%LOCALAPPDATA%` isolé et son coffre.
 struct AgentReel {
     enfant: Child,
@@ -311,6 +353,7 @@ impl AgentReel {
 
         let keyfile = std::fs::read(dossier.join("vault.keyfile")).expect("lecture du fichier-clé");
         let etiquette = etiquette_unique();
+        rattacher_a_un_job_tueur();
         let enfant = Command::new(binaire("sidvault-agent"))
             .args(["--instance-tag", &etiquette])
             .env("LOCALAPPDATA", localappdata.path())

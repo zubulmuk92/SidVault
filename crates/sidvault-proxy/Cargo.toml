@@ -79,6 +79,12 @@ windows-sys = { workspace = true, features = [
 [dev-dependencies]
 tempfile = { workspace = true }
 
+# `Win32_System_JobObjects` : même garde que dans les tests de l'agent, pour
+# que l'agent relancé sous jeton restreint ne survive pas au test
+# (`tests/bout_en_bout.rs`, `rattacher_a_un_job_tueur`).
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
 # Lance le vrai `sidvault-proxy.exe` comme un enfant du harnais de test, pas
 # de Chrome ou Edge : sans `test-support`, `crate::parent` le refuserait
 # comme il refuserait n'importe quel appelant qui ne peut pas se réclamer

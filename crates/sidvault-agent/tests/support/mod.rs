@@ -65,7 +65,58 @@ pub fn current_user_sid() -> String {
     sidvault_agent::win32::security::current_user_sid_string().expect("résolution du SID courant")
 }
 
-/// Processus agent réel, tué à la destruction de cette valeur.
+/// Place ce processus de test dans un job Windows qui tue toute sa
+/// descendance quand il se termine, une seule fois par binaire de test.
+///
+/// **Pourquoi tuer l'enfant ne suffit pas.** L'agent se relance lui-même
+/// sous un jeton restreint dès son démarrage, puis le processus d'origine se
+/// termine (`sidvault_agent::win32::restricted_token`) : le `Child` que tient
+/// ce harnais est mort en quelques millisecondes, et le vrai agent est son
+/// enfant à lui, que rien ici ne connaît. Le tuer au `Drop` visait donc un
+/// processus déjà terminé, et chaque test laissait un agent orphelin, qui
+/// verrouillait ensuite `target\debug\sidvault-agent.exe` à la compilation
+/// suivante.
+///
+/// Un job ne se joint qu'à la création des processus, sans course : un enfant
+/// créé par un processus du job y entre d'office, et la relance sous jeton
+/// restreint ne demande pas à en sortir. Le handle du job n'est jamais fermé
+/// à la main, c'est voulu : Windows le ferme à la sortie de ce processus, même
+/// sur panique ou abandon, et c'est cette fermeture qui tue les agents.
+fn rattacher_a_un_job_tueur() {
+    use std::sync::Once;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    static UNE_FOIS: Once = Once::new();
+    UNE_FOIS.call_once(|| {
+        // SAFETY: appels Win32 sans pointeur entrant hormis `info`, une
+        // structure locale initialisée et vivante pendant l'appel, dont la
+        // taille passée est exactement la sienne.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            assert!(!job.is_null(), "CreateJobObjectW a échoué");
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                std::ptr::from_ref(&info).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            assert!(ok != 0, "SetInformationJobObject a échoué");
+            let ok = AssignProcessToJobObject(job, GetCurrentProcess());
+            assert!(ok != 0, "AssignProcessToJobObject a échoué");
+        }
+    });
+}
+
+/// Processus agent réel. Le processus lancé est tué à la destruction de
+/// cette valeur ; l'agent qu'il a relancé sous jeton restreint l'est au plus
+/// tard à la sortie du binaire de test (voir [`rattacher_a_un_job_tueur`]).
 pub struct AgentProcess {
     enfant: Child,
     pub pipe_path: String,
@@ -100,6 +151,7 @@ impl AgentProcess {
         let sid = current_user_sid();
         let pipe_path = sidvault_agent::pipe::pipe_name(&sid, tag);
 
+        rattacher_a_un_job_tueur();
         let enfant = Command::new(binary_path("sidvault-agent"))
             .args(["--instance-tag", tag])
             .env("LOCALAPPDATA", localappdata.path())

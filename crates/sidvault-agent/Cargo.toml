@@ -77,3 +77,9 @@ proptest = { workspace = true }
 # entièrement virtuelle plutôt que d'attendre le vrai seuil configuré
 # (`docs/j2a-spec.md` §1.2, §8.2 P6).
 tokio = { workspace = true, features = ["test-util"] }
+
+# `Win32_System_JobObjects` : le harnais de test se place dans un job qui tue
+# toute sa descendance à sa sortie. Sans lui, l'agent relancé sous jeton
+# restreint (petit-enfant du test) survit au test (`tests/support/mod.rs`).
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading"] }
