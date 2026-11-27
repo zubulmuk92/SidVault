@@ -69,18 +69,18 @@ Un keyslot est une enveloppe indépendante de la **clé de coffre** (256 bits al
 
 | Offset (relatif au début du record) | Taille | Champ | Contenu |
 |---|---|---|---|
-| 0 | 1 | `kind` | `0` = mot de passe + fichier-clé (`PasswordKeyfile`), `1` = clé de récupération (`Recovery`), `2` = mot de passe + secret machine (`Machine`), `3` = mot de passe + réponse challenge-response d'un YubiKey (`PasswordYubikey`). Toute autre valeur est rejetée |
+| 0 | 1 | `kind` | `0` = mot de passe + fichier-clé (`PasswordKeyfile`), `1` = clé de récupération (`Recovery`), `2` = mot de passe + secret machine (`Machine`), `3` = mot de passe + réponse challenge-response d'un YubiKey (`PasswordYubikey`), `4` = secret scellé par Windows Hello (`Hello`, sans mot de passe, voir §3.2). Toute autre valeur est rejetée |
 | 1 | 1 | `yubikey_device_slot` | Slot OTP du YubiKey interrogé (`1` ou `2`), **seulement pour `kind = PasswordYubikey`** ; doit valoir `0` pour tout autre `kind`. Même convention « zéro hors de propos » que `label_id` |
 | 2 | 2 | *réservé* | doit être nul |
-| 4 | 4 | `argon2_m_kib` | `u32` LE. Mémoire Argon2id en kibioctets. **Doit valoir `0` si `kind = Recovery`** |
-| 8 | 4 | `argon2_t` | `u32` LE. Nombre de passes Argon2id. **Doit valoir `0` si `kind = Recovery`** |
-| 12 | 4 | `argon2_p` | `u32` LE. Parallélisme Argon2id. **Doit valoir `0` si `kind = Recovery`** |
-| 16 | 32 | `salt` | sel propre à ce slot — sert de sel Argon2id (kinds `PasswordKeyfile`/`Machine`/`PasswordYubikey`) ou de sel HKDF (kind `Recovery`). Pour `PasswordYubikey`, ce même sel est aussi le **défi** envoyé au périphérique — voir plus bas |
+| 4 | 4 | `argon2_m_kib` | `u32` LE. Mémoire Argon2id en kibioctets. **Doit valoir `0` si `kind = Recovery` ou `Hello`** |
+| 8 | 4 | `argon2_t` | `u32` LE. Nombre de passes Argon2id. **Doit valoir `0` si `kind = Recovery` ou `Hello`** |
+| 12 | 4 | `argon2_p` | `u32` LE. Parallélisme Argon2id. **Doit valoir `0` si `kind = Recovery` ou `Hello`** |
+| 16 | 32 | `salt` | sel propre à ce slot — sert de sel Argon2id (kinds `PasswordKeyfile`/`Machine`/`PasswordYubikey`) ou de sel HKDF (kinds `Recovery` et `Hello`). Pour `PasswordYubikey`, ce même sel est aussi le **défi** envoyé au périphérique — voir plus bas |
 | 48 | 24 | `nonce` | nonce XChaCha20-Poly1305 de l'enveloppe |
 | 72 | 48 | `wrapped` | clé de coffre chiffrée : 32 octets de clé + 16 octets de balise Poly1305 |
-| 120 | 8 | `label_id` | `u64` LE. Identifiant de machine, seulement pour `kind = Machine` ; doit valoir `0` pour tout autre `kind` |
+| 120 | 8 | `label_id` | `u64` LE. Identifiant de machine, seulement pour `kind = Machine` ou `Hello` ; doit valoir `0` pour tout autre `kind` |
 
-Pour un slot `Recovery`, les trois champs Argon2 doivent être nuls : il n'y a pas de dérivation Argon2id sur ce chemin (§5.2). Un fichier où un slot `Recovery` porte des paramètres Argon2 non nuls, où un slot d'un autre type porte un `label_id` non nul, ou où `yubikey_device_slot` est non nul hors de `kind = PasswordYubikey` (ou ne vaut ni `1` ni `2` quand `kind = PasswordYubikey`), est malformé et doit être rejeté.
+Pour un slot `Recovery` ou `Hello`, les trois champs Argon2 doivent être nuls : il n'y a pas de dérivation Argon2id sur ce chemin (§5.2). Un fichier où un tel slot porte des paramètres Argon2 non nuls, où un slot d'un type autre que `Machine` ou `Hello` porte un `label_id` non nul, ou où `yubikey_device_slot` est non nul hors de `kind = PasswordYubikey` (ou ne vaut ni `1` ni `2` quand `kind = PasswordYubikey`), est malformé et doit être rejeté.
 
 **`label_id` n'est authentifié par aucun mécanisme cryptographique** — voir §12.2. C'est un indice, pas une garantie. `yubikey_device_slot`, à l'inverse, **est** couvert par l'AAD (il entre dans le préfixe de 72 octets, §6.2) : le falsifier casse l'authentification du keyslot plutôt que de simplement induire l'appelant en erreur.
 
@@ -91,6 +91,12 @@ Pour un slot `Recovery`, les trois champs Argon2 doivent être nuls : il n'y a p
 Conséquence directe pour un implémenteur : à la création d'un slot `PasswordYubikey`, le sel doit être choisi **avant** d'interroger le périphérique (pour connaître le défi à envoyer), donc avant l'appel qui dérive la clé d'enveloppe — contrairement aux autres `kind`, où le sel peut être tiré au moment même de la création. `sidvault-core` expose ce couple d'opérations séparément (`Keyslot::salt_for_new_slot` puis `Keyslot::create_with_salt`) précisément pour rendre cet ordre possible.
 
 **Non implémenté à ce stade : la communication avec le périphérique.** Cette section documente uniquement la couche format/crypto — comment la réponse HMAC-SHA1 s'intègre à la dérivation de clé et au fichier `.svault`. Aucun code de ce dépôt ne parle encore à un YubiKey physique (voir `docs/design.md`).
+
+### 3.2 `kind = Hello` : un secret aléatoire, sans mot de passe
+
+La clé d'enveloppe est `HKDF-SHA256(ikm = secret, salt = salt, info = "sidvault-hello-v1")`, 32 octets, où `secret` est un tirage CSPRNG de 32 octets fait à l'activation de l'option. L'étiquette diffère de celle de la récupération (`sidvault-recovery-v1`) : un même secret ne peut pas ouvrir un slot de l'autre type.
+
+Le secret n'est **pas** dans le fichier `.svault`. L'agent le garde dans un fichier distinct, `hello.bin`, chiffré par une clé RSA du fournisseur Windows Hello de la machine (`docs/design.md` §4.3). `label_id` relie le slot à ce fichier ; comme pour `Machine`, il est hors AAD (§12.2), ce qui ne permet que d'empêcher une désactivation propre, jamais d'ouvrir le slot. Un coffre peut porter plusieurs slots `Hello` (un par machine). Ils ne comptent pas comme porte de secours : la règle « au moins un `PasswordKeyfile` ou `Recovery` » est inchangée.
 
 ---
 
@@ -366,7 +372,7 @@ Récapitulatif de toutes les vérifications, dans un ordre raisonnable de mise e
 5. `keyslot_count` doit être dans `[1, 32]` — zéro keyslot rend le coffre définitivement inouvrable, c'est une erreur, pas un cas nominal.
 6. `header_len` doit valoir exactement `88 + 128 × keyslot_count`.
 7. Le fichier doit faire au moins `header_len` octets.
-8. Pour chaque keyslot : les 2 octets réservés à l'offset 2 du record doivent être nuls ; `kind` doit être `0`, `1`, `2` ou `3` ; si `kind = 1` (Recovery), `argon2_m_kib`/`argon2_t`/`argon2_p` doivent être nuls ; sinon, ils doivent respecter les bornes du §5.1 ; `label_id` doit être nul sauf si `kind = 2` (Machine) ; `yubikey_device_slot` (offset 1) doit être nul sauf si `kind = 3` (PasswordYubikey), auquel cas il doit valoir `1` ou `2`.
+8. Pour chaque keyslot : les 2 octets réservés à l'offset 2 du record doivent être nuls ; `kind` doit être `0`, `1`, `2`, `3` ou `4` ; si `kind = 1` (Recovery) ou `4` (Hello), `argon2_m_kib`/`argon2_t`/`argon2_p` doivent être nuls ; sinon, ils doivent respecter les bornes du §5.1 ; `label_id` doit être nul sauf si `kind = 2` (Machine) ou `4` (Hello) ; `yubikey_device_slot` (offset 1) doit être nul sauf si `kind = 3` (PasswordYubikey), auquel cas il doit valoir `1` ou `2`.
 9. `index_len` doit être ≤ 64 Mio (`MAX_INDEX_LEN`).
 10. `entry_count` doit être ≤ 100 000 (`MAX_ENTRY_COUNT`).
 11. Si `index_len = 0`, alors `entry_count` doit aussi valoir `0` — un index vide ne peut décrire que zéro entrée. Si `index_len > 0`, il doit être ≥ 16 (`TAG_LEN`).

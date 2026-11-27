@@ -53,8 +53,8 @@ pub struct KeyslotInfo {
     pub index: usize,
     /// Méthode de déverrouillage portée par ce slot.
     pub kind: KeyslotKind,
-    /// Identifiant de machine pour un slot [`KeyslotKind::Machine`], zéro
-    /// pour tout autre type.
+    /// Identifiant de machine pour un slot [`KeyslotKind::Machine`] ou
+    /// [`KeyslotKind::Hello`], zéro pour tout autre type.
     pub label_id: u64,
     /// Paramètres Argon2id de ce slot, absents pour un slot
     /// [`KeyslotKind::Recovery`].
@@ -1072,6 +1072,33 @@ mod tests {
         assert!(verrouille.has_machine_slot(1234));
         assert!(!verrouille.has_machine_slot(9999));
         assert!(verrouille.unlock(&machine).is_ok());
+    }
+
+    #[test]
+    fn un_slot_hello_ouvre_le_coffre_sans_mot_de_passe_mais_ne_sert_pas_de_secours() {
+        let mut rng = TestRng::new(51);
+        let (mut coffre, _) = nouveau(&mut rng);
+        let hello = Credentials::Hello { secret: &[0xCD; 32] };
+        coffre.add_keyslot(&hello, params(), 42, &mut rng).unwrap();
+        // Un second slot Hello (autre machine) est permis.
+        coffre
+            .add_keyslot(&Credentials::Hello { secret: &[0xCE; 32] }, params(), 43, &mut rng)
+            .unwrap();
+
+        let octets = coffre.serialize(&mut rng).unwrap();
+        let verrouille = LockedVault::parse(&octets).unwrap();
+        assert!(verrouille.clone().unlock(&hello).is_ok());
+        assert_eq!(
+            verrouille
+                .unlock(&Credentials::Hello { secret: &[0xCF; 32] })
+                .unwrap_err(),
+            Error::IntegrityFailure
+        );
+
+        // Retirer mot de passe et récupération en ne gardant que des slots
+        // Hello laisserait le coffre lié à une seule puce : refusé.
+        coffre.remove_keyslot(1).unwrap();
+        assert_eq!(coffre.remove_keyslot(0), Err(Error::WouldStrandVault));
     }
 
     #[test]

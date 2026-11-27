@@ -118,6 +118,10 @@ RECOVERY_HKDF_INFO = b"sidvault-recovery-v1"
 KEYSLOT_KIND_PASSWORD_KEYFILE = 0
 KEYSLOT_KIND_RECOVERY = 1
 KEYSLOT_KIND_MACHINE = 2
+# Secret scellé par Windows Hello (HKDF, étiquette `sidvault-hello-v1`). Ce
+# script le reconnaît pour ne pas rejeter un coffre où l'option est active,
+# mais ne l'ouvre pas : le secret ne sort du TPM que par un geste Hello.
+KEYSLOT_KIND_HELLO = 4
 
 RECOVERY_KEY_CHARS = 56  # 8 groupes de 7 caractères Base32.
 
@@ -345,15 +349,16 @@ def _parse_keyslot(record: bytes) -> Keyslot:
     if len(record) != KEYSLOT_RECORD_LEN:
         raise FormatError("enregistrement de keyslot de taille incorrecte")
     kind = record[0]
-    if kind not in (KEYSLOT_KIND_PASSWORD_KEYFILE, KEYSLOT_KIND_RECOVERY, KEYSLOT_KIND_MACHINE):
+    if kind not in (KEYSLOT_KIND_PASSWORD_KEYFILE, KEYSLOT_KIND_RECOVERY, KEYSLOT_KIND_MACHINE,
+                    KEYSLOT_KIND_HELLO):
         raise FormatError(f"type de keyslot inconnu : {kind}")
     if record[1:4] != b"\x00\x00\x00":
         raise FormatError("champ réservé non nul dans un enregistrement de keyslot")
 
     m_kib, t, p = struct.unpack_from("<III", record, 4)
-    if kind == KEYSLOT_KIND_RECOVERY:
+    if kind in (KEYSLOT_KIND_RECOVERY, KEYSLOT_KIND_HELLO):
         if (m_kib, t, p) != (0, 0, 0):
-            raise FormatError("un keyslot de récupération ne doit porter aucun paramètre Argon2")
+            raise FormatError("un keyslot HKDF (récupération, Hello) ne doit porter aucun paramètre Argon2")
     else:
         if not (ARGON2_M_KIB_MIN <= m_kib <= ARGON2_M_KIB_MAX):
             raise FormatError(f"argon2_m_kib hors bornes : {m_kib}")
@@ -366,8 +371,8 @@ def _parse_keyslot(record: bytes) -> Keyslot:
     nonce = record[48:72]
     wrapped = record[72:120]
     (label_id,) = struct.unpack_from("<Q", record, 120)
-    if kind != KEYSLOT_KIND_MACHINE and label_id != 0:
-        raise FormatError("label_id non nul sur un keyslot qui n'est pas de type Machine")
+    if kind not in (KEYSLOT_KIND_MACHINE, KEYSLOT_KIND_HELLO) and label_id != 0:
+        raise FormatError("label_id non nul sur un keyslot qui n'est ni Machine ni Hello")
 
     return Keyslot(
         kind=kind, m_kib=m_kib, t=t, p=p, salt=salt, nonce=nonce,
