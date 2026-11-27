@@ -837,6 +837,7 @@ async function tirerUnMotDePasse() {
 
 async function ouvrirParametres() {
   $("voile-parametres").hidden = false;
+  await rafraichirHello();
   await rafraichirMachines();
   await rafraichirPortefeuilles();
 }
@@ -853,6 +854,32 @@ function fermerParametres() {
   // un résultat d'un coffre potentiellement différent.
   $("liste-diagnostic").textContent = "";
   $("liste-diagnostic").hidden = true;
+}
+
+async function rafraichirHello() {
+  const bouton = $("bouton-hello");
+  bouton.hidden = true;
+  const actif = await appeler("etat_hello");
+  if (actif === undefined) return;
+  $("hello-etat").textContent = actif ? "Activé sur cette machine." : "Désactivé.";
+  bouton.textContent = actif ? "Désactiver Windows Hello" : "Activer Windows Hello…";
+  bouton.dataset.actif = actif ? "1" : "";
+  bouton.hidden = false;
+}
+
+async function basculerHello() {
+  const bouton = $("bouton-hello");
+  const activer = !bouton.dataset.actif;
+  bouton.disabled = true;
+  if (activer) {
+    $("hello-etat").textContent = "Confirmez dans la fenêtre Windows Hello…";
+  }
+  const fait = await appeler("basculer_hello", { activer });
+  bouton.disabled = false;
+  if (fait !== undefined) {
+    annoncer(activer ? "Windows Hello est activé." : "Windows Hello est désactivé.");
+  }
+  await rafraichirHello();
 }
 
 async function rafraichirMachines() {
@@ -1113,6 +1140,7 @@ function cabler() {
   $("bouton-parametres").addEventListener("click", ouvrirParametres);
   $("bouton-fermer-parametres").addEventListener("click", fermerParametres);
   $("bouton-exporter-coffre").addEventListener("click", exporterLeCoffre);
+  $("bouton-hello").addEventListener("click", basculerHello);
   $("bouton-diagnostiquer").addEventListener("click", lancerDiagnostic);
   $("bouton-reparer-hote-natif").addEventListener(
     "click",

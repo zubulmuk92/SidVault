@@ -19,7 +19,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use sidvault_core::keyslot::Credentials;
+use sidvault_core::crypto::kdf::{self, Argon2Params};
+use sidvault_core::keyslot::{Credentials, KeyslotKind};
 use sidvault_core::model::{EntryId, EntryMeta, EntrySecret, TotpAlgorithm, TotpConfig};
 use sidvault_core::rng::OsRng;
 use sidvault_core::totp;
@@ -30,9 +31,11 @@ use sidvault_proto::{
     ErrorKind, ManifestMode, Request, Response, SecretText, TrustClass, VaultState,
 };
 use tokio::sync::{broadcast, mpsc, oneshot};
+use zeroize::Zeroizing;
 
 use crate::clock::Clock;
 use crate::convert;
+use crate::hello;
 use crate::idle::{should_lock_for_idle, IdleSource};
 use crate::journal;
 use crate::lock::{transition, Effect, LockEvent};
@@ -89,6 +92,39 @@ enum ActorMessage {
     /// lui doit savoir combien de temps patienter, sans quoi la limite se
     /// présente à lui comme une panne.
     UnlockDelay { reply: oneshot::Sender<i64> },
+    /// Heure de l'agent, pour que l'expiration Hello se juge à la même
+    /// horloge que tout le reste (et à l'horloge de test dans les tests).
+    Horloge { reply: oneshot::Sender<i64> },
+    /// Les trois messages Hello sont **internes**, comme `UnlockDelay` : le
+    /// secret qu'ils portent ne vient jamais d'un client et n'en rejoint
+    /// jamais un (`crate::hello`).
+    ActiverHello {
+        label_id: u64,
+        secret: Zeroizing<[u8; 32]>,
+        remplace: Option<u64>,
+        reply: oneshot::Sender<Result<(), ErrorKind>>,
+    },
+    DesactiverHello {
+        label_id: Option<u64>,
+        reply: oneshot::Sender<Result<(), ErrorKind>>,
+    },
+    DeverrouillerHello {
+        secret: Zeroizing<[u8; 32]>,
+        expire_ms: i64,
+        reply: oneshot::Sender<IssueHello>,
+    },
+}
+
+/// Issue d'un déverrouillage par un secret Hello déjà descellé.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssueHello {
+    /// Le coffre est ouvert.
+    Deverrouille,
+    /// Le délai est écoulé : le mot de passe est requis.
+    Expire,
+    /// Le secret n'ouvre aucun keyslot (option désactivée entre-temps, ou
+    /// fichier falsifié).
+    Refuse,
 }
 
 /// Poignée légère vers l'acteur, `Clone`-able, utilisée par chaque tâche de
@@ -153,6 +189,72 @@ impl ActorHandle {
             return 0;
         }
         reply_rx.await.unwrap_or(0)
+    }
+
+    async fn demander<T>(
+        &self,
+        construire: impl FnOnce(oneshot::Sender<T>) -> ActorMessage,
+        si_absent: T,
+    ) -> T {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self.tx.send(construire(reply_tx)).await.is_err() {
+            return si_absent;
+        }
+        reply_rx.await.unwrap_or(si_absent)
+    }
+
+    /// Heure courante de l'agent, en millisecondes.
+    pub async fn now_ms(&self) -> i64 {
+        self.demander(|reply| ActorMessage::Horloge { reply }, 0)
+            .await
+    }
+
+    /// Inscrit un keyslot Hello pour `label_id` et réécrit le coffre, en
+    /// retirant d'abord ceux de `remplace`. Coffre déverrouillé requis.
+    pub async fn activer_hello(
+        &self,
+        label_id: u64,
+        secret: Zeroizing<[u8; 32]>,
+        remplace: Option<u64>,
+    ) -> Result<(), ErrorKind> {
+        self.demander(
+            |reply| ActorMessage::ActiverHello {
+                label_id,
+                secret,
+                remplace,
+                reply,
+            },
+            Err(ErrorKind::Internal),
+        )
+        .await
+    }
+
+    /// Retire les keyslots Hello de `label_id`, ou tous si `None`, et réécrit
+    /// le coffre. Coffre déverrouillé requis.
+    pub async fn desactiver_hello(&self, label_id: Option<u64>) -> Result<(), ErrorKind> {
+        self.demander(
+            |reply| ActorMessage::DesactiverHello { label_id, reply },
+            Err(ErrorKind::Internal),
+        )
+        .await
+    }
+
+    /// Ouvre le coffre par un secret Hello descellé, si son échéance scellée
+    /// n'est pas passée.
+    pub async fn deverrouiller_hello(
+        &self,
+        secret: Zeroizing<[u8; 32]>,
+        expire_ms: i64,
+    ) -> IssueHello {
+        self.demander(
+            |reply| ActorMessage::DeverrouillerHello {
+                secret,
+                expire_ms,
+                reply,
+            },
+            IssueHello::Refuse,
+        )
+        .await
     }
 
     /// S'abonne à la diffusion `StateChanged` (`docs/j2a-spec.md` §5.2.1).
@@ -418,6 +520,7 @@ impl Actor {
                 self.unlock_throttle.note_success();
                 journal::unlock_attempt(correlation_id, "réussie", 0, 0);
                 self.apply_event(LockEvent::UnlockSucceeded, state_tx);
+                self.resceller_hello();
                 Response::Unlocked
             }
             Err(erreur) => {
@@ -573,6 +676,101 @@ impl Actor {
         }
 
         Response::Entries(resultats)
+    }
+
+    /// Remplace les keyslots Hello de `remplace` et de `label_id` par un
+    /// keyslot neuf ouvert par `secret`, sans écrire le coffre.
+    fn inscrire_hello(
+        &mut self,
+        label_id: u64,
+        secret: &[u8; 32],
+        remplace: Option<u64>,
+    ) -> Result<(), ErrorKind> {
+        let uv = self.unlocked.as_mut().ok_or(ErrorKind::VaultLocked)?;
+        retirer_hello(uv, |label| label == label_id || Some(label) == remplace);
+        // Les paramètres Argon2 sont exigés valides par la création d'un slot
+        // mais ignorés pour `Hello`, qui dérive par HKDF : le minimum suffit.
+        let argon2 = Argon2Params {
+            m_kib: kdf::M_KIB_MIN,
+            t: kdf::T_MIN,
+            p: kdf::P_MIN,
+        };
+        uv.add_keyslot(&Credentials::Hello { secret }, argon2, label_id, &mut OsRng)
+            .map_err(|erreur| {
+                journal::warn(&format!("keyslot Hello refusé : {erreur:?}"));
+                ErrorKind::Internal
+            })
+    }
+
+    fn activer_hello(
+        &mut self,
+        label_id: u64,
+        secret: &[u8; 32],
+        remplace: Option<u64>,
+    ) -> Result<(), ErrorKind> {
+        self.inscrire_hello(label_id, secret, remplace)?;
+        self.persist(0).map_err(|_| ErrorKind::Internal)
+    }
+
+    fn desactiver_hello(&mut self, label_id: Option<u64>) -> Result<(), ErrorKind> {
+        let uv = self.unlocked.as_mut().ok_or(ErrorKind::VaultLocked)?;
+        retirer_hello(uv, |label| label_id.is_none_or(|l| l == label));
+        self.persist(0).map_err(|_| ErrorKind::Internal)
+    }
+
+    fn deverrouiller_hello(
+        &mut self,
+        secret: &[u8; 32],
+        expire_ms: i64,
+        state_tx: &broadcast::Sender<VaultState>,
+    ) -> IssueHello {
+        if self.unlocked.is_some() {
+            return IssueHello::Deverrouille;
+        }
+        if expire_ms <= self.clock.now_ms() {
+            journal::info("déverrouillage Hello refusé : délai écoulé, mot de passe requis");
+            return IssueHello::Expire;
+        }
+        let ouvert = store::read_vault_bytes(&self.paths).ok().and_then(|bytes| {
+            let locked = LockedVault::parse(&bytes).ok()?;
+            let uv = locked.unlock(&Credentials::Hello { secret }).ok()?;
+            Some((bytes, uv))
+        });
+        match ouvert {
+            Some((bytes, uv)) => {
+                self.vault_bytes = Some(bytes);
+                self.unlocked = Some(uv);
+                self.unlock_throttle.note_success();
+                journal::unlock_attempt(CORRELATION_HELLO, "réussie par Windows Hello", 0, 0);
+                self.apply_event(LockEvent::UnlockSucceeded, state_tx);
+                IssueHello::Deverrouille
+            }
+            None => {
+                journal::unlock_attempt(CORRELATION_HELLO, "secret Windows Hello refusé", 0, 0);
+                IssueHello::Refuse
+            }
+        }
+    }
+
+    /// Après un déverrouillage **par mot de passe**, renouvelle le secret
+    /// Hello et repousse son échéance. Sans invite (clé publique seule). Un
+    /// échec n'empêche rien : Hello restera indisponible jusqu'au prochain
+    /// mot de passe, qui retentera.
+    fn resceller_hello(&mut self) {
+        let Some(fichier) = hello::lire(&self.paths) else {
+            return;
+        };
+        let label_id = fichier.label_id;
+        let resultat =
+            hello::nouveau_scellement(label_id, fichier.cle_publique, self.clock.now_ms())
+                .map_err(|_| ErrorKind::Internal)
+                .and_then(|(secret, neuf)| {
+                    self.activer_hello(label_id, &secret, None)?;
+                    hello::ecrire(&self.paths, &neuf).map_err(|_| ErrorKind::Internal)
+                });
+        if resultat.is_err() {
+            journal::warn("rescellement Windows Hello impossible : Hello indisponible jusqu'au prochain mot de passe");
+        }
     }
 
     fn handle_list_keyslots(&self) -> Response {
@@ -1257,7 +1455,10 @@ impl Actor {
             Request::UpdateEntry(draft) => self.handle_upsert(draft, true, correlation_id),
             Request::DeleteEntry(args) => self.handle_delete(args, correlation_id),
             Request::FillCredential(args) => self.handle_fill_credential(args, correlation_id),
-            Request::RequestUnlockWindow => {
+            // Même montage pour Hello : l'activation attend l'invite du
+            // système, et la désactivation supprime une clé de ce même
+            // fournisseur (`crate::hello::ServiceHello`).
+            Request::RequestUnlockWindow | Request::EnableHello | Request::DisableHello => {
                 // Intercepté par `crate::dispatch` avant d'atteindre
                 // l'acteur, et c'est la raison même du montage : la fenêtre
                 // native attend un geste humain, l'acteur ne doit rien
@@ -1270,7 +1471,7 @@ impl Actor {
                 // abandonne au premier `panic` (`docs/design.md` §8).
                 journal::error_correlated(
                     correlation_id,
-                    "RequestUnlockWindow est parvenu à l'acteur au lieu d'être intercepté",
+                    "message à intercepter (fenêtre native ou Hello) parvenu à l'acteur",
                 );
                 Response::Error(ErrorKind::Internal)
             }
@@ -1308,10 +1509,39 @@ impl Actor {
                             let reste = self.unlock_throttle.remaining_ms(self.clock.now_ms());
                             let _ = reply.send(reste);
                         }
+                        Some(ActorMessage::Horloge { reply }) => {
+                            let _ = reply.send(self.clock.now_ms());
+                        }
+                        Some(ActorMessage::ActiverHello { label_id, secret, remplace, reply }) => {
+                            let _ = reply.send(self.activer_hello(label_id, &secret, remplace));
+                        }
+                        Some(ActorMessage::DesactiverHello { label_id, reply }) => {
+                            let _ = reply.send(self.desactiver_hello(label_id));
+                        }
+                        Some(ActorMessage::DeverrouillerHello { secret, expire_ms, reply }) => {
+                            let issue = self.deverrouiller_hello(&secret, expire_ms, &state_tx);
+                            let _ = reply.send(issue);
+                        }
                         None => break,
                     }
                 }
             }
+        }
+    }
+}
+
+/// Identifiant de corrélation des lignes de journal d'un déverrouillage
+/// Hello : il ne vient d'aucun client, comme ceux de la fenêtre native.
+const CORRELATION_HELLO: u64 = u64::MAX - 1;
+
+/// Retire du coffre les keyslots Hello dont le label satisfait `a_retirer`.
+/// Parcours à rebours : chaque retrait décale les positions suivantes.
+fn retirer_hello(uv: &mut UnlockedVault, a_retirer: impl Fn(u64) -> bool) {
+    for info in uv.keyslots().iter().rev() {
+        if info.kind == KeyslotKind::Hello && a_retirer(info.label_id) {
+            // Un slot Hello ne compte jamais comme porte de secours : son
+            // retrait ne peut pas laisser le coffre sans mot de passe.
+            let _ = uv.remove_keyslot(info.index);
         }
     }
 }

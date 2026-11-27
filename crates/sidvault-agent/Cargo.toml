@@ -41,6 +41,10 @@ windows-sys = { workspace = true, features = [
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Security_Authorization",
+    # `Win32_Security_Cryptography` : NCrypt (clé Windows Hello du fournisseur
+    # Passport) et BCrypt (chiffrement RSA par la clé publique, sans invite),
+    # `crate::win32::hello`.
+    "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     # `Win32_System_Com` : `CoTaskMemFree`, seul moyen de libérer le buffer
     # que `SHGetKnownFolderPath` alloue (`crate::manifest`, racine

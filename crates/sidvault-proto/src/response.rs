@@ -33,6 +33,8 @@ pub enum KeyslotKindWire {
     /// Mot de passe maître combiné à la réponse challenge-response d'un
     /// YubiKey.
     PasswordYubikey,
+    /// Secret scellé par Windows Hello, sans mot de passe maître.
+    Hello,
 }
 
 /// Champ secret d'une entrée, nommé un par un : il n'existe aucun message

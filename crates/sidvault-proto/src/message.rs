@@ -111,11 +111,20 @@ pub enum RequestKind {
     /// client. Aucun déchiffrement : voir la documentation de
     /// [`crate::message::ExportVaultArgs`].
     ExportVault,
+    /// Active le déverrouillage par Windows Hello sur cette machine.
+    ///
+    /// **Sans champ, dans aucun sens** : l'agent tire lui-même le secret, le
+    /// fait sceller par une clé Windows Hello (ce qui affiche l'invite du
+    /// système) et l'inscrit dans un keyslot. Le demandeur n'apprend que
+    /// l'issue, jamais le secret.
+    EnableHello,
+    /// Désactive le déverrouillage par Windows Hello sur cette machine.
+    DisableHello,
 }
 
 impl RequestKind {
-    /// Les dix-sept requêtes de cette ossature, pour les tests exhaustifs.
-    pub const ALL: [RequestKind; 17] = [
+    /// Les dix-neuf requêtes de cette ossature, pour les tests exhaustifs.
+    pub const ALL: [RequestKind; 19] = [
         Self::Hello,
         Self::Status,
         Self::Lock,
@@ -133,6 +142,8 @@ impl RequestKind {
         Self::FillCredential,
         Self::RevealTotpConfig,
         Self::ExportVault,
+        Self::EnableHello,
+        Self::DisableHello,
     ];
 }
 
@@ -560,6 +571,10 @@ pub enum Request {
     /// Copie du fichier coffre chiffré vers une destination choisie par le
     /// client.
     ExportVault(ExportVaultArgs),
+    /// Activation de Windows Hello, sans champ.
+    EnableHello,
+    /// Désactivation de Windows Hello, sans champ.
+    DisableHello,
 }
 
 fn encoder<T: Serialize>(valeur: &T) -> Result<Vec<u8>, CodecError> {
@@ -593,6 +608,8 @@ impl Request {
             Self::FillCredential(_) => RequestKind::FillCredential,
             Self::RevealTotpConfig(_) => RequestKind::RevealTotpConfig,
             Self::ExportVault(_) => RequestKind::ExportVault,
+            Self::EnableHello => RequestKind::EnableHello,
+            Self::DisableHello => RequestKind::DisableHello,
         }
     }
 
@@ -612,9 +629,12 @@ impl Request {
             Self::FillCredential(a) => encoder(a)?,
             Self::RevealTotpConfig(a) => encoder(a)?,
             Self::ExportVault(a) => encoder(a)?,
-            Self::Status | Self::Lock | Self::ListKeyslots | Self::RequestUnlockWindow => {
-                Vec::new()
-            }
+            Self::Status
+            | Self::Lock
+            | Self::ListKeyslots
+            | Self::RequestUnlockWindow
+            | Self::EnableHello
+            | Self::DisableHello => Vec::new(),
         };
         encoder(&RequestEnvelope {
             kind: self.kind(),
@@ -651,6 +671,9 @@ impl Request {
             RequestKind::FillCredential => Self::FillCredential(decoder(payload)?),
             RequestKind::RevealTotpConfig => Self::RevealTotpConfig(decoder(payload)?),
             RequestKind::ExportVault => Self::ExportVault(decoder(payload)?),
+            // Sans champ, comme `RequestUnlockWindow`.
+            RequestKind::EnableHello => Self::EnableHello,
+            RequestKind::DisableHello => Self::DisableHello,
         })
     }
 }
@@ -721,6 +744,8 @@ mod tests {
             Request::ExportVault(ExportVaultArgs {
                 destination: r"D:\sauvegardes\coffre.svault".to_owned(),
             }),
+            Request::EnableHello,
+            Request::DisableHello,
         ]
     }
 
@@ -747,8 +772,8 @@ mod tests {
     }
 
     #[test]
-    fn le_catalogue_declare_dix_sept_requetes() {
-        assert_eq!(RequestKind::ALL.len(), 17);
+    fn le_catalogue_declare_dix_neuf_requetes() {
+        assert_eq!(RequestKind::ALL.len(), 19);
     }
 
     /// `RevealTotpConfig` ne porte que l'entrée visée et le motif de la demande.
@@ -785,6 +810,7 @@ mod tests {
         assert_eq!(RequestKind::ALL[13], RequestKind::RequestUnlockWindow);
         assert_eq!(RequestKind::ALL[14], RequestKind::FillCredential);
         assert_eq!(RequestKind::ALL[15], RequestKind::RevealTotpConfig);
+        assert_eq!(RequestKind::ALL[16], RequestKind::ExportVault);
     }
 
     /// `FillCredential` ne porte que des **faits** observables par le client :

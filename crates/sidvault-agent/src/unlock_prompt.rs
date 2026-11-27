@@ -40,8 +40,11 @@ use sidvault_proto::{
 };
 use tokio::sync::oneshot;
 
-use crate::actor::ActorHandle;
+use crate::actor::{ActorHandle, IssueHello};
+pub use crate::hello::PropositionHello;
+use crate::hello::{self, CoffreHello, ErreurHello, ServiceHello};
 use crate::journal;
+use crate::store::VaultPaths;
 
 /// Identifiant de corrélation des lignes de journal issues de la fenêtre
 /// native.
@@ -128,6 +131,34 @@ pub trait UnlockAttempt: Send + Sync + 'static {
     /// L'implémentation ne doit **jamais** journaliser ni recopier ailleurs
     /// les deux valeurs reçues.
     fn try_unlock(&self, master_password: &str, keyfile: &[u8]) -> AttemptOutcome;
+
+    /// Ce que la fenêtre doit proposer côté Windows Hello. Par défaut rien :
+    /// une tentative sans Hello configuré ne propose que le mot de passe.
+    fn hello_propose(&self) -> PropositionHello {
+        PropositionHello::Aucune
+    }
+
+    /// Tente le déverrouillage par Windows Hello ; l'invite du système est
+    /// rattachée à `fenetre`. Bloque jusqu'au geste ou à son abandon.
+    fn try_hello(&self, _fenetre: isize) -> IssueTentativeHello {
+        IssueTentativeHello::Indisponible
+    }
+}
+
+/// Issue d'une tentative Windows Hello, telle que la fenêtre l'affiche.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssueTentativeHello {
+    /// Le coffre est ouvert.
+    Deverrouille,
+    /// L'invite a été fermée sans geste : la fenêtre reste sur le mot de
+    /// passe, sans message d'erreur.
+    Annule,
+    /// Délai écoulé : mot de passe requis.
+    Expire,
+    /// Windows Hello ne peut plus ouvrir ce coffre (clé disparue, option
+    /// désactivée ailleurs, système indisponible) : mot de passe, puis
+    /// réactivation dans les paramètres.
+    Indisponible,
 }
 
 /// Point d'accroche permettant de ramener au premier plan une fenêtre déjà
@@ -189,6 +220,10 @@ pub struct PromptSettings {
     pub keyfile_default: PathBuf,
     /// Délai d'inactivité de la fenêtre.
     pub inactivity_timeout: Duration,
+    /// Service d'activation de Windows Hello, remis aux connexions avec la
+    /// fenêtre parce qu'il suit la même règle : attendre un geste humain
+    /// hors de l'acteur. `None` dans les tests qui n'en ont pas besoin.
+    pub hello: Option<Arc<ServiceHello>>,
 }
 
 struct Session {
@@ -385,6 +420,11 @@ impl UnlockPrompt {
         }
     }
 
+    /// Service Windows Hello, s'il est configuré.
+    pub fn hello(&self) -> Option<&Arc<ServiceHello>> {
+        self.settings.hello.as_ref()
+    }
+
     /// Une fenêtre est-elle ouverte ? Pour les tests, et pour eux seuls :
     /// aucune décision du protocole ne consulte cet état autrement que par
     /// [`UnlockPrompt::open_or_focus`], qui le lit et le modifie sous le même
@@ -427,6 +467,7 @@ fn reponse_pour(issue: PromptOutcome) -> Response {
 pub struct ActorUnlockAttempt {
     actor: ActorHandle,
     runtime: tokio::runtime::Handle,
+    hello: Option<(Arc<dyn CoffreHello>, VaultPaths)>,
 }
 
 impl ActorUnlockAttempt {
@@ -434,7 +475,17 @@ impl ActorUnlockAttempt {
     /// lequel vit l'acteur : le thread de la fenêtre n'en fait pas partie,
     /// c'est ce qui rend `block_on` licite ci-dessous.
     pub fn new(actor: ActorHandle, runtime: tokio::runtime::Handle) -> Self {
-        Self { actor, runtime }
+        Self {
+            actor,
+            runtime,
+            hello: None,
+        }
+    }
+
+    /// Ajoute le déverrouillage par Windows Hello.
+    pub fn avec_hello(mut self, coffre: Arc<dyn CoffreHello>, paths: VaultPaths) -> Self {
+        self.hello = Some((coffre, paths));
+        self
     }
 }
 
@@ -474,6 +525,43 @@ impl UnlockAttempt for ActorUnlockAttempt {
 
         AttemptOutcome::Refused {
             retry_after_ms: self.runtime.block_on(self.actor.unlock_delay_ms()),
+        }
+    }
+
+    fn hello_propose(&self) -> PropositionHello {
+        match &self.hello {
+            Some((_, paths)) => {
+                hello::proposition(paths, self.runtime.block_on(self.actor.now_ms()))
+            }
+            None => PropositionHello::Aucune,
+        }
+    }
+
+    fn try_hello(&self, fenetre: isize) -> IssueTentativeHello {
+        let Some((coffre, paths)) = &self.hello else {
+            return IssueTentativeHello::Indisponible;
+        };
+        let Some(fichier) = hello::lire(paths) else {
+            return IssueTentativeHello::Indisponible;
+        };
+        let clair = match coffre.dechiffrer(fichier.label_id, fenetre, &fichier.chiffre) {
+            Ok(clair) => clair,
+            Err(ErreurHello::Annule) => return IssueTentativeHello::Annule,
+            Err(erreur) => {
+                journal::info(&format!("Windows Hello n'a pas pu desceller : {erreur:?}"));
+                return IssueTentativeHello::Indisponible;
+            }
+        };
+        let Some((secret, expire_ms)) = hello::decouper(&clair) else {
+            return IssueTentativeHello::Indisponible;
+        };
+        match self
+            .runtime
+            .block_on(self.actor.deverrouiller_hello(secret, expire_ms))
+        {
+            IssueHello::Deverrouille => IssueTentativeHello::Deverrouille,
+            IssueHello::Expire => IssueTentativeHello::Expire,
+            IssueHello::Refuse => IssueTentativeHello::Indisponible,
         }
     }
 }
@@ -519,6 +607,7 @@ mod tests {
         PromptSettings {
             keyfile_default: PathBuf::from(r"C:\rien\vault.keyfile"),
             inactivity_timeout: Duration::from_secs(1),
+            hello: None,
         }
     }
 

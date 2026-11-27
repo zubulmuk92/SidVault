@@ -10,7 +10,7 @@ use zeroize::Zeroize;
 
 use crate::crypto::aead::{open, random_nonce, seal, NONCE_LEN, TAG_LEN};
 use crate::crypto::kdf::{derive_master_key, Argon2Params};
-use crate::crypto::kx::derive_from_recovery_key;
+use crate::crypto::kx::{derive_from_hello_secret, derive_from_recovery_key};
 use crate::error::{Error, Result};
 use crate::recovery::RecoveryKey;
 use crate::rng::{random_array, Rng};
@@ -47,6 +47,11 @@ pub enum KeyslotKind {
     /// mode challenge-response. Voir la documentation de
     /// [`Credentials::PasswordYubikey`] pour le protocole exact.
     PasswordYubikey,
+    /// Secret aléatoire de 32 octets scellé par une clé Windows Hello de la
+    /// machine. Ouvre le coffre **sans mot de passe maître** : c'est l'option
+    /// que l'utilisateur active explicitement, avec les conséquences consignées
+    /// en `docs/design.md` §4.3.
+    Hello,
 }
 
 impl KeyslotKind {
@@ -57,6 +62,7 @@ impl KeyslotKind {
             Self::Recovery => 1,
             Self::Machine => 2,
             Self::PasswordYubikey => 3,
+            Self::Hello => 4,
         }
     }
 
@@ -67,13 +73,19 @@ impl KeyslotKind {
             1 => Ok(Self::Recovery),
             2 => Ok(Self::Machine),
             3 => Ok(Self::PasswordYubikey),
+            4 => Ok(Self::Hello),
             _ => Err(Error::Malformed),
         }
     }
 
     /// Indique si ce type dérive sa clé par Argon2id.
     fn utilise_argon2(self) -> bool {
-        !matches!(self, Self::Recovery)
+        !matches!(self, Self::Recovery | Self::Hello)
+    }
+
+    /// Indique si ce type porte un `label_id` reliant le slot à une machine.
+    fn porte_un_label(self) -> bool {
+        matches!(self, Self::Machine | Self::Hello)
     }
 }
 
@@ -135,6 +147,13 @@ pub enum Credentials<'a> {
         /// `sidvault-core` ne s'en sert pour rien d'autre.
         device_slot: YubikeySlot,
     },
+    /// Secret de 32 octets descellé par Windows Hello. Comme pour
+    /// [`Credentials::Machine`], c'est l'appelant qui l'obtient du système :
+    /// ce crate ne parle à aucun périphérique.
+    Hello {
+        /// Secret aléatoire tiré à l'activation, jamais montré à l'utilisateur.
+        secret: &'a [u8],
+    },
 }
 
 /// Lequel des deux slots OTP d'un YubiKey porte le secret challenge-response
@@ -174,6 +193,7 @@ impl Credentials<'_> {
             Self::Recovery { .. } => KeyslotKind::Recovery,
             Self::Machine { .. } => KeyslotKind::Machine,
             Self::PasswordYubikey { .. } => KeyslotKind::PasswordYubikey,
+            Self::Hello { .. } => KeyslotKind::Hello,
         }
     }
 }
@@ -266,6 +286,7 @@ impl Keyslot {
                 derive_master_key(password, &self.salt, Some(response), &params)
             }
             Credentials::Recovery { key } => derive_from_recovery_key(key, &self.salt),
+            Credentials::Hello { secret } => derive_from_hello_secret(secret, &self.salt),
         }
     }
 
@@ -336,11 +357,7 @@ impl Keyslot {
             salt,
             nonce: random_nonce(rng),
             wrapped: [0u8; WRAPPED_LEN],
-            label_id: if kind == KeyslotKind::Machine {
-                label_id
-            } else {
-                0
-            },
+            label_id: if kind.porte_un_label() { label_id } else { 0 },
             yubikey_device_slot: match credentials {
                 Credentials::PasswordYubikey { device_slot, .. } => device_slot.as_u8(),
                 _ => 0,
@@ -446,7 +463,7 @@ impl Keyslot {
         wrapped.copy_from_slice(&record[72..120]);
         let label_id = u64::from_le_bytes(record[120..128].try_into().expect("8 octets"));
 
-        if kind != KeyslotKind::Machine && label_id != 0 {
+        if !kind.porte_un_label() && label_id != 0 {
             return Err(Error::Malformed);
         }
 
@@ -776,6 +793,68 @@ mod tests {
         record[8..12].copy_from_slice(&1u32.to_le_bytes());
         record[12..16].copy_from_slice(&1u32.to_le_bytes());
         record[120] = 1;
+        assert_eq!(Keyslot::from_record(&record), Err(Error::Malformed));
+    }
+
+    #[test]
+    fn un_slot_hello_s_ouvre_avec_son_secret_et_garde_son_label() {
+        let mut rng = TestRng::new(31);
+        let vault_key = random_key(&mut rng);
+        let creds = Credentials::Hello {
+            secret: &[0x42; 32],
+        };
+        let slot = Keyslot::create(&creds, &vault_key, params(), 77, AAD, &mut rng).unwrap();
+        assert_eq!(slot.argon2, None, "un slot Hello ne dérive pas par Argon2");
+
+        let relu = Keyslot::from_record(&slot.to_record()).unwrap();
+        assert_eq!(relu.label_id, 77);
+        assert_eq!(relu.unwrap_vault_key(&creds, AAD).unwrap(), vault_key);
+        assert_eq!(
+            relu.unwrap_vault_key(
+                &Credentials::Hello {
+                    secret: &[0x43; 32]
+                },
+                AAD
+            ),
+            Err(Error::IntegrityFailure)
+        );
+    }
+
+    /// Un secret Hello présenté comme clé de récupération (même forme, 32
+    /// octets) ne doit rien ouvrir : c'est ce que garantit l'étiquette HKDF
+    /// distincte.
+    #[test]
+    fn un_secret_hello_n_ouvre_pas_un_slot_de_recuperation() {
+        let mut rng = TestRng::new(32);
+        let vault_key = random_key(&mut rng);
+        let cle = RecoveryKey::new([0x42; 32]);
+        let slot = Keyslot::create(
+            &Credentials::Recovery { key: &cle },
+            &vault_key,
+            params(),
+            0,
+            AAD,
+            &mut rng,
+        )
+        .unwrap();
+        let mut faux = slot.clone();
+        faux.kind = KeyslotKind::Hello;
+        assert_eq!(
+            faux.unwrap_vault_key(
+                &Credentials::Hello {
+                    secret: &[0x42; 32]
+                },
+                AAD
+            ),
+            Err(Error::IntegrityFailure)
+        );
+    }
+
+    #[test]
+    fn un_slot_hello_a_parametres_argon2_est_malforme() {
+        let mut record = [0u8; KEYSLOT_RECORD_LEN];
+        record[0] = KeyslotKind::Hello.as_u8();
+        record[8..12].copy_from_slice(&1u32.to_le_bytes());
         assert_eq!(Keyslot::from_record(&record), Err(Error::Malformed));
     }
 

@@ -384,6 +384,20 @@ pub fn lister_machines(etat: State<'_, Etat>) -> Result<Vec<MachineRow>, UiError
     Ok(crate::vue::machines_enrolees(&slots))
 }
 
+/// Windows Hello est-il activé pour ce coffre ?
+#[tauri::command(async)]
+pub fn etat_hello(etat: State<'_, Etat>) -> Result<bool, UiError> {
+    let slots = etat.liaison().list_keyslots()?;
+    Ok(crate::vue::hello_actif(&slots))
+}
+
+/// Active (`activer = true`) ou désactive Windows Hello. L'activation affiche
+/// l'invite Windows Hello et attend le geste.
+#[tauri::command(async)]
+pub fn basculer_hello(etat: State<'_, Etat>, activer: bool) -> Result<(), UiError> {
+    etat.liaison().basculer_hello(activer)
+}
+
 /// Copie le fichier coffre chiffré vers `destination`, choisie par
 /// l'utilisateur via une boîte de dialogue native côté page.
 #[tauri::command(async)]

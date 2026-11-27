@@ -1,4 +1,5 @@
-//! Dérivation HKDF-SHA256, utilisée pour la clé de récupération.
+//! Dérivation HKDF-SHA256, utilisée pour la clé de récupération et pour le
+//! secret scellé par Windows Hello.
 
 use hkdf::Hkdf;
 use sha2::Sha256;
@@ -11,6 +12,13 @@ use crate::secret::{Key, SecretBytes};
 /// Le suffixe de version permet de changer la dérivation dans un format
 /// ultérieur sans ambiguïté.
 pub const RECOVERY_INFO: &[u8] = b"sidvault-recovery-v1";
+
+/// Étiquette de contexte de la dérivation du keyslot Windows Hello.
+///
+/// Distincte de [`RECOVERY_INFO`] : les deux secrets ont la même forme (32
+/// octets aléatoires), et une étiquette commune ferait qu'un même secret,
+/// placé par erreur dans l'autre rôle, ouvrirait le slot de l'autre type.
+pub const HELLO_INFO: &[u8] = b"sidvault-hello-v1";
 
 /// Applique HKDF-SHA256 (extraction puis expansion) et remplit `out`.
 pub fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8], out: &mut [u8]) -> Result<()> {
@@ -25,6 +33,16 @@ pub fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8], out: &mut [u8]) -> Resu
 pub fn derive_from_recovery_key(recovery: &SecretBytes<32>, salt: &[u8; 32]) -> Result<Key> {
     let mut sortie = Key::zeroed();
     hkdf_sha256(recovery.expose(), salt, RECOVERY_INFO, sortie.expose_mut())?;
+    Ok(sortie)
+}
+
+/// Dérive la clé qui enveloppe la clé de coffre dans un keyslot Windows Hello.
+///
+/// Même raisonnement que pour la récupération : le secret est tiré du CSPRNG
+/// sur 256 bits, Argon2id n'ajouterait que de la latence au geste Hello.
+pub fn derive_from_hello_secret(secret: &[u8], salt: &[u8; 32]) -> Result<Key> {
+    let mut sortie = Key::zeroed();
+    hkdf_sha256(secret, salt, HELLO_INFO, sortie.expose_mut())?;
     Ok(sortie)
 }
 
