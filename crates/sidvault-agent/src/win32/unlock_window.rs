@@ -70,7 +70,8 @@ use zeroize::Zeroizing;
 
 use crate::journal;
 use crate::unlock_prompt::{
-    AttemptOutcome, PromptOutcome, PromptRequest, UnlockAttempt, UnlockWindow,
+    AttemptOutcome, IssueTentativeHello, PromptOutcome, PromptRequest, PropositionHello,
+    UnlockAttempt, UnlockWindow,
 };
 
 use super::to_wide_null;
@@ -83,11 +84,17 @@ const CLASSE: &str = "SidVaultFenetreDeverrouillage";
 /// `WM_APP + 1` : plage réservée aux messages privés d'une application.
 const WM_SIDVAULT_PREMIER_PLAN: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 1;
 
+/// Message que la fenêtre se poste à elle-même pour lancer le geste Windows
+/// Hello **après** être apparue : lancé avant, l'invite du système surgirait
+/// sans la fenêtre qui l'explique, et sans parent visible.
+const WM_SIDVAULT_HELLO: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 2;
+
 /// Identifiants des contrôles. `IDOK` et `IDCANCEL` (1 et 2) sont ceux des
 /// boutons, pour que la validation et l'annulation aient les identifiants que
 /// Windows attend.
 const ID_CHAMP_MOT_DE_PASSE: usize = 101;
 const ID_CHAMP_FICHIER_CLE: usize = 102;
+const ID_BOUTON_HELLO: usize = 103;
 
 /// Minuterie de contrôle du délai d'inactivité.
 const ID_MINUTERIE: usize = 1;
@@ -117,6 +124,8 @@ struct Etat {
     etiquette_statut: HWND,
     bouton_ok: HWND,
     bouton_annuler: HWND,
+    /// Nul quand Windows Hello n'est pas proposé.
+    bouton_hello: HWND,
     attempt: Arc<dyn UnlockAttempt>,
     issue: PromptOutcome,
     derniere_activite_ms: u64,
@@ -516,6 +525,33 @@ fn show_modal(request: PromptRequest) -> PromptOutcome {
         IDCANCEL as usize,
     );
 
+    // Windows Hello : un bouton à gauche quand le geste est proposé, une ligne
+    // d'explication quand le délai est écoulé, rien sinon.
+    let proposition = request.attempt.hello_propose();
+    let bouton_hello = if proposition == PropositionHello::Disponible {
+        creer_controle(
+            fenetre,
+            "BUTTON",
+            "Windows Hello",
+            WS_TABSTOP,
+            Place {
+                x: MARGE,
+                y: 196,
+                largeur: 150,
+                hauteur: 28,
+            },
+            ID_BOUTON_HELLO,
+        )
+    } else {
+        ptr::null_mut()
+    };
+    if proposition == PropositionHello::Expiree {
+        definir_texte(
+            etiquette_statut,
+            "Mot de passe requis : 7 jours se sont écoulés depuis le dernier.",
+        );
+    }
+
     for controle in [
         etiquette_intro,
         etiquette_mdp,
@@ -525,6 +561,7 @@ fn show_modal(request: PromptRequest) -> PromptOutcome {
         etiquette_statut,
         bouton_ok,
         bouton_annuler,
+        bouton_hello,
     ] {
         if !controle.is_null() {
             appliquer_police(controle, police);
@@ -551,6 +588,7 @@ fn show_modal(request: PromptRequest) -> PromptOutcome {
         etiquette_statut,
         bouton_ok,
         bouton_annuler,
+        bouton_hello,
         attempt: Arc::clone(&request.attempt),
         // Par défaut : une fenêtre fermée sans rien faire est une annulation.
         issue: PromptOutcome::Cancelled,
@@ -579,6 +617,12 @@ fn show_modal(request: PromptRequest) -> PromptOutcome {
     }));
 
     amener_au_premier_plan(fenetre, champ_mot_de_passe);
+    if !bouton_hello.is_null() {
+        // SAFETY: fenêtre valide, message privé de cette classe.
+        unsafe {
+            PostMessageW(fenetre, WM_SIDVAULT_HELLO, 0, 0);
+        }
+    }
     pomper_les_messages(fenetre);
 
     // SAFETY: la fenêtre est détruite ; retirer le pointeur d'état évite
@@ -684,6 +728,11 @@ unsafe extern "system" fn wnd_proc(
                 tenter_deverrouillage(fenetre, etat);
                 return 0;
             }
+            if identifiant == ID_BOUTON_HELLO as u32 {
+                (*etat).derniere_activite_ms = GetTickCount64();
+                tenter_hello(fenetre, etat);
+                return 0;
+            }
             if identifiant == IDCANCEL as u32 {
                 (*etat).issue = PromptOutcome::Cancelled;
                 DestroyWindow(fenetre);
@@ -723,6 +772,13 @@ unsafe extern "system" fn wnd_proc(
                 (*etat).champ_mot_de_passe
             };
             amener_au_premier_plan(fenetre, focus);
+            0
+        }
+
+        WM_SIDVAULT_HELLO => {
+            if !etat.is_null() {
+                tenter_hello(fenetre, etat);
+            }
             0
         }
 
@@ -813,6 +869,66 @@ unsafe fn armer_l_attente(etat: *mut Etat, attente_ms: i64) {
     let bouton_ok = (*etat).bouton_ok;
     (*etat).attente_jusqu_a_ms = GetTickCount64().saturating_add(attente_ms);
     EnableWindow(bouton_ok, 0);
+}
+
+/// Lance le geste Windows Hello et affiche son verdict.
+///
+/// Bloque le thread de la fenêtre pendant l'invite, comme une dérivation
+/// Argon2id le fait déjà : l'invite est une fenêtre du système, rattachée à
+/// celle-ci, et rien d'autre ne doit pouvoir être soumis pendant ce temps.
+///
+/// # Safety
+///
+/// `etat` doit être le pointeur d'état non nul de `fenetre`.
+unsafe fn tenter_hello(fenetre: HWND, etat: *mut Etat) {
+    let statut = (*etat).etiquette_statut;
+    let bouton_hello = (*etat).bouton_hello;
+    let bouton_ok = (*etat).bouton_ok;
+    let bouton_annuler = (*etat).bouton_annuler;
+    let champ_mot_de_passe = (*etat).champ_mot_de_passe;
+    let attempt = Arc::clone(&(*etat).attempt);
+    if bouton_hello.is_null() {
+        return;
+    }
+
+    definir_texte(statut, "Windows Hello : confirmez votre identité…");
+    for controle in [bouton_hello, bouton_ok, bouton_annuler] {
+        EnableWindow(controle, 0);
+    }
+    UpdateWindow(fenetre);
+
+    let issue = attempt.try_hello(fenetre as isize);
+
+    for controle in [bouton_ok, bouton_annuler] {
+        EnableWindow(controle, 1);
+    }
+    match issue {
+        IssueTentativeHello::Deverrouille => {
+            (*etat).issue = PromptOutcome::Unlocked;
+            DestroyWindow(fenetre);
+            return;
+        }
+        // Fermer l'invite n'est pas une erreur : la fenêtre revient au mot de
+        // passe, et le bouton reste là pour réessayer.
+        IssueTentativeHello::Annule => {
+            EnableWindow(bouton_hello, 1);
+            definir_texte(statut, "");
+        }
+        IssueTentativeHello::Expire => {
+            definir_texte(
+                statut,
+                "Mot de passe requis : 7 jours se sont écoulés depuis le dernier.",
+            );
+        }
+        IssueTentativeHello::Indisponible => {
+            definir_texte(
+                statut,
+                "Windows Hello n'est plus disponible pour SidVault. Saisissez le mot de passe, puis réactivez l'option dans les paramètres.",
+            );
+        }
+    }
+    (*etat).derniere_activite_ms = GetTickCount64();
+    SetFocus(champ_mot_de_passe);
 }
 
 /// Collecte la saisie, tente le déverrouillage, et affiche le verdict.
