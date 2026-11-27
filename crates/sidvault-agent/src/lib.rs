@@ -57,6 +57,7 @@ pub mod clock;
 pub mod convert;
 pub mod dispatch;
 pub mod export;
+pub mod hello;
 pub mod idle;
 pub mod journal;
 pub mod lock;

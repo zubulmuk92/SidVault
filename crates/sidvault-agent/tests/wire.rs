@@ -177,6 +177,7 @@ fn prompt_avec(fenetre: Arc<dyn UnlockWindow>, actor: &actor::ActorHandle) -> Ar
         PromptSettings {
             keyfile_default: std::path::PathBuf::from(r"C:\rien\vault.keyfile"),
             inactivity_timeout: Duration::from_secs(30),
+            hello: None,
         },
     )
 }

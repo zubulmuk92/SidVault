@@ -83,6 +83,13 @@ impl VaultPaths {
     pub fn default_keyfile(&self) -> PathBuf {
         self.root.join(DEFAULT_KEYFILE_NAME)
     }
+
+    /// Secret Windows Hello scellé de cette machine (`crate::hello`). Propre
+    /// à la machine : rien ne l'ouvre ailleurs, il n'est ni sauvegardé ni
+    /// exporté avec le coffre.
+    pub fn hello(&self) -> PathBuf {
+        self.root.join("hello.bin")
+    }
 }
 
 /// Le fichier coffre existe-t-il sur disque ?

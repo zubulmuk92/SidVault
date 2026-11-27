@@ -240,7 +240,7 @@ async fn run(options: StartupOptions) -> std::process::ExitCode {
 
     let handle = actor::spawn(
         ActorConfig {
-            paths,
+            paths: paths.clone(),
             idle_timeout_ms: DEFAULT_IDLE_TIMEOUT_MS,
             manifest_mode: mode,
         },
@@ -253,15 +253,21 @@ async fn run(options: StartupOptions) -> std::process::ExitCode {
     // **après** l'acteur, dont elle a besoin pour lui soumettre le
     // déverrouillage, et avant le serveur de pipe, qui la remet à chaque
     // connexion.
+    //
+    // Windows Hello partage la fenêtre (déverrouillage) et le chemin des
+    // connexions (activation) : un seul accès, construit ici.
+    let coffre_hello: Arc<dyn crate::hello::CoffreHello> =
+        Arc::new(win32::hello::HelloWindows::new(sid.clone()));
     let prompt = UnlockPrompt::new(
         Arc::new(Win32UnlockWindow),
-        Arc::new(ActorUnlockAttempt::new(
-            handle.clone(),
-            tokio::runtime::Handle::current(),
-        )),
+        Arc::new(
+            ActorUnlockAttempt::new(handle.clone(), tokio::runtime::Handle::current())
+                .avec_hello(Arc::clone(&coffre_hello), paths.clone()),
+        ),
         PromptSettings {
             keyfile_default: keyfile_par_defaut,
             inactivity_timeout: unlock_prompt::INACTIVITY_TIMEOUT,
+            hello: Some(crate::hello::ServiceHello::new(coffre_hello, paths.clone())),
         },
     );
 

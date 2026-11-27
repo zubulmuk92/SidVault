@@ -166,6 +166,20 @@ async fn handle_request(
     // temps de réponse dépend d'un geste humain (`crate::unlock_prompt`).
     let reponse = match request {
         Request::RequestUnlockWindow => prompt.serve_request(actor, class, corr).await,
+        // L'activation attend l'invite Windows Hello : même raison, même
+        // place. L'invite est rattachée à la fenêtre au premier plan, celle
+        // où l'utilisateur vient de cliquer.
+        Request::EnableHello => match prompt.hello() {
+            Some(service) => {
+                let fenetre = crate::win32::hello::fenetre_au_premier_plan();
+                service.activer(actor, class, corr, fenetre).await
+            }
+            None => Response::Error(ErrorKind::Internal),
+        },
+        Request::DisableHello => match prompt.hello() {
+            Some(service) => service.desactiver(actor, class, corr).await,
+            None => Response::Error(ErrorKind::Internal),
+        },
         autre => actor.request(class, autre, corr).await,
     };
     if send_response(tx_out, corr, &reponse).await.is_err() {

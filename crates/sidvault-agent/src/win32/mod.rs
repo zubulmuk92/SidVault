@@ -6,6 +6,7 @@
 //! de ces sous-modules n'appelle une fonction Win32 directement.
 
 pub mod console;
+pub mod hello;
 pub mod idle;
 pub mod instance;
 pub mod mitigation;
