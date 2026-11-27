@@ -257,6 +257,85 @@ describe("remplissage rapide : l'icône reste sur son champ", () => {
   });
 });
 
+describe("remplissage rapide : connexion en deux étapes", () => {
+  const IDENTIFIANT_SEUL = [{ type: "email", nom: "identifier", autocomplete: "username" }];
+  const MOT_DE_PASSE_SEUL = [{ type: "password", nom: "Passwd", autocomplete: "current-password" }];
+
+  async function etapeUnePuisDeux(navigateur, { origineEtapeDeux = VICTIME } = {}) {
+    const etapeUne = await navigateur.naviguer({ origine: VICTIME, champs: IDENTIFIANT_SEUL });
+    const reponse = await navigateur.depuisLeCadre(etapeUne, {
+      sujet: SUJETS_DE_REMPLISSAGE_RAPIDE.remplir,
+      id: ENTREES.sansTotp,
+    });
+    assert.equal(reponse.ok, true);
+    assert.equal(reponse.mode, "deux-etapes");
+    return await navigateur.naviguer({ origine: origineEtapeDeux, champs: MOT_DE_PASSE_SEUL });
+  }
+
+  const candidats = (navigateur, cadre) =>
+    navigateur.depuisLeCadre(cadre, { sujet: SUJETS_DE_REMPLISSAGE_RAPIDE.candidats });
+
+  it("met en tête, à l'étape du mot de passe, le compte choisi à l'étape de l'identifiant", async () => {
+    const navigateur = await prepare();
+    const etapeDeux = await etapeUnePuisDeux(navigateur);
+
+    const { entrees } = await candidats(navigateur, etapeDeux);
+    assert.ok(entrees.length > 1, "il faut deux comptes pour que l'ordre prouve quelque chose");
+    assert.equal(entrees[0].id, ENTREES.sansTotp);
+    assert.equal(entrees[0].suite, true);
+    assert.equal(entrees.filter((e) => e.suite === true).length, 1);
+  });
+
+  it("ne trie pas la liste d'une autre origine", async () => {
+    const navigateur = await prepare();
+    const ailleurs = "https://guichet.demo.sidvault.invalid";
+    const etapeDeux = await etapeUnePuisDeux(navigateur, { origineEtapeDeux: ailleurs });
+
+    const { entrees } = await candidats(navigateur, etapeDeux);
+    assert.equal(entrees.some((e) => e.suite === true), false);
+  });
+
+  it("oublie le compte une fois l'étape du mot de passe remplie", async () => {
+    const navigateur = await prepare();
+    const etapeDeux = await etapeUnePuisDeux(navigateur);
+    const reponse = await navigateur.depuisLeCadre(etapeDeux, {
+      sujet: SUJETS_DE_REMPLISSAGE_RAPIDE.remplir,
+      id: ENTREES.sansTotp,
+    });
+    assert.equal(reponse.ok, true);
+
+    const { entrees } = await candidats(navigateur, etapeDeux);
+    assert.equal(entrees.some((e) => e.suite === true), false);
+  });
+
+  it("déplace l'icône sur le mot de passe quand la page cache l'identifiant sans se recharger", async () => {
+    const navigateur = await prepare();
+    // Une seule page, comme Google : le mot de passe existe déjà mais reste caché.
+    const cadre = navigateur.ajouterCadre({
+      tabId: 1,
+      frameId: 0,
+      origine: VICTIME,
+      champs: [...IDENTIFIANT_SEUL, ...MOT_DE_PASSE_SEUL],
+    });
+    const [identifiant, motDePasse] = cadre.document.champs;
+    const cache = { width: 0, height: 0, top: 0, bottom: 0, left: 0, right: 0 };
+    const montre = { width: 220, height: 26, top: 100, bottom: 126, left: 20, right: 240 };
+    motDePasse.rect = { ...cache };
+    await navigateur.reposer();
+    assert.equal(navigateur.placementIcone(cadre).display, "block");
+
+    // Passage à l'étape suivante : l'identifiant se cache, le mot de passe paraît.
+    identifiant.rect = { ...cache };
+    motDePasse.rect = { ...montre, top: 160, bottom: 186 };
+    await navigateur.patienter(300);
+
+    const placement = navigateur.placementIcone(cadre);
+    assert.equal(navigateur.hotesDeRemplissageRapide(cadre).length, 1);
+    assert.equal(placement.display, "block");
+    assert.equal(placement.top, 160 + (26 - placement.taille) / 2);
+  });
+});
+
 describe("remplissage rapide — la cause est nommée", () => {
   /*
    * Ce bloc existe à cause d'un dépannage réel : la bulle affichait « Agent

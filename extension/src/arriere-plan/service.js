@@ -382,6 +382,7 @@ async function autoriserPuisRemplir({ tabId, id, genre, origine }) {
     });
 
     if (rapport?.ok) {
+      if (genre === GENRES.identifiant) suivreLesEtapes(tabId, origine, id, rapport.mode);
       return genre === GENRES.codeUnique
         ? { ok: true, secondes: registre.annotation(jeton).secondes ?? null }
         : {
@@ -415,6 +416,55 @@ async function autoriserPuisRemplir({ tabId, id, genre, origine }) {
     // couvrait, même raté, même interrompu par une exception.
     registre.revoquer(jeton);
   }
+}
+
+/*
+ * Le compte choisi à la première étape d'une connexion en deux étapes.
+ *
+ * À l'étape de l'identifiant, l'utilisateur choisit un compte ; à celle du mot
+ * de passe, la bulle relistait tous les comptes du site, et avec deux comptes
+ * sur le même site il fallait rechoisir, au risque de prendre l'autre. Ce
+ * relevé met ce compte en tête à l'étape suivante, et rien de plus : il ne
+ * remplit rien de lui-même, un clic reste exigé (docs/design.md §6.3).
+ *
+ * Les bornes :
+ *  - **l'identifiant de l'entrée seulement**, jamais un secret ni même un nom
+ *    d'utilisateur : c'est déjà ce que la bulle reçoit ;
+ *  - **en mémoire**, comme les propositions (`propositions.js`) : un service
+ *    worker arrêté l'a perdu, et la bulle retombe sur la liste ordinaire ;
+ *  - **même onglet et même origine exactement** : un choix fait sur un site
+ *    ne trie pas la liste d'un autre, ni d'un autre onglet ;
+ *  - **cinq minutes au plus**, fixées au choix et jamais repoussées, et
+ *    effacé dès que l'étape du mot de passe a été remplie ;
+ *  - **une valeur par onglet** : un nouveau choix remplace l'ancien.
+ */
+const VIE_ETAPE_MS = 5 * 60 * 1000;
+const MODE_DEUX_ETAPES = "deux-etapes";
+const MODE_MOT_DE_PASSE_SEUL = "mot-de-passe-seul";
+/** @type {Map<number, {origine: string, id: string, echeance: number}>} */
+const etapes = new Map();
+
+function memoriserEtape(tabId, origine, id) {
+  const maintenant = Date.now();
+  for (const [onglet, etape] of etapes) {
+    if (etape.echeance <= maintenant) etapes.delete(onglet);
+  }
+  etapes.set(tabId, { origine, id, echeance: maintenant + VIE_ETAPE_MS });
+}
+
+/** L'entrée choisie à l'étape précédente sur cet onglet et cette origine, ou `null`. */
+function etapePrecedente(tabId, origine) {
+  const etape = etapes.get(tabId);
+  if (etape === undefined || etape.origine !== origine || etape.echeance <= Date.now()) {
+    return null;
+  }
+  return etape.id;
+}
+
+/** Tient le relevé à jour après un remplissage d'identifiant réussi. */
+function suivreLesEtapes(tabId, origine, id, mode) {
+  if (mode === MODE_DEUX_ETAPES) memoriserEtape(tabId, origine, id);
+  else if (mode === MODE_MOT_DE_PASSE_SEUL) etapes.delete(tabId);
 }
 
 /** Remplit un identifiant. Le secret ne passe pas par ici. */
@@ -474,11 +524,15 @@ async function candidatsRemplissageRapide(expediteur) {
   if (!entrees.ok) return { ok: true, etat, entrees: [] };
 
   const classees = classerEntrees(origine, entrees.trame.entries ?? []);
+  const precedente = etapePrecedente(expediteur?.tab?.id, origine);
   const visibles = [...classees.exactes, ...classees.voisines].map((e) => ({
     id: e.id,
     title: e.title,
     username: e.username ?? "",
+    ...(e.id === precedente ? { suite: true } : {}),
   }));
+  // Le compte de l'étape précédente en tête ; l'ordre des autres est inchangé.
+  visibles.sort((a, b) => Number(b.suite === true) - Number(a.suite === true));
   return { ok: true, etat, entrees: visibles };
 }
 

@@ -923,11 +923,33 @@
     return droite - taille;
   }
 
+  /**
+   * Déplace l'icône sur un autre champ de connexion, s'il y en a un : c'est le
+   * passage à l'étape suivante d'une connexion en deux étapes.
+   *
+   * Google, Microsoft et la plupart des pages montées par un cadriciel ne
+   * rechargent pas la page entre l'identifiant et le mot de passe : elles
+   * cachent le premier champ (sans toujours le retirer) et en affichent un
+   * second. L'icône, créée une fois par page, restait attachée au champ caché
+   * et le mot de passe n'en recevait jamais. `trouverChampAncre` ne retient
+   * que des champs visibles, donc un champ différent qu'il désigne est bien
+   * celui que l'utilisateur a maintenant sous les yeux.
+   *
+   * @returns {boolean} vrai si l'icône a changé de champ.
+   */
+  function reancrerIcone() {
+    const suivant = trouverChampAncre();
+    if (suivant === null || suivant === icone.champCible) return false;
+    fermerIcone();
+    construireIcone(suivant);
+    return true;
+  }
+
   /** Repositionne l'icône sur son champ, ou la cache s'il a quitté la fenêtre. */
   function positionnerIcone() {
     if (icone === null) return;
     if (!document.contains(icone.champCible)) {
-      fermerIcone();
+      if (!reancrerIcone()) fermerIcone();
       return;
     }
     const rect = icone.champCible.getBoundingClientRect();
@@ -935,6 +957,10 @@
       rect.bottom > 0 && rect.top < window.innerHeight && rect.width > 20 && !champRecouvert(rect);
     if (!visible) {
       styler(icone.hote, { display: "none" });
+      // Hors de la fenêtre ou sous un bandeau, `trouverChampAncre` redésigne le
+      // même champ et rien ne bouge. Caché par l'étape suivante, il en désigne
+      // un autre.
+      reancrerIcone();
       return;
     }
     // Plancher à 20 px plutôt qu'à 16 : la marque est une illustration, pas un
@@ -1143,6 +1169,18 @@
     sous.textContent = entree.username || "sans identifiant";
     styler(sous, { color: c.doux, "font-size": "11.5px" });
     ligne.append(titre, sous);
+
+    // Le compte rempli à l'étape précédente d'une connexion en deux étapes,
+    // que le service worker a placé en tête (`memoriserEtape`, service.js).
+    // Le dire plutôt que seulement le trier : avec deux comptes du même site,
+    // c'est ce qui évite de prendre l'autre à l'étape du mot de passe.
+    if (entree.suite === true) {
+      const mention = document.createElement("div");
+      mention.className = "sv-ligne-suite";
+      mention.textContent = "Choisi à l'étape précédente";
+      styler(mention, { color: c.accent, "font-size": "11px", "margin-top": "2px" });
+      ligne.append(mention);
+    }
 
     // Le survol et le focus sont désormais deux règles de la feuille
     // (`theme-sidvault.js`). Les simuler par `mouseenter`/`mouseleave` posait

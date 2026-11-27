@@ -1074,9 +1074,22 @@ fenêtre de l'extension.
 qui partage l'origine du document de premier niveau, il faut une forme de
 **connexion** (`connexion`, `deux-etapes`, `mot-de-passe-seul`) — une
 inscription ou un changement de mot de passe n'en obtient pas — et l'icône se
-pose sur le mot de passe s'il y en a un, sinon sur l'identifiant. Elle n'est
-créée qu'une fois par page : au chargement, puis, en filet, au premier
-`focusin` pour les formulaires qu'un cadriciel monte après coup. C'est la
+pose sur le mot de passe s'il y en a un, sinon sur l'identifiant. Elle naît
+au chargement, puis, en filet, au premier `focusin` pour les formulaires
+qu'un cadriciel monte après coup. Elle suit ensuite son champ image par image,
+et **change de champ** quand le sien est caché ou retiré et qu'un autre champ
+de connexion visible a pris sa place : c'est le passage de l'identifiant au
+mot de passe sur les connexions en deux étapes qui ne rechargent pas la page
+(Google, Microsoft).
+
+**Connexion en deux étapes.** Le compte rempli à l'étape de l'identifiant est
+retenu par le service worker (son identifiant d'entrée seulement, en mémoire,
+pour le même onglet et la même origine exactement, cinq minutes au plus), et
+mis en tête du panneau à l'étape du mot de passe, avec la mention « Choisi à
+l'étape précédente ». Il ne remplit rien de lui-même : un clic reste exigé. Il
+est oublié dès que l'étape du mot de passe est remplie. Une connexion dont les
+deux étapes sont sur deux origines différentes n'en profite pas, et c'est
+voulu : un choix fait sur un site ne trie pas la liste d'un autre. C'est la
 réserve du paragraphe précédent tenue par construction — un élément visible sur
 les pages qui ont un formulaire de connexion, pas sur toutes les pages https.
 
