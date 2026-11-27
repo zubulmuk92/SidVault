@@ -125,8 +125,13 @@ function creerChamp(attributs, document, formulaire) {
     closest: () => null,
     // Un rectangle complet, pas seulement largeur/hauteur : `positionnerIcone`
     // (contenu.js) lit aussi `top`, `bottom` et `right` pour ancrer l'icône
-    // de remplissage rapide et décider si le champ est visible.
-    getBoundingClientRect: () => ({ width: 220, height: 26, top: 100, bottom: 126, left: 20, right: 240 }),
+    // de remplissage rapide et décider si le champ est visible. Modifiable par
+    // `deplacerChamp`, pour imiter un champ qui bouge sans défilement.
+    rect: { width: 220, height: 26, top: 100, bottom: 126, left: 20, right: 240 },
+    getBoundingClientRect: () => ({ ...champ.rect }),
+    // Styles calculés propres à ce champ (`padding-right`, par exemple), lus
+    // par la fausse `getComputedStyle` de la fenêtre.
+    styleCalcule: {},
     focus() {
       champ.focalise = true;
     },
@@ -163,7 +168,21 @@ function creerNoeud(nom) {
     ombre: null,
     modeDOmbre: null,
     parent: null,
-    style: { setProperty() {} },
+    // Retient ce qui est posé, pour que `getBoundingClientRect` rende où
+    // l'élément a été placé : `positionnerIcone` mesure l'hôte de l'icône
+    // après l'avoir placé, pour compenser un bloc conteneur décalé.
+    style: {
+      valeurs: {},
+      setProperty(nom, valeur) {
+        noeud.style.valeurs[nom] = valeur;
+      },
+    },
+    getBoundingClientRect() {
+      const px = (nom) => parseFloat(noeud.style.valeurs[nom]) || 0;
+      const top = px("top");
+      const left = px("left");
+      return { top, left, width: px("width"), height: px("height"), bottom: top + px("height"), right: left + px("width") };
+    },
     // Fonctionnels, pas des coquilles vides : `invite()` ci-dessous s'en sert
     // pour distinguer l'hôte de l'invite d'enregistrement de celui de
     // l'icône de remplissage rapide — les deux vivent maintenant dans
@@ -247,6 +266,18 @@ function creerDocument(champsVoulus) {
       }
     },
     createElement: (nom) => creerNoeud(nom),
+    /**
+     * Ce que la page pose au-dessus de ses champs (boutons, bandeaux), par
+     * `poserCalque`. Le premier est le plus haut, comme dans le vrai
+     * `elementsFromPoint`. Les champs eux-mêmes n'y figurent pas : rien
+     * trouvé vaut « le champ est au premier plan ».
+     */
+    calques: [],
+    elementsFromPoint: (x, y) =>
+      document.calques.filter((c) => {
+        const r = c.getBoundingClientRect();
+        return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+      }),
     // Même nœud factice que `createElement`, l'espace de noms ignoré : ce
     // double n'a pas besoin de distinguer HTML et SVG pour ce que les tests
     // vérifient (structure, texte, attributs) — seul un vrai navigateur fait
@@ -289,7 +320,12 @@ function creerFenetre(document, origine, origineDuSommet) {
     declencher(type) {
       for (const rappel of [...(ecouteurs.get(type) ?? [])]) rappel({ type });
     },
-    getComputedStyle: () => ({ visibility: "visible", display: "block", opacity: "1" }),
+    getComputedStyle: (element) => ({
+      visibility: "visible",
+      display: "block",
+      opacity: "1",
+      ...(element?.styleCalcule ?? {}),
+    }),
     location: { origin: origine },
   };
   document.defaultView = fenetre;
@@ -542,6 +578,10 @@ export async function creerFauxNavigateur(options = {}) {
           location: fenetre.location,
           setTimeout,
           clearTimeout,
+          // L'icône suit son champ image par image. `unref` : cette boucle ne
+          // s'arrête qu'à la fermeture de l'icône, et ne doit pas retenir le
+          // processus de test une fois les tests finis.
+          requestAnimationFrame: (rappel) => setTimeout(() => rappel(performance.now()), 4).unref(),
           HTMLInputElement: class HTMLInputElement {},
           // `generateur-mdp.js` n'a besoin que de celui-là, et Node l'implémente
           // au standard Web Crypto : le test exerce donc le même contrat qu'un
@@ -859,6 +899,27 @@ export async function creerFauxNavigateur(options = {}) {
           return noeuds.find((n) => n.tagName === "BUTTON" && n.textContent === libelle) ?? null;
         },
       };
+    },
+
+    /** Position et taille posées sur l'hôte de l'icône de ce cadre, en nombres. */
+    placementIcone(cadre) {
+      const [hote] = navigateur.hotesDeRemplissageRapide(cadre);
+      if (hote === undefined) return null;
+      const v = hote.style.valeurs;
+      return { display: v.display, top: parseFloat(v.top), left: parseFloat(v.left), taille: parseFloat(v.width) };
+    },
+
+    /** Déplace un champ sans aucun événement, comme une animation ou un réaffichage. */
+    deplacerChamp(cadre, indice, { top, left }) {
+      const r = cadre.document.champs[indice].rect;
+      Object.assign(r, { top, left, bottom: top + r.height, right: left + r.width });
+    },
+
+    /** Pose un élément de la page au-dessus des autres, à ce rectangle. */
+    poserCalque(cadre, { top, left, width, height }) {
+      const calque = { getBoundingClientRect: () => ({ top, left, width, height, bottom: top + height, right: left + width }) };
+      cadre.document.calques.unshift(calque);
+      return calque;
     },
 
     /** Donne le focus à un champ, comme le navigateur le fait sur un clic dedans. */

@@ -193,6 +193,70 @@ describe("remplissage rapide — le verrou du script de contenu", () => {
   });
 });
 
+describe("remplissage rapide : l'icône reste sur son champ", () => {
+  /*
+   * Le champ ancré est le mot de passe (indice 1) : 220 × 26 px en (20, 100)
+   * par défaut, d'où une icône de 20 px, verticalement centrée à top = 103.
+   */
+  const MOT_DE_PASSE = 1;
+
+  async function pageDeConnexion() {
+    const navigateur = await prepare();
+    const cadre = navigateur.ajouterCadre({
+      tabId: 1,
+      frameId: 0,
+      origine: VICTIME,
+      champs: champsDeConnexion(),
+    });
+    await navigateur.reposer();
+    return { navigateur, cadre };
+  }
+
+  it("suit le champ quand il bouge sans défilement ni redimensionnement", async () => {
+    const { navigateur, cadre } = await pageDeConnexion();
+    assert.equal(navigateur.placementIcone(cadre).top, 103);
+
+    navigateur.deplacerChamp(cadre, MOT_DE_PASSE, { top: 300, left: 50 });
+    await navigateur.patienter(40);
+
+    const placement = navigateur.placementIcone(cadre);
+    assert.equal(placement.top, 303);
+    assert.equal(placement.left, 50 + 220 - 6 - placement.taille);
+  });
+
+  it("s'aligne sur le retrait droit qu'un site réserve à son propre bouton", async () => {
+    const { navigateur, cadre } = await pageDeConnexion();
+    cadre.document.champs[MOT_DE_PASSE].styleCalcule = { paddingRight: "40px", borderRightWidth: "1px" };
+    navigateur.deplacerChamp(cadre, MOT_DE_PASSE, { top: 110, left: 20 });
+    await navigateur.patienter(40);
+
+    const placement = navigateur.placementIcone(cadre);
+    assert.equal(placement.left, 240 - 41 - placement.taille);
+  });
+
+  it("se range à gauche d'un bouton posé par-dessus le bord droit du champ", async () => {
+    const { navigateur, cadre } = await pageDeConnexion();
+    // Un œil « afficher le mot de passe » de 24 px, collé au bord droit.
+    // Apparu sans que le champ bouge : c'est le contrôle périodique qui le voit.
+    navigateur.poserCalque(cadre, { top: 101, left: 212, width: 24, height: 24 });
+    await navigateur.patienter(300);
+
+    const placement = navigateur.placementIcone(cadre);
+    assert.ok(placement.left + placement.taille <= 212, `icône à ${placement.left}, sur le bouton`);
+  });
+
+  it("se cache quand un bandeau recouvre le champ entier, et revient après", async () => {
+    const { navigateur, cadre } = await pageDeConnexion();
+    const bandeau = navigateur.poserCalque(cadre, { top: 0, left: 0, width: 1000, height: 900 });
+    await navigateur.patienter(300);
+    assert.equal(navigateur.placementIcone(cadre).display, "none");
+
+    cadre.document.calques.splice(cadre.document.calques.indexOf(bandeau), 1);
+    await navigateur.patienter(300);
+    assert.equal(navigateur.placementIcone(cadre).display, "block");
+  });
+});
+
 describe("remplissage rapide — la cause est nommée", () => {
   /*
    * Ce bloc existe à cause d'un dépannage réel : la bulle affichait « Agent

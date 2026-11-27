@@ -858,6 +858,71 @@
     icone = null;
   }
 
+  /** Écart entre l'icône et ce qu'elle longe : le bord du champ, ou un bouton du site. */
+  const MARGE_ICONE = 6;
+
+  /** L'élément de la page au premier plan en (x, y), nos propres hôtes exclus. */
+  function premierPlan(x, y) {
+    if (typeof document.elementsFromPoint !== "function") return null;
+    for (const element of document.elementsFromPoint(x, y)) {
+      if (element !== icone.hote && element !== icone.panneauHote) return element;
+    }
+    return null;
+  }
+
+  /** Vrai si `element` est le champ ou l'un de ses ancêtres, racines fantômes traversées. */
+  function porteLeChamp(element) {
+    for (let n = icone.champCible; n; n = n.parentNode ?? n.host) {
+      if (n === element) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Vrai si quelque chose recouvre le champ entier : bandeau de cookies, fond
+   * d'une fenêtre modale. L'icône a le z-index maximal, elle se dessinerait
+   * par-dessus et proposerait de remplir un champ que l'utilisateur ne voit
+   * pas. Un recouvrement **partiel** (l'étiquette flottante d'un champ Material,
+   * typiquement) ne compte pas : il ne contient pas le rectangle du champ.
+   */
+  function champRecouvert(rect) {
+    const dessus = premierPlan(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    if (dessus === null || porteLeChamp(dessus)) return false;
+    const r = dessus.getBoundingClientRect();
+    return r.left <= rect.left && r.right >= rect.right && r.top <= rect.top && r.bottom >= rect.bottom;
+  }
+
+  /**
+   * Abscisse gauche de l'icône dans le champ.
+   *
+   * Deux façons dont un site occupe le bord droit d'un champ, deux réponses.
+   * Celui qui réserve la place de son bouton « afficher le mot de passe » le
+   * fait par `padding-right` : s'aligner sur ce retrait plutôt que sur le bord
+   * suffit. Celui qui pose son bouton par-dessus sans rien réserver ne se voit
+   * qu'au test de premier plan : on se range alors à sa gauche, trois fois au
+   * plus (œil, puis gomme, puis indicateur de verrouillage majuscule).
+   */
+  function abscisseIcone(rect, taille) {
+    const style = window.getComputedStyle(icone.champCible);
+    const retrait =
+      (parseFloat(style.paddingRight) || 0) + (parseFloat(style.borderRightWidth) || 0);
+    let droite = rect.right - Math.max(retrait, MARGE_ICONE);
+    const milieu = rect.top + rect.height / 2;
+    for (let essai = 0; essai < 3; essai++) {
+      const dessus = premierPlan(droite - taille / 2, milieu);
+      if (dessus === null || porteLeChamp(dessus)) break;
+      const r = dessus.getBoundingClientRect();
+      // Plus large que la moitié du champ : pas un bouton du champ, mais un
+      // recouvrement, que `champRecouvert` traite en cachant l'icône.
+      if (r.width >= rect.width / 2) break;
+      droite = r.left - MARGE_ICONE / 2;
+    }
+    // Champ trop étroit pour tout ce qui précède : retour au bord, plutôt
+    // qu'une icône qui déborde à gauche du champ.
+    if (droite - taille < rect.left + MARGE_ICONE) droite = rect.right - MARGE_ICONE;
+    return droite - taille;
+  }
+
   /** Repositionne l'icône sur son champ, ou la cache s'il a quitté la fenêtre. */
   function positionnerIcone() {
     if (icone === null) return;
@@ -866,7 +931,8 @@
       return;
     }
     const rect = icone.champCible.getBoundingClientRect();
-    const visible = rect.bottom > 0 && rect.top < window.innerHeight && rect.width > 20;
+    const visible =
+      rect.bottom > 0 && rect.top < window.innerHeight && rect.width > 20 && !champRecouvert(rect);
     if (!visible) {
       styler(icone.hote, { display: "none" });
       return;
@@ -877,13 +943,56 @@
     // léger débord sur un champ très bas — mieux vaut une icône lisible qui
     // dépasse d'un pixel qu'une icône à sa taille et illisible.
     const taille = Math.max(20, Math.min(24, rect.height - 6));
+    const haut = rect.top + (rect.height - taille) / 2;
+    const gauche = abscisseIcone(rect, taille);
     styler(icone.hote, {
       display: "block",
-      top: `${rect.top + (rect.height - taille) / 2}px`,
-      left: `${rect.right - taille - 6}px`,
+      top: `${haut}px`,
+      left: `${gauche}px`,
       width: `${taille}px`,
       height: `${taille}px`,
     });
+    // Un `transform` ou un `filter` sur <body> fait de lui le bloc conteneur
+    // d'un `position: fixed` : l'icône se retrouve alors décalée de la
+    // position du body. Mesurer où elle a atterri et compenser l'écart.
+    const reel = icone.hote.getBoundingClientRect();
+    if (Math.abs(reel.top - haut) > 0.5 || Math.abs(reel.left - gauche) > 0.5) {
+      styler(icone.hote, { top: `${2 * haut - reel.top}px`, left: `${2 * gauche - reel.left}px` });
+    }
+  }
+
+  /**
+   * Suit le champ tant que l'icône existe.
+   *
+   * Le défilement et le redimensionnement ne suffisent pas : un champ bouge
+   * aussi quand une fenêtre de connexion s'anime, qu'un message d'erreur
+   * s'insère au-dessus, qu'une police finit de charger ou qu'un cadriciel
+   * réaffiche le formulaire, et aucun de ces cas ne prévient. Une mesure par
+   * image, et l'icône n'est réécrite que si le champ a bougé. Le contrôle des
+   * recouvrements, plus coûteux, passe en plus toutes les 250 ms : un bandeau
+   * qui apparaît ne déplace pas le champ.
+   *
+   * Plafond connu : une mesure par image sur chaque page de connexion (un
+   * onglet en arrière-plan suspend déjà requestAnimationFrame). Passer à
+   * ResizeObserver + MutationObserver si un profil montre un coût.
+   */
+  function suivreLeChamp(etat) {
+    if (typeof requestAnimationFrame !== "function") return;
+    let derniereCle = "";
+    let dernierControle = 0;
+    const boucle = (instant) => {
+      if (icone !== etat) return; // fermée, ou remplacée par une autre
+      const r = etat.champCible.getBoundingClientRect();
+      const cle = `${r.top},${r.left},${r.width},${r.height}`;
+      if (cle !== derniereCle || instant - dernierControle > 250) {
+        derniereCle = cle;
+        dernierControle = instant;
+        positionnerIcone();
+        positionnerPanneau();
+      }
+      requestAnimationFrame(boucle);
+    };
+    requestAnimationFrame(boucle);
   }
 
   function construireIcone(champCible) {
@@ -924,6 +1033,7 @@
     (document.body || document.documentElement).append(hote);
     icone = { hote, champCible, panneauHote: null };
     positionnerIcone();
+    suivreLeChamp(icone);
   }
 
   function positionnerPanneau() {
