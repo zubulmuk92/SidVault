@@ -68,6 +68,13 @@ pub fn is_allowed(kind: RequestKind, class: TrustClass) -> bool {
         // à une page web serait une surface sans aucun usage en face.
         K::ExportVault => matches!(class, C::Terminal | C::Renderer),
 
+        // Aucun secret ne transite, mais activer Hello retire le mot de
+        // passe de la porte d'entrée du coffre : c'est un réglage du
+        // propriétaire, que l'application expose et qu'aucune page web n'a
+        // à toucher. L'invite Windows Hello affichée à la création de la
+        // clé tient lieu de consentement.
+        K::EnableHello | K::DisableHello => matches!(class, C::Terminal | C::Renderer),
+
         // **Ouvert à toutes les classes, `Browser` comprise**, et c'est un
         // choix, pas un oubli (`docs/j2a-spec.md` §5.2). Le calcul n'a rien
         // à voir avec celui de `RevealSecret` : le demandeur ne reçoit aucun
@@ -189,7 +196,9 @@ pub fn required_state(kind: RequestKind) -> RequiredState {
         | K::UpdateEntry
         | K::DeleteEntry
         | K::FillCredential
-        | K::RevealTotpConfig => RequiredState::Unlocked,
+        | K::RevealTotpConfig
+        | K::EnableHello
+        | K::DisableHello => RequiredState::Unlocked,
     }
 }
 
@@ -464,6 +473,16 @@ mod tests {
         assert!(is_allowed(K::ExportVault, C::Terminal));
         assert!(is_allowed(K::ExportVault, C::Renderer));
         assert!(!is_allowed(K::ExportVault, C::Browser));
+    }
+
+    #[test]
+    fn hello_s_active_depuis_terminal_ou_renderer_sur_un_coffre_ouvert() {
+        for kind in [RequestKind::EnableHello, RequestKind::DisableHello] {
+            assert!(is_allowed(kind, TrustClass::Terminal), "{kind:?}");
+            assert!(is_allowed(kind, TrustClass::Renderer), "{kind:?}");
+            assert!(!is_allowed(kind, TrustClass::Browser), "{kind:?}");
+            assert_eq!(required_state(kind), RequiredState::Unlocked, "{kind:?}");
+        }
     }
 
     #[test]

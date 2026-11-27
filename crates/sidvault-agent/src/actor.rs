@@ -1257,7 +1257,10 @@ impl Actor {
             Request::UpdateEntry(draft) => self.handle_upsert(draft, true, correlation_id),
             Request::DeleteEntry(args) => self.handle_delete(args, correlation_id),
             Request::FillCredential(args) => self.handle_fill_credential(args, correlation_id),
-            Request::RequestUnlockWindow => {
+            // Même montage pour Hello : l'activation attend l'invite du
+            // système, et la désactivation supprime une clé de ce même
+            // fournisseur (`crate::hello::ServiceHello`).
+            Request::RequestUnlockWindow | Request::EnableHello | Request::DisableHello => {
                 // Intercepté par `crate::dispatch` avant d'atteindre
                 // l'acteur, et c'est la raison même du montage : la fenêtre
                 // native attend un geste humain, l'acteur ne doit rien
@@ -1270,7 +1273,7 @@ impl Actor {
                 // abandonne au premier `panic` (`docs/design.md` §8).
                 journal::error_correlated(
                     correlation_id,
-                    "RequestUnlockWindow est parvenu à l'acteur au lieu d'être intercepté",
+                    "message à intercepter (fenêtre native ou Hello) parvenu à l'acteur",
                 );
                 Response::Error(ErrorKind::Internal)
             }
