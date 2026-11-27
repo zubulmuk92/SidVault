@@ -731,13 +731,11 @@ impl Actor {
             journal::info("déverrouillage Hello refusé : délai écoulé, mot de passe requis");
             return IssueHello::Expire;
         }
-        let ouvert = store::read_vault_bytes(&self.paths)
-            .ok()
-            .and_then(|bytes| {
-                let locked = LockedVault::parse(&bytes).ok()?;
-                let uv = locked.unlock(&Credentials::Hello { secret }).ok()?;
-                Some((bytes, uv))
-            });
+        let ouvert = store::read_vault_bytes(&self.paths).ok().and_then(|bytes| {
+            let locked = LockedVault::parse(&bytes).ok()?;
+            let uv = locked.unlock(&Credentials::Hello { secret }).ok()?;
+            Some((bytes, uv))
+        });
         match ouvert {
             Some((bytes, uv)) => {
                 self.vault_bytes = Some(bytes);
@@ -763,12 +761,13 @@ impl Actor {
             return;
         };
         let label_id = fichier.label_id;
-        let resultat = hello::nouveau_scellement(label_id, fichier.cle_publique, self.clock.now_ms())
-            .map_err(|_| ErrorKind::Internal)
-            .and_then(|(secret, neuf)| {
-                self.activer_hello(label_id, &secret, None)?;
-                hello::ecrire(&self.paths, &neuf).map_err(|_| ErrorKind::Internal)
-            });
+        let resultat =
+            hello::nouveau_scellement(label_id, fichier.cle_publique, self.clock.now_ms())
+                .map_err(|_| ErrorKind::Internal)
+                .and_then(|(secret, neuf)| {
+                    self.activer_hello(label_id, &secret, None)?;
+                    hello::ecrire(&self.paths, &neuf).map_err(|_| ErrorKind::Internal)
+                });
         if resultat.is_err() {
             journal::warn("rescellement Windows Hello impossible : Hello indisponible jusqu'au prochain mot de passe");
         }

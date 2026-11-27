@@ -23,16 +23,15 @@ use std::ptr;
 use std::sync::Mutex;
 
 use windows_sys::Win32::Security::Cryptography::{
-    BCryptCloseAlgorithmProvider, BCryptDecrypt, BCryptDestroyKey, BCryptEncrypt,
-    BCryptExportKey, BCryptFinalizeKeyPair, BCryptGenerateKeyPair, BCryptImportKeyPair,
-    BCryptOpenAlgorithmProvider, NCryptCreatePersistedKey, NCryptDecrypt, NCryptDeleteKey,
-    NCryptExportKey, NCryptFinalizeKey, NCryptFreeObject, NCryptOpenKey,
-    NCryptOpenStorageProvider, NCryptSetProperty, BCRYPT_ALG_HANDLE, BCRYPT_KEY_HANDLE,
-    BCRYPT_PAD_PKCS1, BCRYPT_RSAFULLPRIVATE_BLOB, BCRYPT_RSAPUBLIC_BLOB, BCRYPT_RSA_ALGORITHM,
-    MS_NGC_KEY_STORAGE_PROVIDER, NCRYPT_ALLOW_ALL_USAGES, NCRYPT_KEY_HANDLE,
-    NCRYPT_KEY_USAGE_PROPERTY, NCRYPT_LENGTH_PROPERTY, NCRYPT_OVERWRITE_KEY_FLAG,
-    NCRYPT_PAD_PKCS1_FLAG, NCRYPT_PROV_HANDLE, NCRYPT_USE_CONTEXT_PROPERTY,
-    NCRYPT_WINDOW_HANDLE_PROPERTY,
+    BCryptCloseAlgorithmProvider, BCryptDecrypt, BCryptDestroyKey, BCryptEncrypt, BCryptExportKey,
+    BCryptFinalizeKeyPair, BCryptGenerateKeyPair, BCryptImportKeyPair, BCryptOpenAlgorithmProvider,
+    NCryptCreatePersistedKey, NCryptDecrypt, NCryptDeleteKey, NCryptExportKey, NCryptFinalizeKey,
+    NCryptFreeObject, NCryptOpenKey, NCryptOpenStorageProvider, NCryptSetProperty,
+    BCRYPT_ALG_HANDLE, BCRYPT_KEY_HANDLE, BCRYPT_PAD_PKCS1, BCRYPT_RSAFULLPRIVATE_BLOB,
+    BCRYPT_RSAPUBLIC_BLOB, BCRYPT_RSA_ALGORITHM, MS_NGC_KEY_STORAGE_PROVIDER,
+    NCRYPT_ALLOW_ALL_USAGES, NCRYPT_KEY_HANDLE, NCRYPT_KEY_USAGE_PROPERTY, NCRYPT_LENGTH_PROPERTY,
+    NCRYPT_OVERWRITE_KEY_FLAG, NCRYPT_PAD_PKCS1_FLAG, NCRYPT_PROV_HANDLE,
+    NCRYPT_USE_CONTEXT_PROPERTY, NCRYPT_WINDOW_HANDLE_PROPERTY,
 };
 use zeroize::Zeroizing;
 
@@ -115,15 +114,7 @@ fn poser(objet: usize, nom: &str, valeur: &[u8]) -> i32 {
     let nom = to_wide_null(nom);
     // SAFETY: `objet` est une poignée NCrypt valide ; `nom` et `valeur`
     // restent vivants pendant l'appel.
-    unsafe {
-        NCryptSetProperty(
-            objet,
-            nom.as_ptr(),
-            valeur.as_ptr(),
-            valeur.len() as u32,
-            0,
-        )
-    }
+    unsafe { NCryptSetProperty(objet, nom.as_ptr(), valeur.as_ptr(), valeur.len() as u32, 0) }
 }
 
 fn poser_constante(objet: usize, nom: *const u16, valeur: &[u8]) -> i32 {
@@ -347,7 +338,11 @@ fn rsa() -> Result<Algorithme, ErreurHello> {
     Ok(Algorithme(alg))
 }
 
-fn importer(alg: &Algorithme, type_blob: *const u16, blob: &[u8]) -> Result<CleBcrypt, ErreurHello> {
+fn importer(
+    alg: &Algorithme,
+    type_blob: *const u16,
+    blob: &[u8],
+) -> Result<CleBcrypt, ErreurHello> {
     let mut cle: BCRYPT_KEY_HANDLE = ptr::null_mut();
     // SAFETY: algorithme valide ; `blob` vivant pendant l'appel. Un blob
     // falsifié est rejeté par BCrypt, jamais lu hors de ses bornes.
@@ -472,7 +467,10 @@ impl CoffreHello for HelloLogiciel {
         ntstatus(code, "la génération")?;
         let cle = CleBcrypt(brute);
         // SAFETY: clé générée, pas encore finalisée.
-        ntstatus(unsafe { BCryptFinalizeKeyPair(cle.0, 0) }, "la finalisation")?;
+        ntstatus(
+            unsafe { BCryptFinalizeKeyPair(cle.0, 0) },
+            "la finalisation",
+        )?;
         let privee = Zeroizing::new(exporter(&cle, BCRYPT_RSAFULLPRIVATE_BLOB)?);
         let publique = exporter(&cle, BCRYPT_RSAPUBLIC_BLOB)?;
         self.cles
@@ -555,7 +553,10 @@ mod tests {
         let publique = hello.creer_cle(1, 0).unwrap();
         let chiffre = sceller(&publique, b"s").unwrap();
         hello.annuler_les_invites(true);
-        assert_eq!(hello.dechiffrer(1, 0, &chiffre).unwrap_err(), ErreurHello::Annule);
+        assert_eq!(
+            hello.dechiffrer(1, 0, &chiffre).unwrap_err(),
+            ErreurHello::Annule
+        );
         hello.annuler_les_invites(false);
         hello.oublier_les_cles();
         assert_eq!(

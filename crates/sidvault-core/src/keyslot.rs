@@ -357,11 +357,7 @@ impl Keyslot {
             salt,
             nonce: random_nonce(rng),
             wrapped: [0u8; WRAPPED_LEN],
-            label_id: if kind.porte_un_label() {
-                label_id
-            } else {
-                0
-            },
+            label_id: if kind.porte_un_label() { label_id } else { 0 },
             yubikey_device_slot: match credentials {
                 Credentials::PasswordYubikey { device_slot, .. } => device_slot.as_u8(),
                 _ => 0,
@@ -804,7 +800,9 @@ mod tests {
     fn un_slot_hello_s_ouvre_avec_son_secret_et_garde_son_label() {
         let mut rng = TestRng::new(31);
         let vault_key = random_key(&mut rng);
-        let creds = Credentials::Hello { secret: &[0x42; 32] };
+        let creds = Credentials::Hello {
+            secret: &[0x42; 32],
+        };
         let slot = Keyslot::create(&creds, &vault_key, params(), 77, AAD, &mut rng).unwrap();
         assert_eq!(slot.argon2, None, "un slot Hello ne dérive pas par Argon2");
 
@@ -812,7 +810,12 @@ mod tests {
         assert_eq!(relu.label_id, 77);
         assert_eq!(relu.unwrap_vault_key(&creds, AAD).unwrap(), vault_key);
         assert_eq!(
-            relu.unwrap_vault_key(&Credentials::Hello { secret: &[0x43; 32] }, AAD),
+            relu.unwrap_vault_key(
+                &Credentials::Hello {
+                    secret: &[0x43; 32]
+                },
+                AAD
+            ),
             Err(Error::IntegrityFailure)
         );
     }
@@ -837,7 +840,12 @@ mod tests {
         let mut faux = slot.clone();
         faux.kind = KeyslotKind::Hello;
         assert_eq!(
-            faux.unwrap_vault_key(&Credentials::Hello { secret: &[0x42; 32] }, AAD),
+            faux.unwrap_vault_key(
+                &Credentials::Hello {
+                    secret: &[0x42; 32]
+                },
+                AAD
+            ),
             Err(Error::IntegrityFailure)
         );
     }

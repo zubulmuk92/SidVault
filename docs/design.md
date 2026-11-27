@@ -155,6 +155,7 @@ La clé de coffre est tirée aléatoirement à la création et ne change jamais.
 | 0 | mot de passe maître + fichier-clé | Obligatoire sur toute machine non enrôlée |
 | 1 | clé de récupération (kit papier) | Récupération |
 | 2..n | mot de passe maître + secret TPM d'une machine | Usage quotidien sur machine enrôlée |
+| `Hello` | secret aléatoire scellé par une clé Windows Hello de la machine, **sans mot de passe** | Option activée par l'utilisateur (§4.3, « Déverrouillage par Windows Hello seul ») |
 
 **Nature du fichier-clé.** Le fichier-clé est généré par SidVault à la création du coffre : 256 bits issus du CSPRNG système, stockés dans un fichier de taille fixe. Il n'est jamais dérivé du contenu d'un fichier fourni par l'utilisateur — un document arbitraire aurait une entropie inconnue et souvent faible. Sa taille fixe et connue permet sa reproduction intégrale en QR code sur le kit de récupération.
 
@@ -183,6 +184,16 @@ Le mot de passe maître reste exigé même sur machine enrôlée : sans lui, le 
 **Windows Hello indisponible** : repli automatique et signalé sur fichier-clé obligatoire à chaque déverrouillage. Jamais de dégradation silencieuse.
 
 Le déclencheur réaliste de ce repli est l'**absence de geste Windows Hello enrôlé** — aucun code PIN ni biométrie provisionnés, geste supprimé, ou politique d'entreprise qui l'interdit. C'est le cas qui se présentera en pratique : Windows 11 impose TPM 2.0, mais ne rend pas Windows Hello obligatoire. Nommer l'absence de TPM comme condition principale serait trompeur pour quiconque implémente ce paragraphe au pied de la lettre et ne testerait que « puce absente » en croyant avoir couvert le cas. L'absence de TPM reste un déclencheur secondaire, avec la même conséquence. La même règle s'applique enfin si le fichier scellé décrit ci-dessus, ou la clé NCrypt qui le déchiffre, est absent ou illisible sur une machine par ailleurs déjà enrôlée (§7.2) : la machine redevient non enrôlée du point de vue du keyslot, jamais un coffre inutilisable.
+
+**Correction (2026-11-27), à lire avant le paragraphe « Mécanisme retenu ».** Une clé `MS_PLATFORM_CRYPTO_PROVIDER` protégée par `NCRYPT_UI_POLICY_PROPERTY` ne déclenche pas Windows Hello : elle demande un mot de passe propre à la clé. Le fournisseur qui range une clé derrière le geste Hello est `MS_NGC_KEY_STORAGE_PROVIDER` (« Microsoft Passport Key Storage Provider ») : clé RSA dans le conteneur Windows Hello de l'utilisateur, adossée au TPM, dont chaque déchiffrement affiche l'invite Hello (empreinte, visage ou PIN Windows). C'est lui qu'utilise `crates/sidvault-agent/src/win32/hello.rs`, et c'est lui que devra utiliser le keyslot `Machine` le jour où il sera implémenté.
+
+**Déverrouillage par Windows Hello seul (option, 2026-11-27).** À la demande de l'utilisateur, et en connaissance des conséquences ci-dessous, l'application peut activer un keyslot `Hello` qui ouvre le coffre **sans mot de passe maître** : un secret aléatoire de 32 octets, dérivé par HKDF, dont la seule copie est scellée avec sa date d'expiration par une clé Passport dans `hello.bin`, à côté du coffre. Spec : `docs/conception/specs/2026-11-27-deverrouillage-windows-hello-design.md`. Ce que cela change à la phrase « le mot de passe maître reste exigé même sur machine enrôlée » :
+
+- Option désactivée (par défaut) : la phrase reste vraie.
+- Option activée : un voleur de la machine ouvre le coffre s'il produit un geste Hello, c'est-à-dire l'empreinte **ou le PIN Windows**. Le PIN est protégé par l'anti-martèlement du TPM, pas contre un regard par-dessus l'épaule.
+- Le mot de passe redevient obligatoire 7 jours après le dernier déverrouillage par mot de passe ; l'échéance est scellée avec le secret, donc impossible à prolonger sans avoir déjà ouvert le coffre. Chaque déverrouillage par mot de passe tire un nouveau secret.
+- Le mot de passe + fichier-clé et la clé de récupération continuent d'ouvrir le coffre en toutes circonstances ; un slot `Hello` ne compte jamais comme porte de secours (`remove_keyslot`).
+- Réinitialiser Windows Hello détruit la clé : Hello cesse de fonctionner, rien n'est perdu. Copier le coffre ailleurs n'emporte pas la clé.
 
 Ce choix ne change rien à la protection contre le brute-force du geste Hello : l'anti-hammering matériel du TPM protège l'accès à la clé NCrypt exactement comme il aurait protégé l'accès à une clé `KeyCredentialManager` — c'est la même puce et la même politique de verrouillage progressif après échecs ; seule l'API Windows utilisée pour l'atteindre change.
 
@@ -459,6 +470,8 @@ Un réglage de configuration permet d'**exiger le verrouillage complet sur tous 
 
 - Il est **propre à cette machine** : il n'a de sens que sur celle qui l'a produit et n'est ni sauvegardé, ni synchronisé, ni copié avec le coffre — le faire circuler n'ouvrirait rien ailleurs, la clé NCrypt qui le déchiffre restant liée au TPM local.
 - Sa perte (réinitialisation du profil Windows, remplacement du disque système, suppression accidentelle) **ne perd aucune donnée du coffre**. La machine redevient simplement non enrôlée et redemande le fichier-clé au prochain déverrouillage (§4.3) : une dégradation sûre par conception, pas une perte de données, et strictement moins grave qu'une perte du fichier-clé ou du mot de passe maître, seuls véritables cas couverts par le kit de récupération (§4.8).
+
+**Second artefact local, propre à l'option « Windows Hello seul » (§4.3) : `hello.bin`.** Il contient le secret du keyslot `Hello` et son échéance, chiffrés par la clé publique d'une clé Passport, plus cette clé publique en clair (pour rescellement sans invite). Mêmes règles que le secret de machine scellé : propre à la machine, jamais sauvegardé ni exporté, sa perte rend seulement Hello indisponible. Il est sans effet sur l'état `Verrouillé-session` : quel que soit l'état verrouillé, la fenêtre native propose le geste tant que l'échéance n'est pas passée.
 
 ### 7.3 Déclencheurs de verrouillage
 

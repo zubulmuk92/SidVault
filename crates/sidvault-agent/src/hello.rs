@@ -248,7 +248,9 @@ impl ServiceHello {
         let cle_publique = match creation {
             Ok(Ok(cle)) => cle,
             Ok(Err(erreur)) => {
-                journal::info(&format!("activation de Windows Hello abandonnée : {erreur:?}"));
+                journal::info(&format!(
+                    "activation de Windows Hello abandonnée : {erreur:?}"
+                ));
                 return Response::Error(ErrorKind::Internal);
             }
             Err(_) => return Response::Error(ErrorKind::Internal),
@@ -346,7 +348,10 @@ mod tests {
 
     #[test]
     fn le_fichier_scelle_fait_l_aller_retour() {
-        assert_eq!(FichierScelle::decoder(&exemple().encoder()), Some(exemple()));
+        assert_eq!(
+            FichierScelle::decoder(&exemple().encoder()),
+            Some(exemple())
+        );
     }
 
     #[test]
@@ -472,7 +477,9 @@ mod tests {
             }
 
             async fn verrouiller(&self) {
-                self.acteur.request(TrustClass::Terminal, Request::Lock, 2).await;
+                self.acteur
+                    .request(TrustClass::Terminal, Request::Lock, 2)
+                    .await;
                 assert_eq!(
                     self.acteur.current_state_via_status().await,
                     VaultState::Locked
@@ -488,11 +495,9 @@ mod tests {
             /// La fenêtre appelle `try_hello` depuis son propre thread, hors
             /// du runtime : reproduit ici par `spawn_blocking`.
             async fn geste(&self) -> IssueTentativeHello {
-                let tentative = ActorUnlockAttempt::new(
-                    self.acteur.clone(),
-                    tokio::runtime::Handle::current(),
-                )
-                .avec_hello(self.faux.clone(), self.paths.clone());
+                let tentative =
+                    ActorUnlockAttempt::new(self.acteur.clone(), tokio::runtime::Handle::current())
+                        .avec_hello(self.faux.clone(), self.paths.clone());
                 tokio::task::spawn_blocking(move || tentative.try_hello(0))
                     .await
                     .unwrap()
@@ -516,15 +521,15 @@ mod tests {
         #[tokio::test(flavor = "multi_thread")]
         async fn activer_puis_deverrouiller_par_hello_sans_mot_de_passe() {
             let banc = Banc::nouveau().await;
-            assert_eq!(banc.activer().await, Response::Error(ErrorKind::VaultLocked));
+            assert_eq!(
+                banc.activer().await,
+                Response::Error(ErrorKind::VaultLocked)
+            );
 
             banc.par_mot_de_passe().await;
             assert_eq!(banc.activer().await, Response::Ok);
             assert_eq!(banc.slots_hello().await, 1);
-            assert_eq!(
-                proposition(&banc.paths, T0),
-                PropositionHello::Disponible
-            );
+            assert_eq!(proposition(&banc.paths, T0), PropositionHello::Disponible);
 
             banc.verrouiller().await;
             assert_eq!(banc.geste().await, IssueTentativeHello::Deverrouille);
@@ -579,7 +584,10 @@ mod tests {
             banc.verrouiller().await;
 
             // L'ancien secret, même encore dans son délai, n'ouvre plus rien.
-            let ancien = banc.faux.dechiffrer(avant.label_id, 0, &avant.chiffre).unwrap();
+            let ancien = banc
+                .faux
+                .dechiffrer(avant.label_id, 0, &avant.chiffre)
+                .unwrap();
             let (secret, _) = decouper(&ancien).unwrap();
             assert_eq!(
                 banc.acteur.deverrouiller_hello(secret, i64::MAX).await,

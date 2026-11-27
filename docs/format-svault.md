@@ -75,7 +75,7 @@ Un keyslot est une enveloppe indépendante de la **clé de coffre** (256 bits al
 | 4 | 4 | `argon2_m_kib` | `u32` LE. Mémoire Argon2id en kibioctets. **Doit valoir `0` si `kind = Recovery` ou `Hello`** |
 | 8 | 4 | `argon2_t` | `u32` LE. Nombre de passes Argon2id. **Doit valoir `0` si `kind = Recovery` ou `Hello`** |
 | 12 | 4 | `argon2_p` | `u32` LE. Parallélisme Argon2id. **Doit valoir `0` si `kind = Recovery` ou `Hello`** |
-| 16 | 32 | `salt` | sel propre à ce slot — sert de sel Argon2id (kinds `PasswordKeyfile`/`Machine`/`PasswordYubikey`) ou de sel HKDF (kinds `Recovery` et `Hello`). Pour `PasswordYubikey`, ce même sel est aussi le **défi** envoyé au périphérique — voir plus bas |
+| 16 | 32 | `salt` | sel propre à ce slot : sert de sel Argon2id (kinds `PasswordKeyfile`/`Machine`/`PasswordYubikey`) ou de sel HKDF (kinds `Recovery` et `Hello`). Pour `PasswordYubikey`, ce même sel est aussi le **défi** envoyé au périphérique (voir plus bas) |
 | 48 | 24 | `nonce` | nonce XChaCha20-Poly1305 de l'enveloppe |
 | 72 | 48 | `wrapped` | clé de coffre chiffrée : 32 octets de clé + 16 octets de balise Poly1305 |
 | 120 | 8 | `label_id` | `u64` LE. Identifiant de machine, seulement pour `kind = Machine` ou `Hello` ; doit valoir `0` pour tout autre `kind` |

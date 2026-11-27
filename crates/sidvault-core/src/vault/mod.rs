@@ -1078,11 +1078,20 @@ mod tests {
     fn un_slot_hello_ouvre_le_coffre_sans_mot_de_passe_mais_ne_sert_pas_de_secours() {
         let mut rng = TestRng::new(51);
         let (mut coffre, _) = nouveau(&mut rng);
-        let hello = Credentials::Hello { secret: &[0xCD; 32] };
+        let hello = Credentials::Hello {
+            secret: &[0xCD; 32],
+        };
         coffre.add_keyslot(&hello, params(), 42, &mut rng).unwrap();
         // Un second slot Hello (autre machine) est permis.
         coffre
-            .add_keyslot(&Credentials::Hello { secret: &[0xCE; 32] }, params(), 43, &mut rng)
+            .add_keyslot(
+                &Credentials::Hello {
+                    secret: &[0xCE; 32],
+                },
+                params(),
+                43,
+                &mut rng,
+            )
             .unwrap();
 
         let octets = coffre.serialize(&mut rng).unwrap();
@@ -1090,7 +1099,9 @@ mod tests {
         assert!(verrouille.clone().unlock(&hello).is_ok());
         assert_eq!(
             verrouille
-                .unlock(&Credentials::Hello { secret: &[0xCF; 32] })
+                .unlock(&Credentials::Hello {
+                    secret: &[0xCF; 32]
+                })
                 .unwrap_err(),
             Error::IntegrityFailure
         );
