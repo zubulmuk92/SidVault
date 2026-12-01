@@ -1,0 +1,20 @@
+name: Feature idea
+description: A feature or an improvement. English or French, both are fine.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: The need
+      description: The problem you run into, before the solution you have in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you suggest
+  - type: textarea
+    id: security
+    attributes:
+      label: Effect on security
+      description: Does this idea give a component access it does not have today? See the rules in CONTRIBUTING.md.

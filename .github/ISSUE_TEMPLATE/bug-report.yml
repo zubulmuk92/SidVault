@@ -1,0 +1,54 @@
+name: Bug report
+description: Something does not work as expected. English or French, both are fine.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **A security vulnerability is not reported here**: use "Report a security vulnerability" instead.
+        Never write a password, a recovery key or the content of your vault in an issue.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Desktop window (sidvault-ui)
+        - Browser extension
+        - Agent (sidvault-agent)
+        - Command line (sidvault)
+        - Relay (sidvault-proxy)
+        - Installation
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happens
+      description: What you see, with the exact error message if there is one.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open…
+        2. Click…
+        3. …
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "`sidvault --version`, or the commit hash if you built it yourself."
+  - type: input
+    id: environment
+    attributes:
+      label: Windows and browser
+      placeholder: Windows 11 24H2, Opera 120

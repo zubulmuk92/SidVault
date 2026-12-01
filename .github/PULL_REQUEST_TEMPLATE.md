@@ -1,21 +1,21 @@
-## Pourquoi
+## Why
 
-<!-- Le besoin ou le bogue, et le lien de l'issue s'il y en a une. -->
+<!-- The need or the bug, and the issue link if there is one. -->
 
-## Ce qui change
+## What changes
 
-## Vérifié
+## Checked
 
-- [ ] `.\scripts\verifier.ps1` passe en entier
-- [ ] Testé à la main :
-- [ ] Documentation mise à jour (`docs/`, `README.md`) si le comportement change
+- [ ] `.\scripts\verifier.ps1` passes in full
+- [ ] Tested by hand:
+- [ ] Documentation updated (`docs/`, both READMEs) if the behaviour changes
 
-## Pas vérifié
+## Not checked
 
-<!-- Ce qui n'a pas pu être essayé, et pourquoi. -->
+<!-- What could not be tried, and why. -->
 
-## Sécurité
+## Security
 
-- [ ] Aucun secret maître n'atteint la fenêtre de bureau ni l'extension
-- [ ] Aucune connexion réseau, aucune ressource distante ajoutée
-- [ ] Aucun droit élargi pour une classe de confiance, ou bien c'est justifié dans la conception
+- [ ] No master secret reaches the desktop window or the extension
+- [ ] No network connection, no remote resource added
+- [ ] No right widened for a trust class, or it is justified in the design
