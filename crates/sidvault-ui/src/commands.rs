@@ -562,6 +562,93 @@ pub fn ouvrir_verification_portefeuille(id: String) -> Result<bool, UiError> {
     lancer("sidvault", &["verify-wallet-seed", &id, "--fenetre"])
 }
 
+/// Sauvegardes du coffre, de la plus récente à la plus ancienne. Ne parle
+/// pas à l'agent : sert aussi quand il est absent ou que le coffre ne
+/// s'ouvre plus, c'est-à-dire quand on en a le plus besoin.
+#[tauri::command(async)]
+pub fn lister_sauvegardes() -> Result<Vec<crate::sauvegardes::Sauvegarde>, UiError> {
+    crate::sauvegardes::lister()
+}
+
+/// Issue d'une demande de restauration, telle que la page la reçoit.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct IssueRestauration {
+    /// Le coffre a-t-il été remplacé ?
+    pub restauree: bool,
+    /// Phrase à afficher, que la restauration ait eu lieu ou non.
+    pub message: String,
+}
+
+/// Restaure une sauvegarde comme coffre courant.
+///
+/// Dans l'ordre : confirmation dans une boîte de dialogue **native**, que la
+/// page ne peut ni afficher ni valider à la place de l'utilisateur ;
+/// verrouillage de l'agent, pour qu'il ne réécrive pas son ancien état
+/// par-dessus ; puis `sidvault restaurer-sauvegarde`, qui sauvegarde le
+/// coffre courant avant de le remplacer. Voir `crate::sauvegardes`.
+#[tauri::command(async)]
+pub fn restaurer_sauvegarde(
+    app: tauri::AppHandle,
+    etat: State<'_, Etat>,
+    nom: String,
+) -> Result<IssueRestauration, UiError> {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+    if !crate::sauvegardes::nom_plausible(&nom) {
+        return Err(UiError::Sauvegarde("nom de sauvegarde invalide".to_owned()));
+    }
+    let date = crate::sauvegardes::lister()?
+        .into_iter()
+        .find(|s| s.nom_fichier == nom)
+        .map(|s| crate::sauvegardes::date_lisible(&s.horodatage))
+        .ok_or_else(|| UiError::Sauvegarde("cette sauvegarde n'existe plus".to_owned()))?;
+
+    let confirme = app
+        .dialog()
+        .message(format!(
+            "Remplacer le coffre actuel par la sauvegarde du {date} ?\n\n\
+             Les entrées ajoutées ou modifiées depuis ne seront plus dans le coffre. Le coffre \
+             actuel est d'abord mis de côté dans les sauvegardes : vous pourrez y revenir.\n\n\
+             Le coffre sera verrouillé. Il s'ouvrira avec le mot de passe maître valable à cette \
+             date."
+        ))
+        .title("Restaurer une sauvegarde")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Restaurer".to_owned(),
+            "Annuler".to_owned(),
+        ))
+        .blocking_show();
+    if !confirme {
+        return Ok(IssueRestauration {
+            restauree: false,
+            message: "Restauration annulée : rien n'a été modifié.".to_owned(),
+        });
+    }
+
+    // Un agent absent, ou déjà verrouillé, n'a rien à réécrire. Tout autre
+    // échec arrête là : restaurer sous un agent ouvert serait se faire
+    // écraser au prochain enregistrement.
+    match etat.liaison().lock() {
+        Ok(())
+        | Err(UiError::AgentAbsent)
+        | Err(UiError::Coffre(sidvault_proto::response::ErrorKind::VaultLocked))
+        | Err(UiError::Coffre(sidvault_proto::response::ErrorKind::NoVault)) => {}
+        Err(autre) => return Err(autre),
+    }
+    etat.clipboard.flush_now();
+
+    crate::sauvegardes::restaurer(&nom)?;
+    Ok(IssueRestauration {
+        restauree: true,
+        message: format!(
+            "Coffre restauré depuis la sauvegarde du {date}. Déverrouillez-le avec le mot de \
+             passe maître valable à cette date. Si Windows Hello refuse, utilisez le mot de \
+             passe : il le réactive."
+        ),
+    })
+}
+
 /// Portefeuilles crypto du coffre. **Jamais la phrase mnémonique** : voir
 /// `crate::vue::WalletRow`.
 #[tauri::command(async)]

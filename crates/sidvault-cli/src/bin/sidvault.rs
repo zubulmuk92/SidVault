@@ -230,7 +230,12 @@ enum Commande {
     /// plus ancienne — jamais un secret, seulement des noms de fichiers et
     /// leur taille.
     #[command(name = "lister-sauvegardes")]
-    ListerSauvegardes,
+    ListerSauvegardes {
+        /// Sortie JSON, pour un programme (la fenêtre `sidvault-ui`) plutôt
+        /// que pour un humain. Mêmes champs, même ordre.
+        #[arg(long = "json")]
+        json: bool,
+    },
     /// Déclare une extension navigateur auprès du relais : son identifiant
     /// est ajouté à la liste d'autorisation du manifeste d'hôte natif.
     ///
@@ -528,7 +533,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
         Commande::ChangeMotDePasse => run_change_mot_de_passe(&contexte),
         Commande::RenouvelerCleDeRecuperation => run_renouveler_cle_de_recuperation(&contexte),
         Commande::ReinitialiserMotDePasse => run_reinitialiser_mot_de_passe(&contexte),
-        Commande::ListerSauvegardes => run_lister_sauvegardes(&contexte),
+        Commande::ListerSauvegardes { json } => run_lister_sauvegardes(&contexte, json),
         Commande::RestaurerSauvegarde { nom, oui } => {
             run_restaurer_sauvegarde(&contexte, &nom, oui)
         }
@@ -1266,8 +1271,15 @@ fn lire_cle_de_recuperation(contexte: &Contexte) -> Result<sidvault_core::Recove
 /// **Toujours en mode direct** : cette commande ne manipule que des fichiers,
 /// jamais un secret, mais l'agent ne prête aucun message pour ça — inutile
 /// d'en créer un pour une lecture de répertoire.
-fn run_lister_sauvegardes(contexte: &Contexte) -> Result<(), CliError> {
+fn run_lister_sauvegardes(contexte: &Contexte, json: bool) -> Result<(), CliError> {
     let liste = commands::backup_restore::lister_sauvegardes(&contexte.paths)?;
+    if json {
+        // Une ligne, rien d'autre sur la sortie standard : c'est un format
+        // de programme, et une phrase de politesse le casserait.
+        let texte = serde_json::to_string(&liste).map_err(|e| CliError::Io(e.to_string()))?;
+        println!("{texte}");
+        return Ok(());
+    }
     if liste.is_empty() {
         println!(
             "Aucune sauvegarde dans {}.",

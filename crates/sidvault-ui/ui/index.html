@@ -40,6 +40,14 @@
             Revérifier
           </button>
         </div>
+        <!--
+          La restauration ne demande aucun secret et ne passe pas par l'agent :
+          elle reste possible quand le coffre ne s'ouvre plus, ce qui est
+          précisément le moment où on en a besoin.
+        -->
+        <button type="button" id="bouton-sauvegardes-accueil" class="lien-discret">
+          Restaurer une sauvegarde…
+        </button>
         <p id="accueil-aide" class="aide" hidden></p>
         <p id="accueil-manifeste" class="avertissement" hidden></p>
         <p class="pipe" id="accueil-pipe"></p>
@@ -261,6 +269,18 @@
         </section>
 
         <section class="ligne">
+          <h3>Sauvegardes</h3>
+          <p class="aide">
+            SidVault garde une copie horodatée du coffre avant chaque
+            modification. Revenir à l'une d'elles remplace le coffre actuel,
+            qui est d'abord mis de côté.
+          </p>
+          <button type="button" id="bouton-sauvegardes" class="secondaire">
+            Restaurer une sauvegarde…
+          </button>
+        </section>
+
+        <section class="ligne">
           <h3>Windows Hello</h3>
           <p class="aide">
             Déverrouille le coffre par empreinte, visage ou PIN Windows, sans
@@ -344,6 +364,29 @@
 
         <div class="actions-formulaire">
           <button type="button" class="discret" id="bouton-fermer-parametres">
+            Fermer
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Liste des sauvegardes. La confirmation, elle, est une boîte native. -->
+    <div id="voile-sauvegardes" class="voile" hidden>
+      <div class="formulaire" id="panneau-sauvegardes">
+        <h2>Sauvegardes du coffre</h2>
+        <p class="aide">
+          De la plus récente à la plus ancienne. Restaurer verrouille le coffre :
+          il s'ouvre ensuite avec le mot de passe maître valable à la date de la
+          sauvegarde.
+        </p>
+        <p class="aide" id="sauvegardes-attente">Lecture des sauvegardes…</p>
+        <p class="aide" id="sauvegardes-vide" hidden>
+          Aucune sauvegarde pour l'instant : la première est écrite à la
+          prochaine modification du coffre.
+        </p>
+        <ul id="liste-sauvegardes" class="liste liste-sauvegardes"></ul>
+        <div class="actions-formulaire">
+          <button type="button" class="discret" id="bouton-fermer-sauvegardes">
             Fermer
           </button>
         </div>

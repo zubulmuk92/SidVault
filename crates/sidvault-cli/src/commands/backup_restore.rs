@@ -42,7 +42,7 @@ use crate::paths::VaultPaths;
 /// Une sauvegarde reconnue, avec ce qu'il faut pour la présenter et la
 /// désigner sans ambiguïté. Ne porte aucun secret : un nom de fichier et les
 /// champs que ce nom encode déjà en clair (`docs/j2a-spec.md` §2.3).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct InfoSauvegarde {
     /// Nom de fichier exact, à repasser à [`restaurer_sauvegarde`].
     pub nom_fichier: String,
@@ -228,6 +228,29 @@ mod tests {
     fn aucun_dossier_de_sauvegardes_rend_une_liste_vide() {
         let bac = bac(1);
         assert_eq!(lister_sauvegardes(&bac.paths).unwrap(), Vec::new());
+    }
+
+    /// La forme que `lister-sauvegardes --json` imprime et que `sidvault-ui`
+    /// relit (`crates/sidvault-ui/src/sauvegardes.rs`) : renommer un champ
+    /// ici sans l'y renommer casserait la fenêtre sans bruit.
+    #[test]
+    fn la_forme_json_est_celle_que_la_fenetre_relit() {
+        let info = InfoSauvegarde {
+            nom_fichier: "vault-20261201T101500Z-g3.svault".to_owned(),
+            horodatage: "20261201T101500Z".to_owned(),
+            generation: 3,
+            taille_octets: 2048,
+        };
+        let valeur: serde_json::Value = serde_json::to_value(&info).unwrap();
+        assert_eq!(
+            valeur,
+            serde_json::json!({
+                "nom_fichier": "vault-20261201T101500Z-g3.svault",
+                "horodatage": "20261201T101500Z",
+                "generation": 3,
+                "taille_octets": 2048
+            })
+        );
     }
 
     #[test]

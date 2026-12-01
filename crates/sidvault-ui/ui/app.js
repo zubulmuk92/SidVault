@@ -842,6 +842,89 @@ async function tirerUnMotDePasse() {
  * Paramètres
  * ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ *
+ * Sauvegardes
+ *
+ * La page ne fait que lister et transmettre un nom de fichier. La
+ * confirmation est une boîte de dialogue native posée par l'arrière-plan
+ * (`restaurer_sauvegarde`, commands.rs) : un script de cette page ne peut
+ * pas la valider à la place de l'utilisateur.
+ * ------------------------------------------------------------------ */
+
+/** « 20261201T101500Z » (UTC) en date et heure locales. */
+function dateDeSauvegarde(horodatage) {
+  const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(horodatage);
+  if (!m) return horodatage;
+  const date = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]));
+  return date.toLocaleString("fr-FR", { dateStyle: "long", timeStyle: "short" });
+}
+
+async function ouvrirSauvegardes() {
+  $("voile-sauvegardes").hidden = false;
+  $("sauvegardes-attente").hidden = false;
+  $("sauvegardes-vide").hidden = true;
+  const liste = $("liste-sauvegardes");
+  liste.replaceChildren();
+
+  const sauvegardes = await appeler("lister_sauvegardes");
+  $("sauvegardes-attente").hidden = true;
+  if (sauvegardes === undefined) return;
+  $("sauvegardes-vide").hidden = sauvegardes.length > 0;
+
+  sauvegardes.forEach((sauvegarde, rang) => {
+    const item = document.createElement("li");
+    item.className = "sauvegarde";
+    item.append(icone("horloge", 18));
+
+    const texte = document.createElement("div");
+    texte.className = "sauvegarde-texte";
+    const date = document.createElement("div");
+    date.className = "sauvegarde-date";
+    date.textContent = dateDeSauvegarde(sauvegarde.horodatage);
+    if (rang === 0) {
+      const jeton = document.createElement("span");
+      jeton.className = "jeton";
+      jeton.textContent = "La plus récente";
+      date.append(jeton);
+    }
+    const detail = document.createElement("div");
+    detail.className = "sauvegarde-detail";
+    const kio = Math.max(1, Math.ceil(sauvegarde.taille_octets / 1024));
+    detail.textContent = `Génération ${sauvegarde.generation} · ${kio} Kio`;
+    texte.append(date, detail);
+
+    const bouton = document.createElement("button");
+    bouton.type = "button";
+    bouton.className = "secondaire";
+    habiller(bouton, "actualiser", "Restaurer…");
+    bouton.addEventListener("click", () => restaurerSauvegarde(sauvegarde.nom_fichier, bouton));
+
+    item.append(texte, bouton);
+    liste.append(item);
+  });
+}
+
+async function restaurerSauvegarde(nom, bouton) {
+  bouton.disabled = true;
+  const issue = await appeler("restaurer_sauvegarde", { nom });
+  bouton.disabled = false;
+  if (issue === undefined) return;
+  if (!issue.restauree) {
+    annoncer(issue.message, "");
+    return;
+  }
+  annoncer(issue.message, "succes", 12000);
+  $("voile-sauvegardes").hidden = true;
+  oublierLesSecrets();
+  fermerParametres();
+  await rafraichirEtat();
+}
+
+function fermerSauvegardes() {
+  $("voile-sauvegardes").hidden = true;
+  $("liste-sauvegardes").replaceChildren();
+}
+
 async function ouvrirParametres() {
   $("voile-parametres").hidden = false;
   await rafraichirHello();
@@ -1127,6 +1210,8 @@ function habillerLesBoutonsFixes() {
     "bouton-diagnostiquer": "navigateur",
     "bouton-reparer-hote-natif": "actualiser",
     "bouton-declarer-extension": "navigateur",
+    "bouton-sauvegardes": "horloge",
+    "bouton-sauvegardes-accueil": "horloge",
   };
   for (const [id, nom] of Object.entries(icones)) {
     const bouton = $(id);
@@ -1175,6 +1260,9 @@ function cabler() {
 
   $("bouton-parametres").addEventListener("click", ouvrirParametres);
   $("bouton-fermer-parametres").addEventListener("click", fermerParametres);
+  $("bouton-sauvegardes").addEventListener("click", ouvrirSauvegardes);
+  $("bouton-sauvegardes-accueil").addEventListener("click", ouvrirSauvegardes);
+  $("bouton-fermer-sauvegardes").addEventListener("click", fermerSauvegardes);
   $("bouton-exporter-coffre").addEventListener("click", exporterLeCoffre);
   $("bouton-hello").addEventListener("click", basculerHello);
   $("bouton-diagnostiquer").addEventListener("click", lancerDiagnostic);

@@ -998,3 +998,58 @@ textarea {
 .avatar-5 { background: #a85a2e; }
 .avatar-6 { background: #6b7a2a; }
 .avatar-7 { background: #2d7f86; }
+
+/* ---------- Sauvegardes ---------- */
+
+/* Lien sous les actions de l'écran d'accueil : visible sans concurrencer
+   « Déverrouiller », qui reste le geste attendu. */
+.lien-discret {
+  background: transparent;
+  border: 0;
+  color: var(--accent);
+  font-size: 13px;
+  margin-top: 14px;
+  padding: 4px 6px;
+}
+
+.lien-discret:hover {
+  text-decoration: underline;
+}
+
+.liste-sauvegardes {
+  margin: 12px 0 0;
+  max-height: 46vh;
+  overflow-y: auto;
+  padding: 0;
+}
+
+.sauvegarde {
+  align-items: center;
+  border: 1px solid var(--trait);
+  border-radius: var(--rayon);
+  display: flex;
+  gap: 12px;
+  margin-bottom: 8px;
+  padding: 10px 12px;
+}
+
+.sauvegarde > .icone {
+  color: var(--accent);
+}
+
+.sauvegarde-texte {
+  flex: 1;
+  min-width: 0;
+}
+
+.sauvegarde-date {
+  align-items: center;
+  display: flex;
+  font-weight: 600;
+  gap: 8px;
+}
+
+.sauvegarde-detail {
+  color: var(--texte-faible);
+  font-size: 12.5px;
+}

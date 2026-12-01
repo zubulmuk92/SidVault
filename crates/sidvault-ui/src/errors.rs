@@ -63,6 +63,9 @@ pub enum UiError {
     /// La déclaration a échoué. Le code de sortie de « declarer-extension »
     /// est rapporté tel quel : c'est un entier du programme, jamais une donnée.
     DeclarationExtension(u32),
+    /// Lister ou restaurer une sauvegarde a échoué. Le détail est une phrase
+    /// de ce programme (`crate::sauvegardes`), jamais un contenu de fichier.
+    Sauvegarde(String),
 }
 
 impl UiError {
@@ -87,6 +90,7 @@ impl UiError {
             Self::Reparation(_) => "reparation-echouee",
             Self::IdentifiantExtensionInvalide => "identifiant-extension-invalide",
             Self::DeclarationExtension(_) => "declaration-extension-echouee",
+            Self::Sauvegarde(_) => "sauvegarde-echouee",
         }
     }
 
@@ -182,6 +186,7 @@ impl UiError {
                 "La déclaration a échoué (code {code}). Lancez « Diagnostiquer… » ci-dessus pour \
                  voir l'état du manifeste et des clés de registre."
             ),
+            Self::Sauvegarde(detail) => format!("Sauvegardes : {detail}."),
         }
     }
 

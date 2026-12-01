@@ -64,6 +64,7 @@ pub mod format;
 pub mod moniteur;
 pub mod registre;
 pub mod saisie;
+pub mod sauvegardes;
 pub mod vue;
 
 use tauri::{Emitter, Manager, RunEvent};
@@ -142,6 +143,8 @@ pub fn run() {
             commands::ouvrir_verification_portefeuille,
             commands::lister_portefeuilles,
             commands::declarer_extension,
+            commands::lister_sauvegardes,
+            commands::restaurer_sauvegarde,
         ])
         .setup(move |app| {
             // Le fil de surveillance apprend les verrouillages venus d'ailleurs
