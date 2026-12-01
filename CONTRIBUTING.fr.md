@@ -8,7 +8,8 @@ dit comment travailler sur le projet, et surtout ce qu'aucune contribution ne
 doit affaiblir.
 
 **Une faille de sécurité ne se signale pas ici** : suivez
-[`SECURITY.fr.md`](SECURITY.fr.md), en privé.
+[`SECURITY.fr.md`](SECURITY.fr.md), en privé. Chacun respecte le
+[code de conduite](CODE_OF_CONDUCT.fr.md).
 
 ## Avant de commencer
 

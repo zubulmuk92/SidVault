@@ -7,7 +7,8 @@ costs exposed secrets, not a misaligned button. This guide explains how to
 work on the project, and above all what no contribution may weaken.
 
 **A security vulnerability is not reported here**: follow
-[`SECURITY.md`](SECURITY.md), privately.
+[`SECURITY.md`](SECURITY.md), privately. Everyone taking part follows the
+[code of conduct](CODE_OF_CONDUCT.md).
 
 ## The language of the project
 

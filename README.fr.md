@@ -481,7 +481,8 @@ conventions du code, vérification avant de pousser, et les règles de sécurit�
 qu'aucune contribution ne doit affaiblir.
 
 Une faille de sécurité ne se signale **pas** par une issue publique : voir
-[`SECURITY.fr.md`](SECURITY.fr.md).
+[`SECURITY.fr.md`](SECURITY.fr.md). Chacun respecte le
+[code de conduite](CODE_OF_CONDUCT.fr.md).
 
 ## Licence
 

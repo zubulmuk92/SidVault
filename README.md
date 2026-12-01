@@ -262,7 +262,8 @@ Contributions are welcome: fixes, tests, security review, documentation. Read
 before pushing, and the security rules no contribution may weaken.
 
 A security vulnerability must **not** be reported in a public issue: see
-[`SECURITY.md`](SECURITY.md).
+[`SECURITY.md`](SECURITY.md). Everyone taking part follows the
+[code of conduct](CODE_OF_CONDUCT.md).
 
 ## License
 
