@@ -281,6 +281,16 @@ L'exécutable atterrit dans `target/release/sidvault.exe`.
 cargo test --workspace
 ```
 
+**Avant de pousser**, une seule commande rejoue tout ce que faisait la CI
+(désactivée) : formatage, `clippy`, compilation, tests Rust, tests de
+l'extension et `cargo deny`. Elle s'arrête au premier échec et rend un code
+non nul. `-SansDeny` saute la vérification des dépendances, qui a besoin du
+réseau ; `-InstallerCrochet` la fait lancer par git avant chaque push.
+
+```powershell
+.\scripts\verifier.ps1
+```
+
 Pour l'installer, un script PowerShell, à lancer en administrateur : il copie
 les quatre exécutables — le CLI, l'agent, la fenêtre et le relais de
 l'extension — dans `%ProgramFiles%\SidVault`, y écrit un manifeste
