@@ -454,6 +454,7 @@ ${declarations(SOMBRE)}
     POLICE_MONO,
     jetons,
     palette,
+    AVATARS,
     couleurAvatar,
     CSS,
     adopter,

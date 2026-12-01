@@ -29,6 +29,10 @@
   --succes: #2c6b47;
   --ombre: 0 1px 2px rgba(20, 20, 24, 0.08), 0 8px 24px rgba(20, 20, 24, 0.06);
   --rayon: 10px;
+
+  --p-entete: linear-gradient(135deg, #0b1d1c 0%, #0f3a33 55%, #12705a 100%);
+  --p-entete-texte: #ecfaf4;
+  --p-entete-doux: rgba(236, 250, 244, 0.72);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -47,6 +51,8 @@
     --danger-fond: #3a2220;
     --succes: #7fc39b;
     --ombre: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 30px rgba(0, 0, 0, 0.3);
+
+    --p-entete: linear-gradient(135deg, #070f0e 0%, #0c2a25 55%, #0f4d3f 100%);
   }
 }
 
@@ -97,12 +103,34 @@ h3 {
 }
 
 button {
+  align-items: center;
   font: inherit;
   cursor: pointer;
-  border-radius: 7px;
+  border-radius: 8px;
   border: 1px solid transparent;
+  display: inline-flex;
+  gap: 7px;
+  justify-content: center;
   padding: 6px 13px;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    transform 90ms ease,
+    filter 120ms ease;
+}
+
+button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Les icônes de `icones.js` : trait seul, couleur du texte. */
+.icone {
+  fill: none;
+  flex: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2;
 }
 
 button:focus-visible,
@@ -337,11 +365,30 @@ textarea {
 
 .barre {
   align-items: center;
-  background: var(--fond-volet);
-  border-bottom: 1px solid var(--trait);
+  background: var(--p-entete);
+  color: var(--p-entete-texte);
   display: flex;
   gap: 14px;
-  padding: 10px 14px;
+  padding: 11px 16px;
+}
+
+/* Sur l'en-tête sombre, les boutons passent en verre plutôt qu'en gris. */
+.barre .secondaire,
+.barre .danger-discret {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: var(--p-entete-texte);
+}
+
+.barre .secondaire:hover,
+.barre .danger-discret:hover {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+.barre .primaire {
+  background: var(--p-entete-texte);
+  color: #0f3a33;
 }
 
 .marque {
@@ -353,8 +400,30 @@ textarea {
 }
 
 .champ-recherche {
+  align-items: center;
+  display: flex;
   flex: 1;
   max-width: 460px;
+  position: relative;
+}
+
+.champ-recherche .icone {
+  color: var(--p-entete-doux);
+  left: 11px;
+  pointer-events: none;
+  position: absolute;
+}
+
+.champ-recherche input {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: var(--p-entete-texte);
+  padding-left: 34px;
+  width: 100%;
+}
+
+.champ-recherche input::placeholder {
+  color: var(--p-entete-doux);
 }
 
 .actions-barre {
@@ -400,10 +469,13 @@ textarea {
 }
 
 .entree {
+  align-items: center;
   border: 1px solid transparent;
   border-radius: var(--rayon);
   cursor: pointer;
-  display: block;
+  display: flex;
+  gap: 11px;
+  justify-content: flex-start;
   flex: 1 1 auto;
   min-width: 0;
   padding: 9px 11px;
@@ -416,6 +488,8 @@ textarea {
    défaut — il ne se montre qu'au survol ou au focus, pour ne pas doubler
    chaque ligne d'un bouton dont l'usage reste occasionnel. */
 .copie-rapide {
+  align-items: center;
+  display: inline-flex;
   background: transparent;
   border: 1px solid transparent;
   border-radius: var(--rayon);
@@ -451,8 +525,13 @@ textarea {
 }
 
 .entree[aria-current="true"] {
-  background: var(--fond-volet);
-  border-color: var(--trait-fort);
+  background: var(--accent-fond);
+  border-color: var(--accent);
+}
+
+.entree-texte {
+  flex: 1;
+  min-width: 0;
 }
 
 .entree-titre {
@@ -499,12 +578,17 @@ textarea {
   text-align: center;
 }
 
+.detail-accueil .icone {
+  color: var(--accent);
+  stroke-width: 1.6;
+}
+
 .fiche h2 {
   font-size: 19px;
 }
 
 .chapeau {
-  align-items: baseline;
+  align-items: center;
   display: flex;
   gap: 10px;
   flex-wrap: wrap;
@@ -877,3 +961,40 @@ textarea {
     transition-duration: 0ms !important;
   }
 }
+
+/* ---------- Avatars ---------- */
+
+/*
+ * L'initiale d'un compte sur une couleur stable par titre (`icones.js`,
+ * `avatar`). La gamme est celle de l'extension
+ * (`extension/src/contenu/theme-sidvault.js`, `AVATARS`), dans le même ordre :
+ * un compte a la même couleur partout.
+ */
+.avatar {
+  align-items: center;
+  border-radius: 10px;
+  color: #ffffff;
+  display: inline-flex;
+  flex: none;
+  font-size: 14px;
+  font-weight: 700;
+  height: 34px;
+  justify-content: center;
+  width: 34px;
+}
+
+.avatar.grand {
+  border-radius: 12px;
+  font-size: 18px;
+  height: 44px;
+  width: 44px;
+}
+
+.avatar-0 { background: #0d7a5f; }
+.avatar-1 { background: #2f6f8f; }
+.avatar-2 { background: #4f5fb0; }
+.avatar-3 { background: #7a52a3; }
+.avatar-4 { background: #a24f6a; }
+.avatar-5 { background: #a85a2e; }
+.avatar-6 { background: #6b7a2a; }
+.avatar-7 { background: #2d7f86; }

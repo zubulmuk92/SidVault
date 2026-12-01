@@ -114,6 +114,16 @@ describe("les jetons de style ne divergent pas entre les trois surfaces", () => 
       }
     });
   }
+
+  it("app.css porte la même gamme d'avatars que l'extension, dans le même ordre", () => {
+    // L'ordre compte autant que les couleurs : le rang d'un compte est le même
+    // calcul des deux côtés (`couleurAvatar`, `rangAvatar` d'icones.js), donc
+    // une permutation donnerait à un même compte deux couleurs différentes.
+    const classes = [...APP_CSS.matchAll(/\.avatar-(\d+)\s*\{\s*background:\s*(#[0-9a-f]{6});/gi)];
+    assert.ok(classes.length > 0, "aucune classe .avatar-N dans app.css");
+    const parRang = classes.sort((a, b) => Number(a[1]) - Number(b[1])).map((m) => m[2].toLowerCase());
+    assert.deepEqual(parRang, [...THEME.AVATARS]);
+  });
 });
 
 /*

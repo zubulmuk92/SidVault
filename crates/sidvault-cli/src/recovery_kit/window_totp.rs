@@ -260,7 +260,7 @@ fn boucle_de_fenetre(
     let bouton_precedent = creer_controle(
         fenetre,
         "BUTTON",
-        "◀ Précédente",
+        "‹ Précédente",
         WS_TABSTOP,
         Place {
             x: MARGE_BANDE,
@@ -273,7 +273,7 @@ fn boucle_de_fenetre(
     let bouton_suivant = creer_controle(
         fenetre,
         "BUTTON",
-        "Suivante ▶",
+        "Suivante ›",
         WS_TABSTOP,
         Place {
             x: MARGE_BANDE + LARGEUR_BOUTON_NAV + 8,

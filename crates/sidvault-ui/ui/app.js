@@ -13,6 +13,8 @@
  * interprété comme du balisage.
  */
 
+import { avatar, habiller, icone } from "./icones.js";
+
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
@@ -225,7 +227,10 @@ function construireLigne(entree) {
   // comptes sur un même site.
   sous.textContent = [entree.username, entree.folder].filter(Boolean).join(" · ");
 
-  bouton.append(titre, sous);
+  const texte = document.createElement("div");
+  texte.className = "entree-texte";
+  texte.append(titre, sous);
+  bouton.append(avatar(entree.title || entree.username), texte);
   bouton.addEventListener("click", () => ouvrirDetail(entree.id));
   const copies = [construireCopieIdentifiant(entree), construireCopieRapide(entree)].filter(Boolean);
   item.append(bouton, ...copies);
@@ -242,7 +247,7 @@ function construireCopieRapide(entree) {
   const bouton = document.createElement("button");
   bouton.type = "button";
   bouton.className = "copie-rapide";
-  bouton.textContent = "⧉";
+  bouton.append(icone("cle"));
   bouton.title = "Copier le mot de passe";
   bouton.setAttribute("aria-label", `Copier le mot de passe de « ${entree.title} »`);
   bouton.addEventListener("click", async () => {
@@ -253,7 +258,7 @@ function construireCopieRapide(entree) {
       return;
     }
     annoncer(recu.message);
-    confirmerCopieSurBouton(bouton, "⧉");
+    confirmerCopieSurBouton(bouton);
   });
   return bouton;
 }
@@ -271,30 +276,32 @@ function construireCopieIdentifiant(entree) {
   const bouton = document.createElement("button");
   bouton.type = "button";
   bouton.className = "copie-rapide";
-  bouton.textContent = "👤";
+  bouton.append(icone("utilisateur"));
   bouton.title = "Copier l'identifiant";
   bouton.setAttribute("aria-label", `Copier l'identifiant de « ${entree.title} »`);
   bouton.addEventListener("click", async () => {
     const recu = await appeler("copier_identifiant", { texte: entree.username });
     if (recu === undefined) return;
     annoncer(recu.message);
-    confirmerCopieSurBouton(bouton, "👤");
+    confirmerCopieSurBouton(bouton);
   });
   return bouton;
 }
 
 /**
  * Confirmation brève sur un bouton de copie : le message passager dit déjà
- * le détail (quoi, et dans combien de temps c'est effacé) — ce liseré ne
- * fait que confirmer, à l'endroit où le regard est déjà, que le clic a
- * porté.
+ * le détail (quoi, et dans combien de temps c'est effacé). Le bouton montre
+ * une coche à la place de son contenu, à l'endroit où le regard est déjà,
+ * puis reprend son contenu d'origine, icône comprise.
  */
-function confirmerCopieSurBouton(bouton, texteAuRepos) {
+function confirmerCopieSurBouton(bouton) {
+  if (bouton.classList.contains("copie-faite")) return;
+  const auRepos = [...bouton.childNodes];
   bouton.classList.add("copie-faite");
-  bouton.textContent = "Copié";
+  bouton.replaceChildren(icone("verifie"));
   setTimeout(() => {
     bouton.classList.remove("copie-faite");
-    bouton.textContent = texteAuRepos;
+    bouton.replaceChildren(...auRepos);
   }, 1500);
 }
 
@@ -345,7 +352,7 @@ function construireFiche(entree) {
   chapeau.className = "chapeau";
   const titre = document.createElement("h2");
   titre.textContent = entree.title;
-  chapeau.append(titre);
+  chapeau.append(avatar(entree.title || entree.username, true), titre);
   if (entree.folder) {
     const dossier = document.createElement("span");
     dossier.className = "jeton";
@@ -424,14 +431,14 @@ function blocSecret(etiquette, champ, id) {
   const reveler = document.createElement("button");
   reveler.type = "button";
   reveler.className = "secondaire bouton-reveler";
-  reveler.textContent = "Révéler";
+  habiller(reveler, "oeil", "Révéler");
   reveler.addEventListener("click", async () => {
     if (etat.secretsAffiches[champ] !== null) {
       // Deuxième clic : on remasque, et la valeur quitte le document.
       etat.secretsAffiches[champ] = null;
       valeur.textContent = MASQUE;
       valeur.classList.add("secret-masque");
-      reveler.textContent = "Révéler";
+      habiller(reveler, "oeil", "Révéler");
       return;
     }
     const secret = await appeler("reveler", { id, champ });
@@ -443,13 +450,13 @@ function blocSecret(etiquette, champ, id) {
     etat.secretsAffiches[champ] = secret;
     valeur.textContent = secret;
     valeur.classList.remove("secret-masque");
-    reveler.textContent = "Masquer";
+    habiller(reveler, "oeil-barre", "Masquer");
   });
 
   const copier = document.createElement("button");
   copier.type = "button";
   copier.className = "secondaire";
-  copier.textContent = "Copier";
+  habiller(copier, "copie", "Copier");
   copier.addEventListener("click", async () => {
     // Le secret ne passe pas par cette page : la commande reçoit un
     // identifiant, et c'est l'arrière-plan qui le demande à l'agent puis le
@@ -458,7 +465,7 @@ function blocSecret(etiquette, champ, id) {
     const recu = await appeler("copier", { id, champ });
     if (recu !== undefined && recu !== null) {
       annoncer(recu.message);
-      confirmerCopieSurBouton(copier, "Copier");
+      confirmerCopieSurBouton(copier);
     }
   });
 
@@ -514,24 +521,24 @@ function blocActions(entree) {
   const modifier = document.createElement("button");
   modifier.type = "button";
   modifier.className = "secondaire";
-  modifier.textContent = "Modifier";
+  habiller(modifier, "crayon", "Modifier");
   modifier.addEventListener("click", () => ouvrirFormulaire(entree));
 
   const supprimer = document.createElement("button");
   supprimer.type = "button";
   supprimer.className = "danger-discret espace";
-  supprimer.textContent = "Supprimer";
+  habiller(supprimer, "corbeille", "Supprimer");
   supprimer.addEventListener("click", async () => {
     // Confirmation en deux temps, dans la page : une suppression est
     // irréversible et ne doit pas partir sur un clic distrait.
     if (!etat.suppressionArmee) {
       etat.suppressionArmee = true;
-      supprimer.textContent = "Confirmer la suppression";
+      habiller(supprimer, "corbeille", "Confirmer la suppression");
       return;
     }
     const fait = await appeler("supprimer_entree", { id: entree.id });
     etat.suppressionArmee = false;
-    supprimer.textContent = "Supprimer";
+    habiller(supprimer, "corbeille", "Supprimer");
     if (fait === undefined) return;
     annoncer(`« ${entree.title} » a été supprimée du coffre.`);
     fermerDetail();
@@ -570,7 +577,7 @@ function oublierLesSecrets() {
     noeud.classList.add("secret-masque");
   }
   for (const bouton of document.querySelectorAll(".bouton-reveler")) {
-    bouton.textContent = "Révéler";
+    habiller(bouton, "oeil", "Révéler");
   }
   const code = $("totp-code");
   if (code) code.textContent = "······";
@@ -643,7 +650,7 @@ function ouvrirFormulaire(entree) {
   // secret que personne n'a demandé n'entre pas dans cette page.
   $("f-mot-de-passe").value = "";
   $("f-mot-de-passe").type = "password";
-  $("f-voir").textContent = "Afficher";
+  habiller($("f-voir"), "oeil", "Afficher");
   $("f-note").value = "";
   $("f-conserve").hidden = !etat.modeEdition;
   $("f-conserve-note").hidden = !etat.modeEdition;
@@ -862,7 +869,7 @@ async function rafraichirHello() {
   const actif = await appeler("etat_hello");
   if (actif === undefined) return;
   $("hello-etat").textContent = actif ? "Activé sur cette machine." : "Désactivé.";
-  bouton.textContent = actif ? "Désactiver Windows Hello" : "Activer Windows Hello…";
+  habiller(bouton, "empreinte", actif ? "Désactiver Windows Hello" : "Activer Windows Hello…");
   bouton.dataset.actif = actif ? "1" : "";
   bouton.hidden = false;
 }
@@ -914,7 +921,7 @@ async function rafraichirPortefeuilles() {
     const boutonReveler = document.createElement("button");
     boutonReveler.type = "button";
     boutonReveler.className = "discret";
-    boutonReveler.textContent = "Révéler la phrase…";
+    habiller(boutonReveler, "oeil", "Révéler la phrase…");
     boutonReveler.addEventListener("click", async () => {
       const ouverte = await appeler("ouvrir_revelation_portefeuille", {
         id: portefeuille.id,
@@ -934,7 +941,7 @@ async function rafraichirPortefeuilles() {
     const boutonVerifier = document.createElement("button");
     boutonVerifier.type = "button";
     boutonVerifier.className = "discret";
-    boutonVerifier.textContent = "Vérifier…";
+    habiller(boutonVerifier, "verifie", "Vérifier…");
     boutonVerifier.addEventListener("click", async () => {
       const ouverte = await appeler("ouvrir_verification_portefeuille", {
         id: portefeuille.id,
@@ -1017,14 +1024,14 @@ async function declarerLExtension() {
  */
 async function lancerDiagnostic() {
   const bouton = $("bouton-diagnostiquer");
-  const libelle = bouton.textContent;
+  const auRepos = [...bouton.childNodes];
   bouton.disabled = true;
-  bouton.textContent = "Diagnostic en cours…";
+  habiller(bouton, "horloge", "Diagnostic en cours…");
 
   const constats = await appeler("diagnostiquer");
 
   bouton.disabled = false;
-  bouton.textContent = libelle;
+  bouton.replaceChildren(...auRepos);
   if (constats === undefined) return;
 
   const liste = $("liste-diagnostic");
@@ -1102,6 +1109,35 @@ function naviguerListeAuClavier(e) {
   return true;
 }
 
+/**
+ * Pose une icône devant le libellé des boutons écrits dans `index.html`. Le
+ * libellé reste celui du balisage : seule l'icône s'ajoute.
+ */
+function habillerLesBoutonsFixes() {
+  const icones = {
+    "bouton-deverrouiller": "cadenas",
+    "bouton-reverifier": "actualiser",
+    "bouton-nouvelle": "plus",
+    "bouton-parametres": "reglages",
+    "bouton-verrouiller": "cadenas",
+    "f-voir": "oeil",
+    "bouton-generer": "de",
+    "bouton-exporter-coffre": "telecharger",
+    "bouton-ajouter-portefeuille": "portefeuille",
+    "bouton-diagnostiquer": "navigateur",
+    "bouton-reparer-hote-natif": "actualiser",
+    "bouton-declarer-extension": "navigateur",
+  };
+  for (const [id, nom] of Object.entries(icones)) {
+    const bouton = $(id);
+    if (bouton) habiller(bouton, nom, bouton.textContent.trim());
+  }
+  const recherche = document.querySelector(".champ-recherche");
+  if (recherche) recherche.prepend(icone("recherche"));
+  const accueil = $("detail-accueil");
+  if (accueil) accueil.prepend(icone("bouclier", 40));
+}
+
 function cabler() {
   $("bouton-reverifier").addEventListener("click", rafraichirEtat);
 
@@ -1110,9 +1146,9 @@ function cabler() {
     // reste donc désactivé pendant tout ce temps, et le dit, plutôt que de
     // laisser croire à un clic sans effet.
     const bouton = $("bouton-deverrouiller");
-    const libelle = bouton.textContent;
+    const auRepos = [...bouton.childNodes];
     bouton.disabled = true;
-    bouton.textContent = "Saisie dans la fenêtre de l'agent…";
+    habiller(bouton, "horloge", "Saisie dans la fenêtre de l'agent…");
     const aide = $("accueil-aide");
     aide.textContent =
       "L'agent affiche sa propre fenêtre. Votre mot de passe maître y est saisi " +
@@ -1125,7 +1161,7 @@ function cabler() {
       if (issue.unlocked) await rafraichirEtat();
     } finally {
       bouton.disabled = false;
-      bouton.textContent = libelle;
+      bouton.replaceChildren(...auRepos);
     }
   });
 
@@ -1166,7 +1202,7 @@ function cabler() {
     const champ = $("f-mot-de-passe");
     const masque = champ.type === "password";
     champ.type = masque ? "text" : "password";
-    $("f-voir").textContent = masque ? "Masquer" : "Afficher";
+    habiller($("f-voir"), masque ? "oeil-barre" : "oeil", masque ? "Masquer" : "Afficher");
   });
 
   $("onglet-aleatoire").addEventListener("click", () => choisirGenerateur(false));
@@ -1218,9 +1254,7 @@ function choisirGenerateur(phrase) {
   $("onglet-aleatoire").classList.toggle("actif", !phrase);
   $("reglages-phrase").hidden = !phrase;
   $("reglages-aleatoire").hidden = phrase;
-  $("bouton-generer").textContent = phrase
-    ? "Tirer une phrase de passe"
-    : "Tirer un mot de passe";
+  habiller($("bouton-generer"), "de", phrase ? "Tirer une phrase de passe" : "Tirer un mot de passe");
 }
 
 /**
@@ -1248,6 +1282,7 @@ async function ecouterLAgent() {
   });
 }
 
+habillerLesBoutonsFixes();
 cabler();
 ecouterLAgent();
 rafraichirEtat();
