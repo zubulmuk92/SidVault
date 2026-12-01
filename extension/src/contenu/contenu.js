@@ -1170,11 +1170,11 @@
     styler(sous, { color: c.doux, "font-size": "11.5px" });
 
     // Le même repère que la fenêtre de l'extension (`popup.js`, `avatar`) :
-    // l'initiale sur une teinte stable par titre, pour reconnaître un compte
-    // d'un coup d'œil sans aucune image distante.
+    // l'initiale sur une couleur stable par titre, tirée de la gamme commune
+    // (`theme-sidvault.js`, `couleurAvatar`), pour reconnaître un compte d'un
+    // coup d'œil sans aucune image distante.
     const libelle = String(entree.title || entree.username || "?").trim();
-    let teinte = 0;
-    for (const car of libelle) teinte = (teinte * 31 + car.codePointAt(0)) % 360;
+    const couleur = theme?.couleurAvatar?.(libelle) ?? c.accent;
     const pastille = document.createElement("span");
     pastille.setAttribute("aria-hidden", "true");
     pastille.textContent = ([...libelle][0] ?? "?").toUpperCase();
@@ -1187,7 +1187,7 @@
       width: "30px",
       height: "30px",
       "border-radius": "9px",
-      background: `hsl(${teinte} 52% 46%)`,
+      background: couleur,
       color: "#ffffff",
       font: `700 13px/1 ${POLICE}`,
     });
@@ -1446,12 +1446,12 @@
    */
   const PALETTE_DE_REPLI = {
     fond: "#ffffff",
-    trait: "#c3c3cb",
-    texte: "#1c1c20",
-    doux: "#5c5c68",
-    accent: "#8a6a33",
+    trait: "#b6c4c4",
+    texte: "#122022",
+    doux: "#4b5f62",
+    accent: "#0d7a5f",
     accentTexte: "#ffffff",
-    creux: "#ececed",
+    creux: "#e7eded",
   };
 
   const theme = globalThis.SidVaultTheme ?? null;

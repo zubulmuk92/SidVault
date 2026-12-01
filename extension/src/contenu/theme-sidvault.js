@@ -76,32 +76,32 @@
    * en ajouter un ici sans l'ajouter là-bas fait échouer la suite.
    */
   const CLAIR = {
-    fond: "#f4f4f6",
+    fond: "#f2f5f5",
     "fond-volet": "#ffffff",
-    "fond-creux": "#ececed",
-    trait: "#dcdce1",
-    "trait-fort": "#c3c3cb",
-    texte: "#1c1c20",
-    "texte-doux": "#5c5c68",
-    "texte-faible": "#86868f",
-    accent: "#8a6a33",
-    "accent-fond": "#f1e6d2",
+    "fond-creux": "#e7eded",
+    trait: "#d3dddd",
+    "trait-fort": "#b6c4c4",
+    texte: "#122022",
+    "texte-doux": "#4b5f62",
+    "texte-faible": "#7a8c8f",
+    accent: "#0d7a5f",
+    "accent-fond": "#d9f2e8",
     danger: "#a32c22",
     "danger-fond": "#f8e4e2",
     succes: "#2c6b47",
   };
 
   const SOMBRE = {
-    fond: "#17171a",
-    "fond-volet": "#1e1e22",
-    "fond-creux": "#26262b",
-    trait: "#303038",
-    "trait-fort": "#43434e",
-    texte: "#ececef",
-    "texte-doux": "#a8a8b4",
-    "texte-faible": "#7c7c88",
-    accent: "#d7b273",
-    "accent-fond": "#322a1c",
+    fond: "#0f1617",
+    "fond-volet": "#162022",
+    "fond-creux": "#1d292b",
+    trait: "#283638",
+    "trait-fort": "#384a4d",
+    texte: "#e4eeee",
+    "texte-doux": "#9fb2b4",
+    "texte-faible": "#72878a",
+    accent: "#4fd1a6",
+    "accent-fond": "#10372d",
     danger: "#e8837a",
     "danger-fond": "#3a2220",
     succes: "#7fc39b",
@@ -140,6 +140,30 @@
       accentTexte: j["fond-volet"],
       creux: j["fond-creux"],
     };
+  }
+
+  /**
+   * Couleurs des avatars de compte, choisies pour s'accorder à l'accent
+   * émeraude et porter un texte blanc lisible, en clair comme en sombre.
+   * Une gamme fermée plutôt qu'une teinte calculée : une teinte libre tombait
+   * parfois sur un violet ou un jaune criards.
+   */
+  const AVATARS = Object.freeze([
+    "#0d7a5f",
+    "#2f6f8f",
+    "#4f5fb0",
+    "#7a52a3",
+    "#a24f6a",
+    "#a85a2e",
+    "#6b7a2a",
+    "#2d7f86",
+  ]);
+
+  /** La couleur d'avatar d'un compte : stable pour un même titre. */
+  function couleurAvatar(texte) {
+    let h = 0;
+    for (const c of String(texte ?? "")) h = (h * 31 + c.codePointAt(0)) % 997;
+    return AVATARS[h % AVATARS.length];
   }
 
   /** Les jetons d'une table, en déclarations CSS de propriétés personnalisées. */
@@ -430,6 +454,7 @@ ${declarations(SOMBRE)}
     POLICE_MONO,
     jetons,
     palette,
+    couleurAvatar,
     CSS,
     adopter,
   };

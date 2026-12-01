@@ -14,25 +14,25 @@
 :root {
   color-scheme: light dark;
 
-  --fond: #f4f4f6;
+  --fond: #f2f5f5;
   --fond-volet: #ffffff;
-  --fond-creux: #ececed;
-  --trait: #dcdce1;
-  --trait-fort: #c3c3cb;
-  --texte: #1c1c20;
-  --texte-doux: #5c5c68;
-  --texte-faible: #86868f;
-  --accent: #8a6a33;
-  --accent-fond: #f1e6d2;
+  --fond-creux: #e7eded;
+  --trait: #d3dddd;
+  --trait-fort: #b6c4c4;
+  --texte: #122022;
+  --texte-doux: #4b5f62;
+  --texte-faible: #7a8c8f;
+  --accent: #0d7a5f;
+  --accent-fond: #d9f2e8;
   --danger: #a32c22;
   --danger-fond: #f8e4e2;
   --succes: #2c6b47;
   --ombre: 0 1px 2px rgba(20, 20, 24, 0.08), 0 8px 24px rgba(20, 20, 24, 0.06);
   --rayon: 10px;
 
-  --p-entete: linear-gradient(135deg, #2a2418 0%, #5b4522 55%, #8a6a33 100%);
-  --p-entete-texte: #fbf6ec;
-  --p-entete-doux: rgba(251, 246, 236, 0.72);
+  --p-entete: linear-gradient(135deg, #0b1d1c 0%, #0f3a33 55%, #12705a 100%);
+  --p-entete-texte: #ecfaf4;
+  --p-entete-doux: rgba(236, 250, 244, 0.72);
   --p-verre: rgba(255, 255, 255, 0.14);
   --p-carte-ombre: 0 1px 2px rgba(20, 20, 24, 0.06), 0 4px 14px rgba(20, 20, 24, 0.05);
   --p-carte-ombre-survol: 0 2px 4px rgba(20, 20, 24, 0.08), 0 10px 26px rgba(20, 20, 24, 0.1);
@@ -45,22 +45,22 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --fond: #17171a;
-    --fond-volet: #1e1e22;
-    --fond-creux: #26262b;
-    --trait: #303038;
-    --trait-fort: #43434e;
-    --texte: #ececef;
-    --texte-doux: #a8a8b4;
-    --texte-faible: #7c7c88;
-    --accent: #d7b273;
-    --accent-fond: #322a1c;
+    --fond: #0f1617;
+    --fond-volet: #162022;
+    --fond-creux: #1d292b;
+    --trait: #283638;
+    --trait-fort: #384a4d;
+    --texte: #e4eeee;
+    --texte-doux: #9fb2b4;
+    --texte-faible: #72878a;
+    --accent: #4fd1a6;
+    --accent-fond: #10372d;
     --danger: #e8837a;
     --danger-fond: #3a2220;
     --succes: #7fc39b;
     --ombre: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 30px rgba(0, 0, 0, 0.3);
 
-    --p-entete: linear-gradient(135deg, #141210 0%, #3a2d17 55%, #6e5427 100%);
+    --p-entete: linear-gradient(135deg, #070f0e 0%, #0c2a25 55%, #0f4d3f 100%);
     --p-carte-ombre: 0 1px 2px rgba(0, 0, 0, 0.35), 0 4px 14px rgba(0, 0, 0, 0.25);
     --p-carte-ombre-survol: 0 2px 4px rgba(0, 0, 0, 0.4), 0 10px 26px rgba(0, 0, 0, 0.4);
     --p-chiffre: #7fb3ec;
@@ -129,7 +129,7 @@ button:disabled {
 
 .primaire {
   background: var(--accent);
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.2) inset, 0 2px 6px rgba(138, 106, 51, 0.35);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.2) inset, 0 2px 6px rgba(13, 122, 95, 0.35);
   color: var(--fond-volet);
   font-weight: 600;
 }
@@ -287,14 +287,14 @@ button:disabled {
 /* ---------- Avatars ---------- */
 
 /*
- * La teinte est posée par le script en `--teinte` (CSSOM, que la politique de
+ * La teinte est posée par le script en `--teinte-avatar` (CSSOM, que la politique de
  * contenu n'interdit pas) : une couleur stable par titre, pour reconnaître un
  * compte d'un coup d'œil sans aucune image distante.
  */
 .avatar {
-  --teinte: 38;
+  --teinte-avatar: #0d7a5f;
   align-items: center;
-  background: hsl(var(--teinte) 52% 46%);
+  background: var(--teinte-avatar);
   border-radius: 10px;
   color: #fff;
   display: inline-flex;
@@ -309,7 +309,7 @@ button:disabled {
 
 .avatar-site {
   background: rgba(255, 255, 255, 0.92);
-  color: #5b4522;
+  color: #0f3a33;
   height: 32px;
   width: 32px;
 }
@@ -450,7 +450,7 @@ button:disabled {
   background: var(--accent);
   border-radius: 9px;
   bottom: 0;
-  box-shadow: 0 6px 16px rgba(138, 106, 51, 0.35);
+  box-shadow: 0 6px 16px rgba(13, 122, 95, 0.35);
   height: 32px;
   left: 0;
   position: absolute;

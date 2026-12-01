@@ -977,7 +977,7 @@ function majBadge(tabId) {
   try {
     sansSuite(chrome.action.setBadgeText({ tabId, text: enAttente ? "1" : "" }));
     if (enAttente) {
-      sansSuite(chrome.action.setBadgeBackgroundColor({ tabId, color: "#8a6a33" }));
+      sansSuite(chrome.action.setBadgeBackgroundColor({ tabId, color: "#0d7a5f" }));
     }
   } catch {
     // L'onglet a pu disparaître entre-temps. Une pastille manquante n'a jamais

@@ -84,20 +84,19 @@ async function copier(texte) {
   }
 }
 
-/** Teinte stable (0 à 359) tirée d'un texte : la même entrée garde sa couleur. */
-function teinteDe(texte) {
-  let h = 0;
-  for (const c of String(texte)) h = (h * 31 + c.codePointAt(0)) % 360;
-  return h;
-}
-
+/**
+ * Avatar à l'initiale. La couleur vient de la gamme commune avec le panneau
+ * injecté (`../contenu/theme-sidvault.js`, `couleurAvatar`) : un même compte a
+ * la même couleur dans la fenêtre et dans la page.
+ */
 function avatar(texte) {
   const a = document.createElement("span");
   a.className = "avatar";
   a.setAttribute("aria-hidden", "true");
   const propre = String(texte || "?").trim();
   a.textContent = [...propre][0] ?? "?";
-  a.style.setProperty("--teinte", String(teinteDe(propre)));
+  const couleur = globalThis.SidVaultTheme?.couleurAvatar?.(propre);
+  if (couleur) a.style.setProperty("--teinte-avatar", couleur);
   return a;
 }
 
