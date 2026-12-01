@@ -1,12 +1,14 @@
 /*
  * Feuille de style de la fenêtre de l'extension.
  *
- * Les jetons de couleur, les rayons et la pile de polices sont ceux de la fenêtre
- * de bureau (`crates/sidvault-ui/ui/app.css`) : c'est le même produit, et deux
- * apparences pour un même gestionnaire de mots de passe seraient un défaut, pas
- * une variation. Aucune police téléchargée, aucune ressource distante : la pile
- * n'énumère que ce que Windows fournit déjà, et la seule image est une icône
- * voisine.
+ * Les jetons de couleur partagés sont ceux de la fenêtre de bureau
+ * (`crates/sidvault-ui/ui/app.css`) et du panneau injecté
+ * (`../contenu/theme-sidvault.js`), et `tests/jetons.test.js` les tient
+ * d'accord : c'est le même produit. Les jetons propres à cette fenêtre sont
+ * préfixés `--p-` pour ne jamais en heurter un de l'application.
+ *
+ * Aucune police téléchargée, aucune ressource distante : la pile n'énumère que
+ * ce que Windows fournit déjà, et la seule image est une icône voisine.
  */
 
 :root {
@@ -27,6 +29,18 @@
   --succes: #2c6b47;
   --ombre: 0 1px 2px rgba(20, 20, 24, 0.08), 0 8px 24px rgba(20, 20, 24, 0.06);
   --rayon: 10px;
+
+  --p-entete: linear-gradient(135deg, #2a2418 0%, #5b4522 55%, #8a6a33 100%);
+  --p-entete-texte: #fbf6ec;
+  --p-entete-doux: rgba(251, 246, 236, 0.72);
+  --p-verre: rgba(255, 255, 255, 0.14);
+  --p-carte-ombre: 0 1px 2px rgba(20, 20, 24, 0.06), 0 4px 14px rgba(20, 20, 24, 0.05);
+  --p-carte-ombre-survol: 0 2px 4px rgba(20, 20, 24, 0.08), 0 10px 26px rgba(20, 20, 24, 0.1);
+  --p-faible: #d9a441;
+  --p-moyen: #c9b04a;
+  --p-fort: #3f9a6a;
+  --p-chiffre: #2f6fb5;
+  --p-symbole: #b2452f;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -45,6 +59,12 @@
     --danger-fond: #3a2220;
     --succes: #7fc39b;
     --ombre: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 30px rgba(0, 0, 0, 0.3);
+
+    --p-entete: linear-gradient(135deg, #141210 0%, #3a2d17 55%, #6e5427 100%);
+    --p-carte-ombre: 0 1px 2px rgba(0, 0, 0, 0.35), 0 4px 14px rgba(0, 0, 0, 0.25);
+    --p-carte-ombre-survol: 0 2px 4px rgba(0, 0, 0, 0.4), 0 10px 26px rgba(0, 0, 0, 0.4);
+    --p-chiffre: #7fb3ec;
+    --p-symbole: #ef8c76;
   }
 }
 
@@ -63,40 +83,53 @@ body {
   font-size: 13.5px;
   line-height: 1.5;
   margin: 0;
-  min-height: 120px;
+  min-height: 200px;
   -webkit-font-smoothing: antialiased;
   user-select: none;
-  width: 360px;
+  width: 380px;
   /*
    * La barre de défilement par défaut de Chrome est claire, et tranchait sur
-   * le fond sombre dès que la liste d'entrées dépassait la hauteur de la
-   * fenêtre — le seul élément de la fenêtre qui ne suivait pas le thème.
+   * le fond sombre dès que la liste dépassait la hauteur de la fenêtre.
    */
   scrollbar-width: thin;
   scrollbar-color: var(--trait-fort) transparent;
 }
 
+/* ---------- Boutons ---------- */
+
 button {
   font: inherit;
   cursor: pointer;
-  border-radius: 7px;
+  border-radius: 8px;
   border: 1px solid transparent;
-  padding: 5px 11px;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  padding: 6px 12px;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    box-shadow 140ms ease,
+    transform 90ms ease,
+    filter 140ms ease;
 }
 
-button:focus-visible {
+button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+button:focus-visible,
+input:focus-visible,
+summary:focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline-offset: 2px;
 }
 
 button:disabled {
   cursor: default;
-  opacity: 0.55;
+  opacity: 0.5;
 }
 
 .primaire {
   background: var(--accent);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.2) inset, 0 2px 6px rgba(138, 106, 51, 0.35);
   color: var(--fond-volet);
   font-weight: 600;
 }
@@ -105,56 +138,243 @@ button:disabled {
   filter: brightness(1.08);
 }
 
-.discret {
-  background: transparent;
-  color: var(--texte-doux);
-  border-color: var(--trait);
+.primaire.large {
+  padding: 9px 18px;
+  width: 100%;
 }
 
-.discret:hover:not(:disabled) {
+.secondaire {
+  background: var(--fond-creux);
+  border-color: var(--trait);
   color: var(--texte);
+  font-weight: 600;
+}
+
+.secondaire:hover:not(:disabled) {
   border-color: var(--trait-fort);
 }
 
-/* ---------- Barre ---------- */
+.discret {
+  background: transparent;
+  border-color: var(--trait);
+  color: var(--texte-doux);
+}
 
-.barre {
+.discret:hover:not(:disabled) {
+  border-color: var(--trait-fort);
+  color: var(--texte);
+}
+
+.discret.actif {
+  background: var(--accent-fond);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* ---------- En-tête ---------- */
+
+.entete {
+  background: var(--p-entete);
+  color: var(--p-entete-texte);
+  padding: 12px 14px 14px;
+  position: relative;
+}
+
+/* Un reflet discret qui donne du relief au dégradé, sans image. */
+.entete::after {
+  background: radial-gradient(120% 80% at 100% 0%, rgba(255, 255, 255, 0.16), transparent 60%);
+  content: "";
+  inset: 0;
+  pointer-events: none;
+  position: absolute;
+}
+
+.entete-ligne {
   align-items: center;
-  background: var(--fond-volet);
-  border-bottom: 1px solid var(--trait);
   display: flex;
-  gap: 8px;
-  padding: 9px 12px;
+  gap: 9px;
+  position: relative;
+  z-index: 1;
 }
 
 .ecusson {
+  border-radius: 7px;
   display: block;
   flex: none;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.35));
 }
 
 .marque {
-  font-weight: 600;
+  font-size: 15px;
+  font-weight: 700;
   letter-spacing: -0.01em;
 }
 
 .etat {
-  background: var(--fond-creux);
-  border-radius: 5px;
-  color: var(--texte-doux);
+  align-items: center;
+  backdrop-filter: blur(6px);
+  background: var(--p-verre);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+  display: inline-flex;
   font-size: 11px;
-  letter-spacing: 0.03em;
+  font-weight: 600;
+  gap: 6px;
+  letter-spacing: 0.02em;
   margin-left: auto;
-  padding: 2px 7px;
-  text-transform: uppercase;
+  padding: 3px 10px 3px 8px;
 }
 
-.etat.ouvert {
-  background: var(--accent-fond);
-  color: var(--accent);
+.etat-point {
+  background: var(--p-faible);
+  border-radius: 50%;
+  height: 7px;
+  width: 7px;
+}
+
+.etat.ouvert .etat-point {
+  animation: pulsation 2.4s ease-in-out infinite;
+  background: #6fd39a;
+}
+
+.etat.hors-ligne .etat-point {
+  background: #e8837a;
+}
+
+@keyframes pulsation {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(111, 211, 154, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(111, 211, 154, 0);
+  }
+}
+
+.site {
+  align-items: center;
+  background: var(--p-verre);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  display: flex;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 8px 10px;
+  position: relative;
+  z-index: 1;
+}
+
+.site-texte {
+  min-width: 0;
+}
+
+.site-hote {
+  font-size: 14px;
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.site-origine {
+  color: var(--p-entete-doux);
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* ---------- Avatars ---------- */
+
+/*
+ * La teinte est posée par le script en `--teinte` (CSSOM, que la politique de
+ * contenu n'interdit pas) : une couleur stable par titre, pour reconnaître un
+ * compte d'un coup d'œil sans aucune image distante.
+ */
+.avatar {
+  --teinte: 38;
+  align-items: center;
+  background: hsl(var(--teinte) 52% 46%);
+  border-radius: 10px;
+  color: #fff;
+  display: inline-flex;
+  flex: none;
+  font-size: 14px;
   font-weight: 700;
+  height: 34px;
+  justify-content: center;
+  text-transform: uppercase;
+  width: 34px;
 }
 
-/* ---------- Bandeaux ---------- */
+.avatar-site {
+  background: rgba(255, 255, 255, 0.92);
+  color: #5b4522;
+  height: 32px;
+  width: 32px;
+}
+
+/* ---------- Onglets ---------- */
+
+.onglets {
+  background: var(--fond-creux);
+  border-radius: 10px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  margin: 12px 12px 0;
+  padding: 3px;
+  position: relative;
+}
+
+.onglet {
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  color: var(--texte-doux);
+  font-weight: 600;
+  padding: 6px 0;
+  position: relative;
+  z-index: 1;
+}
+
+.onglet.actif {
+  color: var(--texte);
+}
+
+.onglet:active:not(:disabled) {
+  transform: none;
+}
+
+/* Le curseur glisse sous l'onglet actif plutôt que de sauter. */
+.onglet-curseur {
+  background: var(--fond-volet);
+  border-radius: 8px;
+  bottom: 3px;
+  box-shadow: var(--p-carte-ombre);
+  left: 3px;
+  position: absolute;
+  top: 3px;
+  transition: transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  width: calc(50% - 3px);
+}
+
+.onglets.generateur .onglet-curseur {
+  transform: translateX(100%);
+}
+
+/* ---------- Pages ---------- */
+
+.page {
+  animation: entree 220ms ease-out;
+  padding: 12px 12px 4px;
+}
+
+@keyframes entree {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
 
 .bandeau-maquette {
   background: var(--accent-fond);
@@ -163,17 +383,7 @@ button:disabled {
   font-size: 12px;
   font-weight: 600;
   margin: 0;
-  padding: 7px 12px;
-}
-
-.origine {
-  color: var(--texte-faible);
-  font-family: Consolas, "Cascadia Mono", monospace;
-  font-size: 11.5px;
-  margin: 0;
-  overflow-wrap: anywhere;
-  padding: 8px 12px 0;
-  user-select: text;
+  padding: 7px 14px;
 }
 
 .erreur {
@@ -181,32 +391,148 @@ button:disabled {
   border-radius: var(--rayon);
   color: var(--danger);
   font-size: 12.5px;
-  margin: 10px 12px 0;
-  padding: 8px 11px;
-}
-
-/* ---------- Volets ---------- */
-
-.volet {
-  padding: 10px 12px 4px;
-}
-
-.consigne {
-  color: var(--texte-doux);
   margin: 0 0 10px;
+  padding: 9px 12px;
 }
 
 .aide {
   color: var(--texte-faible);
   font-size: 11.5px;
-  margin: 8px 0 0;
+  margin: 10px 0 0;
 }
+
+/* ---------- Chargement ---------- */
+
+.squelette-ligne {
+  animation: miroitement 1.2s linear infinite;
+  background: linear-gradient(90deg, var(--fond-creux) 0%, var(--fond-volet) 50%, var(--fond-creux) 100%);
+  background-size: 200% 100%;
+  border-radius: 12px;
+  height: 54px;
+  margin-bottom: 8px;
+}
+
+@keyframes miroitement {
+  to {
+    background-position: -200% 0;
+  }
+}
+
+/* ---------- Verrouillé ---------- */
+
+.volet-verrouille {
+  align-items: center;
+  display: flex;
+  flex-direction: column;
+  padding: 10px 4px 4px;
+  text-align: center;
+}
+
+.cadenas {
+  height: 54px;
+  margin: 4px 0 12px;
+  position: relative;
+  width: 46px;
+}
+
+.cadenas-anse {
+  border: 5px solid var(--accent);
+  border-bottom: 0;
+  border-radius: 18px 18px 0 0;
+  height: 26px;
+  left: 9px;
+  position: absolute;
+  top: 0;
+  width: 28px;
+}
+
+.cadenas-corps {
+  background: var(--accent);
+  border-radius: 9px;
+  bottom: 0;
+  box-shadow: 0 6px 16px rgba(138, 106, 51, 0.35);
+  height: 32px;
+  left: 0;
+  position: absolute;
+  width: 46px;
+}
+
+.cadenas-corps::after {
+  background: var(--fond-volet);
+  border-radius: 3px;
+  content: "";
+  height: 11px;
+  left: 20px;
+  position: absolute;
+  top: 10px;
+  width: 6px;
+}
+
+.consigne {
+  color: var(--texte-doux);
+  margin: 0 0 14px;
+}
+
+/* ---------- Recherche ---------- */
+
+.recherche {
+  align-items: center;
+  background: var(--fond-volet);
+  border: 1px solid var(--trait);
+  border-radius: 10px;
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 0 10px;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.recherche:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-fond);
+}
+
+.recherche input {
+  background: transparent;
+  border: 0;
+  color: var(--texte);
+  flex: 1;
+  font: inherit;
+  outline: none;
+  padding: 8px 0;
+  user-select: text;
+}
+
+/* Une loupe dessinée en CSS : un cercle et un manche. */
+.recherche-loupe {
+  border: 2px solid var(--texte-faible);
+  border-radius: 50%;
+  flex: none;
+  height: 12px;
+  position: relative;
+  width: 12px;
+}
+
+.recherche-loupe::after {
+  background: var(--texte-faible);
+  border-radius: 2px;
+  content: "";
+  height: 2px;
+  left: 8px;
+  position: absolute;
+  top: 10px;
+  transform: rotate(45deg);
+  width: 6px;
+}
+
+/* ---------- Liste ---------- */
 
 .compte {
   color: var(--texte-faible);
   font-size: 11px;
-  letter-spacing: 0.04em;
-  margin: 0 0 6px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  margin: 0 0 8px;
   text-transform: uppercase;
 }
 
@@ -217,74 +543,68 @@ button:disabled {
 }
 
 .candidat {
-  align-items: center;
-  border: 1px solid var(--trait);
-  border-radius: var(--rayon);
+  animation: entree 240ms ease-out both;
   background: var(--fond-volet);
-  display: flex;
-  gap: 8px;
-  margin-bottom: 6px;
-  padding: 8px 10px 8px 11px;
+  border: 1px solid var(--trait);
+  border-radius: 12px;
+  box-shadow: var(--p-carte-ombre);
+  margin-bottom: 8px;
+  padding: 10px;
   position: relative;
   transition:
-    border-color 120ms ease,
-    background-color 120ms ease;
+    border-color 140ms ease,
+    box-shadow 160ms ease,
+    transform 160ms ease;
+}
+
+.candidat:hover {
+  border-color: var(--trait-fort);
+  box-shadow: var(--p-carte-ombre-survol);
+  transform: translateY(-1px);
 }
 
 /*
  * Le même liseré d'accent que le panneau injecté dans les pages
- * (`../contenu/theme-sidvault.js`). Les deux surfaces montrent la même liste
- * d'entrées : les faire réagir différemment au survol donnerait deux produits
- * là où il n'y en a qu'un.
- *
- * En `::before` plutôt qu'en `border-left`, pour la même raison que là-bas : la
- * largeur de la ligne ne doit pas bouger d'un pixel au passage de la souris.
+ * (`../contenu/theme-sidvault.js`) : les deux surfaces montrent la même liste,
+ * elles réagissent de la même façon au survol.
  */
 .candidat::before {
-  content: "";
-  position: absolute;
-  left: 3px;
-  top: 50%;
-  width: 2px;
-  height: 0;
-  border-radius: 2px;
   background: var(--accent);
+  border-radius: 2px;
+  content: "";
+  height: 0;
+  left: 3px;
+  position: absolute;
+  top: 50%;
   transform: translateY(-50%);
-  transition: height 140ms ease;
-}
-
-.candidat:hover {
-  background: var(--fond-creux);
-  border-color: var(--trait-fort);
+  transition: height 160ms ease;
+  width: 3px;
 }
 
 .candidat:hover::before {
-  height: calc(100% - 16px);
+  height: calc(100% - 22px);
 }
 
-/*
- * Les voisines sont montrées pour être lues, pas pour être remplies. Elles
- * gardent donc leur bordure tiretée et ne prennent pas le liseré d'accent :
- * réagir comme une ligne remplissable serait leur promettre ce que SidVault
- * refuse justement de faire.
- */
-.sobre .candidat:hover {
-  background: transparent;
-}
-
-.sobre .candidat:hover::before {
-  height: 0;
+.candidat-ligne {
+  align-items: center;
+  display: flex;
+  gap: 10px;
 }
 
 .candidat-texte {
+  flex: 1;
   min-width: 0;
 }
 
 .candidat-titre {
   align-items: center;
   display: flex;
-  font-weight: 600;
+  font-weight: 650;
   gap: 6px;
+  min-width: 0;
+}
+
+.candidat-titre > span:first-child {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -295,36 +615,119 @@ button:disabled {
   font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
   user-select: text;
+  white-space: nowrap;
 }
 
 .candidat-actions {
   display: flex;
-  flex-direction: column;
-  gap: 5px;
-  margin-left: auto;
+  flex: none;
+  gap: 6px;
 }
 
 .jeton {
   background: var(--accent-fond);
-  border-radius: 5px;
+  border-radius: 999px;
   color: var(--accent);
   flex: none;
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 700;
-  letter-spacing: 0.04em;
-  padding: 1px 5px;
-}
-
-.vide {
-  color: var(--texte-faible);
-  margin: 0;
+  letter-spacing: 0.05em;
+  padding: 1px 6px;
 }
 
 .sobre .candidat {
   background: transparent;
   border-style: dashed;
+  box-shadow: none;
+}
+
+.sobre .candidat:hover {
+  transform: none;
+}
+
+.sobre .candidat:hover::before {
+  height: 0;
+}
+
+/* ---------- Code 2FA ---------- */
+
+.code {
+  align-items: center;
+  animation: entree 200ms ease-out;
+  background: var(--fond-creux);
+  border-radius: 10px;
+  display: flex;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 8px 10px;
+}
+
+.code-anneau {
+  flex: none;
+  height: 30px;
+  transform: rotate(-90deg);
+  width: 30px;
+}
+
+.code-anneau-fond {
+  fill: none;
+  stroke: var(--trait-fort);
+  stroke-width: 3;
+}
+
+.code-anneau-reste {
+  fill: none;
+  stroke: var(--accent);
+  stroke-linecap: round;
+  stroke-width: 3;
+  transition: stroke-dashoffset 1s linear, stroke 300ms ease;
+}
+
+.code.urgent .code-anneau-reste {
+  stroke: var(--danger);
+}
+
+.code-valeur {
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  user-select: text;
+}
+
+.code.urgent .code-valeur {
+  color: var(--danger);
+}
+
+.code-actions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.code-actions button {
+  font-size: 12px;
+  padding: 4px 9px;
+}
+
+/* ---------- Vides ---------- */
+
+.vide {
+  align-items: center;
+  color: var(--texte-faible);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 18px 0 10px;
+  text-align: center;
+}
+
+.vide-icone {
+  border: 2px dashed var(--trait-fort);
+  border-radius: 12px;
+  height: 36px;
+  width: 36px;
 }
 
 .voisines {
@@ -336,7 +739,7 @@ button:disabled {
   color: var(--texte-doux);
   cursor: pointer;
   font-size: 12px;
-  margin-bottom: 6px;
+  margin-bottom: 8px;
   padding: 2px 4px;
   transition: color 120ms ease, background-color 120ms ease;
 }
@@ -346,14 +749,157 @@ button:disabled {
   color: var(--texte);
 }
 
-/*
- * `summary` est un élément focalisable, et il ne portait aucune marque de
- * focus : au clavier, le seul repli entre les boutons de la liste et le pied
- * de fenêtre était invisible.
- */
-.voisines summary:focus-visible {
+/* ---------- Générateur ---------- */
+
+.mdp-carte {
+  background: var(--fond-volet);
+  border: 1px solid var(--trait);
+  border-radius: 12px;
+  box-shadow: var(--p-carte-ombre);
+  padding: 14px 12px 12px;
+}
+
+.mdp {
+  display: block;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 16px;
+  letter-spacing: 0.03em;
+  line-height: 1.45;
+  min-height: 48px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.mdp .chiffre {
+  color: var(--p-chiffre);
+}
+
+.mdp .symbole {
+  color: var(--p-symbole);
+}
+
+.mdp.neuf {
+  animation: entree 200ms ease-out;
+}
+
+.force {
+  align-items: center;
+  display: flex;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.force-barre {
+  background: var(--fond-creux);
+  border-radius: 999px;
+  flex: 1;
+  height: 6px;
+  overflow: hidden;
+}
+
+.force-remplissage {
+  background: var(--p-fort);
+  border-radius: 999px;
+  display: block;
+  height: 100%;
+  transition: width 260ms ease, background-color 260ms ease;
+  width: 0;
+}
+
+.force-texte {
+  color: var(--texte-doux);
+  font-size: 11.5px;
+  font-weight: 600;
+  min-width: 92px;
+  text-align: right;
+}
+
+.reglage {
+  align-items: baseline;
+  display: flex;
+  justify-content: space-between;
+  margin: 14px 0 4px;
+}
+
+.reglage label {
+  color: var(--texte-doux);
+  font-weight: 600;
+}
+
+.reglage-valeur {
+  color: var(--accent);
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-weight: 700;
+}
+
+input[type="range"] {
+  accent-color: var(--accent);
+  margin: 0;
+  width: 100%;
+}
+
+.bascules {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: repeat(4, 1fr);
+  margin-top: 10px;
+}
+
+.bascule {
+  cursor: pointer;
+  position: relative;
+}
+
+.bascule input {
+  opacity: 0;
+  position: absolute;
+}
+
+.bascule span {
+  background: var(--fond-volet);
+  border: 1px solid var(--trait);
+  border-radius: 8px;
+  color: var(--texte-doux);
+  display: block;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 6px 0;
+  text-align: center;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.bascule input:checked + span {
+  background: var(--accent-fond);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.bascule input:focus-visible + span {
   outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline-offset: 2px;
+}
+
+.case {
+  align-items: center;
+  color: var(--texte-doux);
+  cursor: pointer;
+  display: flex;
+  font-size: 12px;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.case input {
+  accent-color: var(--accent);
+  margin: 0;
+}
+
+.generateur-actions {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: 1fr 1fr;
+  margin-top: 14px;
 }
 
 /* ---------- Pied ---------- */
@@ -361,9 +907,21 @@ button:disabled {
 .pied {
   border-top: 1px solid var(--trait);
   display: flex;
-  gap: 6px;
+  gap: 4px;
   margin-top: 10px;
-  padding: 9px 12px;
+  padding: 8px 10px;
+}
+
+.pied-bouton {
+  background: transparent;
+  color: var(--texte-doux);
+  font-size: 12px;
+  padding: 5px 9px;
+}
+
+.pied-bouton:hover:not(:disabled) {
+  background: var(--fond-creux);
+  color: var(--texte);
 }
 
 .pied .espace {
@@ -373,40 +931,48 @@ button:disabled {
 /* ---------- Messages passagers ---------- */
 
 .messages {
+  bottom: 52px;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 0 12px 10px;
+  left: 12px;
+  pointer-events: none;
+  position: fixed;
+  right: 12px;
 }
 
 .message {
-  animation: apparition 140ms ease-out;
-  background: var(--fond-volet);
-  border: 1px solid var(--trait-fort);
-  border-radius: var(--rayon);
+  animation: toast 200ms ease-out;
+  background: var(--texte);
+  border-radius: 10px;
+  box-shadow: var(--ombre);
+  color: var(--fond-volet);
   font-size: 12.5px;
-  padding: 8px 11px;
-}
-
-.message.succes {
-  border-color: var(--succes);
+  padding: 9px 12px;
 }
 
 .message.echec {
-  border-color: var(--danger);
-  color: var(--danger);
+  background: var(--danger);
+  color: #fff;
 }
 
-@keyframes apparition {
+.message.sortie {
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity 200ms ease, transform 200ms ease;
+}
+
+@keyframes toast {
   from {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translateY(10px) scale(0.98);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   * {
     animation-duration: 0ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0ms !important;
   }
 }

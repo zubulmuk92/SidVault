@@ -1153,6 +1153,32 @@ distinction que `surDefilement` fait sur le chemin composé de l'événement.
 
 ---
 
+### La fenêtre de l'extension
+
+La fenêtre qui s'ouvre au clic sur l'icône (`src/fenetre/`) a deux onglets.
+
+**Comptes** liste les entrées du site de l'onglet, chacune avec un avatar à
+l'initiale sur une teinte stable par titre (le panneau injecté dans les pages
+emploie la même règle). Un champ de recherche apparaît à partir de trois
+comptes et filtre sur le titre, l'identifiant et les adresses. Une entrée
+porteuse d'un TOTP a un bouton **Code** qui affiche le code à usage unique avec
+un anneau de compte à rebours, le renouvelle à son échéance, et propose de le
+copier ou de le poser dans le champ de la page.
+
+Ce code est **la seule valeur venue du coffre qui atteigne la fenêtre**. Il y
+arrive par le sujet `lireCodeTotp` du service worker, accepté de la fenêtre
+seulement, et l'agent lui applique le verdict d'origine de `TotpCode` avec
+l'origine de l'onglet lue dans `chrome.tabs` : une entrée d'un autre site est
+refusée. C'est un code, jamais la graine, et il expire en trente secondes. Le
+mot de passe d'une entrée, lui, n'atteint toujours pas la fenêtre.
+
+**Générateur** tire un mot de passe localement, par le même
+`generateur-mdp.js` que la suggestion dans les pages (`crypto.getRandomValues`),
+avec la longueur, les types de caractères, l'exclusion des caractères ambigus
+et une estimation de l'entropie. Rien n'est envoyé à l'agent ni enregistré : le
+bouton Copier passe par `navigator.clipboard`, sur clic, sans permission
+supplémentaire.
+
 ## 11. Tests
 
 ```bash

@@ -740,6 +740,38 @@ async function poserLeCodeTotp(demande) {
   });
 }
 
+/**
+ * Rend le code à usage unique d'une entrée **à la fenêtre de l'extension**, pour
+ * qu'elle l'affiche avec son compte à rebours.
+ *
+ * C'est le seul chemin par lequel une valeur venue du coffre atteint la fenêtre,
+ * et il est borné comme `poserLeCodeTotp` :
+ *  - le sujet n'est accepté que de la fenêtre (`router` refuse tout sujet hors
+ *    `SUJETS_DE_PAGE` venu d'une page), jamais d'un cadre ;
+ *  - l'origine est celle de l'onglet actif, lue par la fenêtre dans
+ *    `chrome.tabs` au moment où l'utilisateur l'a ouverte, et l'agent applique
+ *    au code le même verdict d'origine qu'au mot de passe : une entrée d'un
+ *    autre site est refusée ;
+ *  - c'est un code, pas une graine ni un mot de passe. `TotpCode` est ouvert à
+ *    `Browser` précisément pour sa valeur d'usage (policy.rs), et un code
+ *    affiché expire en trente secondes.
+ */
+async function lireLeCodeTotp(demande) {
+  const origine = origineOuEchec(demande.url);
+  if (!origine.ok) return { ok: false, texte: origine.texte };
+  const reponse = await demander(REQUETES.codeTotp, {
+    id: demande.id,
+    origin: origine.examen.origine,
+    top_origin: origine.examen.origine,
+  });
+  if (!reponse.ok) return { ok: false, texte: texteEchec(reponse.code) };
+  return {
+    ok: true,
+    code: String(reponse.trame.code ?? ""),
+    secondes: reponse.trame.seconds_remaining ?? null,
+  };
+}
+
 /* ------------------------------------------------------------------ *
  * Proposition d'enregistrement
  * ------------------------------------------------------------------ */
@@ -1235,6 +1267,9 @@ async function router(message, expediteur) {
 
     case "codeTotp":
       return poserLeCodeTotp(message);
+
+    case "lireCodeTotp":
+      return lireLeCodeTotp(message);
 
     case "demanderDeverrouillage": {
       const reponse = await demander(REQUETES.fenetreDeverrouillage, {});

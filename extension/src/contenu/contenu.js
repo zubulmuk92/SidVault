@@ -1168,7 +1168,35 @@
     sous.className = "sv-ligne-sous";
     sous.textContent = entree.username || "sans identifiant";
     styler(sous, { color: c.doux, "font-size": "11.5px" });
-    ligne.append(titre, sous);
+
+    // Le même repère que la fenêtre de l'extension (`popup.js`, `avatar`) :
+    // l'initiale sur une teinte stable par titre, pour reconnaître un compte
+    // d'un coup d'œil sans aucune image distante.
+    const libelle = String(entree.title || entree.username || "?").trim();
+    let teinte = 0;
+    for (const car of libelle) teinte = (teinte * 31 + car.codePointAt(0)) % 360;
+    const pastille = document.createElement("span");
+    pastille.setAttribute("aria-hidden", "true");
+    pastille.textContent = ([...libelle][0] ?? "?").toUpperCase();
+    styler(pastille, {
+      all: "initial",
+      display: "inline-flex",
+      "align-items": "center",
+      "justify-content": "center",
+      flex: "none",
+      width: "30px",
+      height: "30px",
+      "border-radius": "9px",
+      background: `hsl(${teinte} 52% 46%)`,
+      color: "#ffffff",
+      font: `700 13px/1 ${POLICE}`,
+    });
+
+    const texte = document.createElement("div");
+    styler(texte, { "min-width": "0", flex: "1" });
+    texte.append(titre, sous);
+    styler(ligne, { display: "flex", "align-items": "center", gap: "10px" });
+    ligne.append(pastille, texte);
 
     // Le compte rempli à l'étape précédente d'une connexion en deux étapes,
     // que le service worker a placé en tête (`memoriserEtape`, service.js).
@@ -1179,7 +1207,7 @@
       mention.className = "sv-ligne-suite";
       mention.textContent = "Choisi à l'étape précédente";
       styler(mention, { color: c.accent, "font-size": "11px", "margin-top": "2px" });
-      ligne.append(mention);
+      texte.append(mention);
     }
 
     // Le survol et le focus sont désormais deux règles de la feuille

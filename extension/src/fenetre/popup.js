@@ -3,18 +3,27 @@
  *
  * Il n'a aucune autorité : tout ce qu'il fait est envoyer un sujet au service
  * worker, qui parle au relais, qui parle à l'agent, qui décide (docs/design.md
- * §5.1, §6.1). Aucun secret n'entre ici — la liste affiche des métadonnées, le
- * mot de passe d'un remplissage va du service worker au script de contenu sans
- * passer par cette page, et il n'existe dans ce fichier aucun champ où saisir un
- * mot de passe maître.
+ * §5.1, §6.1). Aucun mot de passe du coffre n'entre ici : la liste affiche des
+ * métadonnées, le mot de passe d'un remplissage va du service worker au script
+ * de contenu sans passer par cette page, et il n'existe dans ce fichier aucun
+ * champ où saisir un mot de passe maître.
+ *
+ * Deux valeurs y passent, et elles sont bornées :
+ *  - le **code à usage unique** d'une entrée, sur clic, pour l'afficher avec
+ *    son compte à rebours (`lireCodeTotp`, service.js). Un code, jamais la
+ *    graine, et seulement pour une entrée du site de l'onglet : l'agent refuse
+ *    les autres ;
+ *  - le **mot de passe généré**, tiré ici même par `generateur-mdp.js` et jamais
+ *    envoyé à personne.
  *
  * Aucune dépendance : ni cadriciel, ni bibliothèque de composants. Le contenu est
  * construit par `document.createElement` et les textes posés par `textContent`,
- * jamais par `innerHTML` — un titre d'entrée peut venir d'un import CSV, et rien
+ * jamais par `innerHTML` : un titre d'entrée peut venir d'un import CSV, et rien
  * de ce qui vient du coffre n'est interprété comme du balisage.
  */
 
 const $ = (id) => document.getElementById(id);
+const SVG = "http://www.w3.org/2000/svg";
 
 /** Onglet courant. Rempli une fois, au chargement. */
 let onglet = null;
@@ -22,12 +31,19 @@ let onglet = null;
 /** Dernier état connu, pour que les boutons sachent quoi refaire. */
 let dernierEtat = null;
 
-function annoncer(texte, genre = "succes", duree = 6000) {
+/* ------------------------------------------------------------------ *
+ * Outils
+ * ------------------------------------------------------------------ */
+
+function annoncer(texte, genre = "succes", duree = 3200) {
   const boite = document.createElement("div");
   boite.className = `message ${genre}`;
   boite.textContent = texte;
   $("messages").append(boite);
-  setTimeout(() => boite.remove(), duree);
+  setTimeout(() => {
+    boite.classList.add("sortie");
+    setTimeout(() => boite.remove(), 220);
+  }, duree);
 }
 
 /**
@@ -48,7 +64,7 @@ async function demander(sujet, extra = {}) {
 /**
  * Onglet actif de la fenêtre courante.
  *
- * C'est ici, et nulle part ailleurs, que l'URL de l'onglet est lue — au moment où
+ * C'est ici, et nulle part ailleurs, que l'URL de l'onglet est lue : au moment où
  * l'utilisateur vient d'ouvrir la fenêtre de l'extension, donc au moment où
  * `activeTab` est accordée. Cette URL vient d'une API du navigateur ; aucune
  * valeur envoyée par une page ne l'atteint (docs/design.md §6.2 point 3).
@@ -58,21 +74,71 @@ async function ongletActif() {
   return actif ?? null;
 }
 
+/** Copie un texte. Rend vrai si le navigateur l'a accepté. */
+async function copier(texte) {
+  try {
+    await navigator.clipboard.writeText(texte);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Teinte stable (0 à 359) tirée d'un texte : la même entrée garde sa couleur. */
+function teinteDe(texte) {
+  let h = 0;
+  for (const c of String(texte)) h = (h * 31 + c.codePointAt(0)) % 360;
+  return h;
+}
+
+function avatar(texte) {
+  const a = document.createElement("span");
+  a.className = "avatar";
+  a.setAttribute("aria-hidden", "true");
+  const propre = String(texte || "?").trim();
+  a.textContent = [...propre][0] ?? "?";
+  a.style.setProperty("--teinte", String(teinteDe(propre)));
+  return a;
+}
+
 /* ------------------------------------------------------------------ *
- * Rendu
+ * Onglets
+ * ------------------------------------------------------------------ */
+
+function montrerPage(nom) {
+  const generateur = nom === "generateur";
+  $("page-comptes").hidden = generateur;
+  $("page-generateur").hidden = !generateur;
+  $("onglet-comptes").classList.toggle("actif", !generateur);
+  $("onglet-generateur").classList.toggle("actif", generateur);
+  $("onglet-comptes").setAttribute("aria-selected", String(!generateur));
+  $("onglet-generateur").setAttribute("aria-selected", String(generateur));
+  document.querySelector(".onglets").classList.toggle("generateur", generateur);
+  if (generateur && $("mdp-genere").textContent === "") generer();
+}
+
+$("onglet-comptes").addEventListener("click", () => montrerPage("comptes"));
+$("onglet-generateur").addEventListener("click", () => montrerPage("generateur"));
+
+/* ------------------------------------------------------------------ *
+ * Rendu de l'état
  * ------------------------------------------------------------------ */
 
 function afficherEtat(etat) {
   dernierEtat = etat;
+  $("squelette").hidden = true;
 
   $("bandeau-maquette").hidden = etat.maquette !== true;
   $("bouton-maquette").textContent = etat.maquette ? "Quitter la démo" : "Démonstration";
 
   const badge = $("etat-coffre");
-  badge.textContent = etat.joignable ? etat.libelleEtat : "agent injoignable";
+  $("etat-texte").textContent = etat.joignable ? etat.libelleEtat : "agent injoignable";
   badge.classList.toggle("ouvert", etat.etat === "Unlocked");
+  badge.classList.toggle("hors-ligne", !etat.joignable);
 
+  $("site-hote").textContent = etat.hote || etat.origine || "Page sans origine";
   $("origine").textContent = etat.origine ?? "origine indéterminée";
+  $("avatar-site").textContent = [...String(etat.hote || "?")][0] ?? "?";
 
   const erreur = $("erreur");
   if (etat.texteEchec) {
@@ -91,7 +157,7 @@ function afficherEtat(etat) {
     $("consigne-verrouille").textContent =
       etat.etat === "NoVault"
         ? "Aucun coffre n'existe sur cette machine. Créez-le depuis SidVault : cette extension n'en est pas capable et ne doit pas l'être."
-        : "Le coffre est verrouillé. SidVault peut ouvrir sa fenêtre de déverrouillage native.";
+        : "Le coffre est verrouillé.";
     $("bouton-deverrouiller").hidden = etat.etat === "NoVault";
   }
 
@@ -100,36 +166,65 @@ function afficherEtat(etat) {
   if (montrerCandidats) rendreCandidats(etat);
 }
 
+/* ------------------------------------------------------------------ *
+ * Liste des comptes, et recherche
+ * ------------------------------------------------------------------ */
+
+function correspond(entree, filtre) {
+  if (filtre === "") return true;
+  const meule = `${entree.title ?? ""} ${entree.username ?? ""} ${(entree.urls ?? []).join(" ")}`;
+  return meule.toLowerCase().includes(filtre);
+}
+
 function rendreCandidats(etat) {
+  const filtre = $("champ-recherche").value.trim().toLowerCase();
+  const toutes = etat.exactes ?? [];
+  const voisinesToutes = etat.voisines ?? [];
+  // La recherche n'apparaît que si elle sert : à partir de trois comptes.
+  $("recherche").hidden = toutes.length + voisinesToutes.length < 3;
+
+  const exactes = toutes.filter((e) => correspond(e, filtre));
   const liste = $("liste-candidats");
   liste.replaceChildren();
 
-  const exactes = etat.exactes ?? [];
   $("compte-candidats").textContent =
-    exactes.length === 1 ? "1 entrée pour cette origine" : `${exactes.length} entrées pour cette origine`;
+    filtre !== ""
+      ? `${exactes.length} sur ${toutes.length}`
+      : toutes.length === 1
+        ? "1 compte pour ce site"
+        : `${toutes.length} comptes pour ce site`;
 
   const sans = $("sans-candidat");
   if (exactes.length === 0) {
     sans.hidden = false;
-    sans.textContent = "Aucune entrée n'a cette origine exacte.";
+    $("sans-candidat-texte").textContent =
+      filtre !== "" ? "Aucun compte ne correspond à cette recherche." : "Aucun compte enregistré pour ce site.";
   } else {
     sans.hidden = true;
-    for (const entree of exactes) liste.append(elementCandidat(entree, etat));
+    exactes.forEach((entree, rang) => {
+      const element = elementCandidat(entree, etat);
+      element.style.animationDelay = `${Math.min(rang, 8) * 35}ms`;
+      liste.append(element);
+    });
   }
 
-  const voisines = etat.voisines ?? [];
+  const voisines = voisinesToutes.filter((e) => correspond(e, filtre));
   const bloc = $("voisines");
   bloc.hidden = voisines.length === 0;
   if (voisines.length > 0) {
     $("voisines-titre").textContent =
       voisines.length === 1
-        ? "1 entrée voisine, non proposée"
-        : `${voisines.length} entrées voisines, non proposées`;
+        ? "1 compte voisin, non proposé"
+        : `${voisines.length} comptes voisins, non proposés`;
     const listeV = $("liste-voisines");
     listeV.replaceChildren();
     for (const entree of voisines) listeV.append(elementVoisine(entree));
   }
 }
+
+$("champ-recherche").addEventListener("input", () => {
+  if (dernierEtat) rendreCandidats(dernierEtat);
+});
 
 function ligneTexte(entree) {
   const texte = document.createElement("div");
@@ -143,7 +238,7 @@ function ligneTexte(entree) {
   if (entree.has_totp) {
     const jeton = document.createElement("span");
     jeton.className = "jeton";
-    jeton.textContent = "TOTP";
+    jeton.textContent = "2FA";
     titre.append(jeton);
   }
 
@@ -158,19 +253,21 @@ function ligneTexte(entree) {
 function elementCandidat(entree, etat) {
   const li = document.createElement("li");
   li.className = "candidat";
-  li.append(ligneTexte(entree));
+
+  const ligne = document.createElement("div");
+  ligne.className = "candidat-ligne";
+  ligne.append(avatar(entree.title || entree.username), ligneTexte(entree));
 
   const actions = document.createElement("div");
   actions.className = "candidat-actions";
 
+  // Un remplissage n'a lieu que sur ce clic. Rien dans cette page ne remplit au
+  // chargement, ni au survol (docs/design.md §6.3).
+  const cible = etat.page?.ok === true;
   const remplir = document.createElement("button");
   remplir.type = "button";
   remplir.className = "primaire";
   remplir.textContent = "Remplir";
-
-  // Un remplissage n'a lieu que sur ce clic. Rien dans cette page ne remplit au
-  // chargement, ni au survol (docs/design.md §6.3).
-  const cible = etat.page?.ok === true;
   if (!cible) {
     remplir.disabled = true;
     remplir.title =
@@ -178,54 +275,36 @@ function elementCandidat(entree, etat) {
         ? "Le formulaire est dans un cadre d'origine tierce."
         : "Aucun champ d'identifiant ni de mot de passe trouvé sur cette page.";
   }
-
   remplir.addEventListener("click", async () => {
     remplir.disabled = true;
     const reponse = await demander("remplir", { tabId: onglet.id, url: onglet.url, id: entree.id });
     if (reponse?.ok) {
-      annoncer(texteDuRemplissage(reponse), "succes", 4000);
-      if (entree.has_totp && reponse.aCodeUnique) actions.append(boutonTotp(entree, actions));
+      annoncer(texteDuRemplissage(reponse));
       remplir.textContent = "Rempli";
     } else {
-      annoncer(reponse?.texte ?? "Le service de l'extension n'a pas répondu.", "echec");
+      annoncer(reponse?.texte ?? "Le service de l'extension n'a pas répondu.", "echec", 5000);
       remplir.disabled = false;
     }
   });
 
+  if (entree.has_totp) {
+    const deuxFacteurs = document.createElement("button");
+    deuxFacteurs.type = "button";
+    deuxFacteurs.className = "discret";
+    deuxFacteurs.textContent = "Code";
+    deuxFacteurs.title = "Afficher le code à usage unique";
+    deuxFacteurs.addEventListener("click", () => basculerCode(li, entree, cible, deuxFacteurs));
+    actions.append(deuxFacteurs);
+  }
   actions.append(remplir);
-  li.append(actions);
+  ligne.append(actions);
+  li.append(ligne);
   return li;
-}
-
-function boutonTotp(entree, actions) {
-  const b = document.createElement("button");
-  b.type = "button";
-  b.className = "discret";
-  b.textContent = "Code TOTP";
-  b.addEventListener("click", async () => {
-    b.disabled = true;
-    const reponse = await demander("codeTotp", { tabId: onglet.id, url: onglet.url, id: entree.id });
-    if (reponse?.ok) {
-      annoncer(
-        reponse.secondes === null
-          ? "Code posé dans le champ."
-          : `Code posé dans le champ, valable encore ${reponse.secondes} s.`,
-        "succes",
-        4000,
-      );
-      b.textContent = "Posé";
-    } else {
-      annoncer(reponse?.texte ?? "Le service de l'extension n'a pas répondu.", "echec");
-      b.disabled = false;
-    }
-    void actions;
-  });
-  return b;
 }
 
 function texteDuRemplissage(reponse) {
   if (reponse.mode === "deux-etapes") {
-    return "Identifiant rempli. Cette page ne demande le mot de passe qu'à l'étape suivante.";
+    return "Identifiant rempli. Le mot de passe viendra à l'étape suivante.";
   }
   if (reponse.mode === "nouveau-mot-de-passe") {
     return "Formulaire de nouveau mot de passe rempli.";
@@ -238,13 +317,215 @@ function texteDuRemplissage(reponse) {
 function elementVoisine(entree) {
   const li = document.createElement("li");
   li.className = "candidat";
-  li.append(ligneTexte(entree));
+  const ligne = document.createElement("div");
+  ligne.className = "candidat-ligne";
+  const texte = ligneTexte(entree);
   const origine = document.createElement("div");
   origine.className = "candidat-sous";
   origine.textContent = (entree.urls ?? [])[0] ?? "";
-  li.append(origine);
+  texte.append(origine);
+  ligne.append(avatar(entree.title || entree.username), texte);
+  li.append(ligne);
   return li;
 }
+
+/* ------------------------------------------------------------------ *
+ * Code à usage unique
+ * ------------------------------------------------------------------ */
+
+const PERIODE_TOTP = 30;
+const CIRCONFERENCE = 2 * Math.PI * 12;
+
+/** Ouvre ou ferme le bloc du code sous une ligne. */
+function basculerCode(li, entree, cible, bouton) {
+  const existant = li.querySelector(".code");
+  if (existant) {
+    existant.arreter?.();
+    existant.remove();
+    bouton.classList.remove("actif");
+    return;
+  }
+  bouton.classList.add("actif");
+  li.append(blocCode(entree, cible));
+}
+
+function blocCode(entree, cible) {
+  const bloc = document.createElement("div");
+  bloc.className = "code";
+
+  const anneau = document.createElementNS(SVG, "svg");
+  anneau.setAttribute("class", "code-anneau");
+  anneau.setAttribute("viewBox", "0 0 30 30");
+  const fond = document.createElementNS(SVG, "circle");
+  fond.setAttribute("class", "code-anneau-fond");
+  const reste = document.createElementNS(SVG, "circle");
+  reste.setAttribute("class", "code-anneau-reste");
+  for (const c of [fond, reste]) {
+    c.setAttribute("cx", "15");
+    c.setAttribute("cy", "15");
+    c.setAttribute("r", "12");
+  }
+  reste.setAttribute("stroke-dasharray", String(CIRCONFERENCE));
+  anneau.append(fond, reste);
+
+  const valeur = document.createElement("span");
+  valeur.className = "code-valeur";
+  valeur.textContent = "··· ···";
+
+  const actions = document.createElement("div");
+  actions.className = "code-actions";
+  const boutonCopier = document.createElement("button");
+  boutonCopier.type = "button";
+  boutonCopier.className = "discret";
+  boutonCopier.textContent = "Copier";
+  const boutonPoser = document.createElement("button");
+  boutonPoser.type = "button";
+  boutonPoser.className = "discret";
+  boutonPoser.textContent = "Remplir";
+  boutonPoser.disabled = !cible;
+  if (!cible) boutonPoser.title = "Aucun champ de code trouvé sur cette page.";
+  actions.append(boutonCopier, boutonPoser);
+
+  bloc.append(anneau, valeur, actions);
+
+  let code = "";
+  let restant = 0;
+  let minuterie = null;
+
+  const peindre = () => {
+    const fraction = Math.max(0, Math.min(1, restant / PERIODE_TOTP));
+    reste.setAttribute("stroke-dashoffset", String(CIRCONFERENCE * (1 - fraction)));
+    bloc.classList.toggle("urgent", restant <= 5);
+  };
+
+  const charger = async () => {
+    const reponse = await demander("lireCodeTotp", { tabId: onglet.id, url: onglet.url, id: entree.id });
+    if (!bloc.isConnected) return;
+    if (!reponse?.ok) {
+      valeur.textContent = "indisponible";
+      annoncer(reponse?.texte ?? "Le service de l'extension n'a pas répondu.", "echec", 5000);
+      bloc.arreter();
+      return;
+    }
+    code = reponse.code;
+    restant = reponse.secondes ?? PERIODE_TOTP;
+    // Lisible d'un coup d'œil : « 123 456 » plutôt que « 123456 ».
+    valeur.textContent = code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code;
+    peindre();
+  };
+
+  bloc.arreter = () => clearInterval(minuterie);
+  minuterie = setInterval(() => {
+    if (!bloc.isConnected) return bloc.arreter();
+    restant -= 1;
+    if (restant <= 0) {
+      void charger();
+      return;
+    }
+    peindre();
+  }, 1000);
+
+  boutonCopier.addEventListener("click", async () => {
+    if (code === "") return;
+    annoncer((await copier(code)) ? "Code copié." : "Copie refusée par le navigateur.", "succes");
+  });
+
+  boutonPoser.addEventListener("click", async () => {
+    boutonPoser.disabled = true;
+    const reponse = await demander("codeTotp", { tabId: onglet.id, url: onglet.url, id: entree.id });
+    if (reponse?.ok) {
+      annoncer("Code posé dans le champ.");
+    } else {
+      annoncer(reponse?.texte ?? "Le service de l'extension n'a pas répondu.", "echec", 5000);
+    }
+    boutonPoser.disabled = false;
+  });
+
+  void charger();
+  return bloc;
+}
+
+/* ------------------------------------------------------------------ *
+ * Générateur
+ * ------------------------------------------------------------------ */
+
+const generateur = globalThis.SidVaultGenerateurMotDePasse;
+const TAILLES = { minuscules: 26, majuscules: 26, chiffres: 10, symboles: 26 };
+
+function options() {
+  return {
+    longueur: Number($("longueur").value),
+    majuscules: $("opt-majuscules").checked,
+    minuscules: $("opt-minuscules").checked,
+    chiffres: $("opt-chiffres").checked,
+    symboles: $("opt-symboles").checked,
+    exclureAmbigus: $("opt-ambigus").checked,
+  };
+}
+
+/** Entropie approximative, en bits : longueur × log2(taille de l'alphabet). */
+function entropie(opts) {
+  const alphabet = Object.entries(TAILLES)
+    .filter(([cle]) => opts[cle])
+    .reduce((somme, [, taille]) => somme + taille, 0);
+  return alphabet > 1 ? Math.round(opts.longueur * Math.log2(alphabet)) : 0;
+}
+
+function peindreForce(bits) {
+  const [libelle, couleur] =
+    bits >= 100 ? ["Très fort", "--p-fort"] : bits >= 70 ? ["Fort", "--p-fort"] : bits >= 50 ? ["Moyen", "--p-moyen"] : ["Faible", "--p-faible"];
+  const remplissage = $("force-remplissage");
+  remplissage.style.width = `${Math.min(100, Math.round((bits / 128) * 100))}%`;
+  remplissage.style.backgroundColor = `var(${couleur})`;
+  $("force-texte").textContent = `${libelle} · ${bits} bits`;
+}
+
+/** Affiche le mot de passe, chiffres et symboles colorés pour se relire. */
+function peindreMotDePasse(mdp) {
+  const sortie = $("mdp-genere");
+  sortie.replaceChildren();
+  for (const c of mdp) {
+    if (/[0-9]/.test(c) || !/[A-Za-z]/.test(c)) {
+      const s = document.createElement("span");
+      s.className = /[0-9]/.test(c) ? "chiffre" : "symbole";
+      s.textContent = c;
+      sortie.append(s);
+    } else {
+      sortie.append(c);
+    }
+  }
+  sortie.classList.remove("neuf");
+  void sortie.offsetWidth;
+  sortie.classList.add("neuf");
+}
+
+let motDePasseCourant = "";
+
+function generer() {
+  const opts = options();
+  $("longueur-valeur").textContent = String(opts.longueur);
+  const mdp = generateur?.generer(opts) ?? null;
+  if (mdp === null) {
+    motDePasseCourant = "";
+    $("mdp-genere").textContent = "Choisis au moins un type de caractères.";
+    peindreForce(0);
+    $("bouton-copier-mdp").disabled = true;
+    return;
+  }
+  motDePasseCourant = mdp;
+  peindreMotDePasse(mdp);
+  peindreForce(entropie(opts));
+  $("bouton-copier-mdp").disabled = false;
+}
+
+for (const id of ["longueur", "opt-majuscules", "opt-minuscules", "opt-chiffres", "opt-symboles", "opt-ambigus"]) {
+  $(id).addEventListener("input", generer);
+}
+$("bouton-regenerer").addEventListener("click", generer);
+$("bouton-copier-mdp").addEventListener("click", async () => {
+  if (motDePasseCourant === "") return;
+  annoncer((await copier(motDePasseCourant)) ? "Mot de passe copié." : "Copie refusée par le navigateur.");
+});
 
 /* ------------------------------------------------------------------ *
  * Actions du pied
@@ -253,6 +534,7 @@ function elementVoisine(entree) {
 async function rafraichir() {
   const etat = await demander("etat", { tabId: onglet.id, url: onglet.url });
   if (etat === null) {
+    $("squelette").hidden = true;
     $("erreur").hidden = false;
     $("erreur").textContent = "Le service de l'extension n'a pas répondu.";
     return;
@@ -290,6 +572,7 @@ $("bouton-maquette").addEventListener("click", async () => {
 (async function demarrer() {
   onglet = await ongletActif();
   if (onglet === null) {
+    $("squelette").hidden = true;
     $("origine").textContent = "aucun onglet actif";
     return;
   }

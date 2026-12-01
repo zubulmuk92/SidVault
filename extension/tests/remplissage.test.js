@@ -471,6 +471,46 @@ describe("code à usage unique — le même chemin, pour la même raison", () =>
   });
 });
 
+describe("code à usage unique affiché dans la fenêtre", () => {
+  const lire = (navigateur, id, url = URL_ONGLET) =>
+    navigateur.fenetre({ sujet: "lireCodeTotp", tabId: 1, url, id });
+
+  it("rend le code et son délai à la fenêtre, sans rien envoyer aux cadres", async () => {
+    const navigateur = await prepare();
+    navigateur.ajouterCadre({ tabId: 1, frameId: 0, champs: champsDeConnexion() });
+    const envoisAvant = navigateur.sujetsEnvoyes().length;
+
+    const reponse = await lire(navigateur, ENTREES.avecTotp);
+    assert.equal(reponse.ok, true);
+    assert.match(reponse.code, /^[0-9]{6}$/);
+    assert.equal(typeof reponse.secondes, "number");
+    assert.deepEqual(Object.keys(reponse).sort(), ["code", "ok", "secondes"]);
+    // Le code va à la fenêtre et nulle part ailleurs : aucun cadre n'est sollicité.
+    assert.equal(navigateur.sujetsEnvoyes().length, envoisAvant);
+    assert.equal(navigateur.texteDesEnvois().includes(reponse.code), false);
+  });
+
+  it("refuse l'entrée d'un autre site que celui de l'onglet", async () => {
+    const navigateur = await prepare();
+    const reponse = await lire(navigateur, ENTREES.avecTotp, "https://malveillant.invalid/connexion");
+    assert.equal(reponse.ok, false);
+    assert.equal("code" in reponse, false);
+  });
+
+  it("refuse ce sujet à une page", async () => {
+    const navigateur = await prepare();
+    const cadre = navigateur.ajouterCadre({ tabId: 1, frameId: 0, champs: champsDeConnexion() });
+    const reponse = await navigateur.depuisLeCadre(cadre, {
+      sujet: "lireCodeTotp",
+      tabId: 1,
+      url: URL_ONGLET,
+      id: ENTREES.avecTotp,
+    });
+    assert.equal(reponse.ok, false);
+    assert.equal("code" in reponse, false);
+  });
+});
+
 describe("remplissage — ce que la fenêtre apprend", () => {
   it("apprend ce qui a été rempli, jamais ce qui a été écrit", async () => {
     const navigateur = await prepare();

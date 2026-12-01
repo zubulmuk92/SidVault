@@ -6,19 +6,28 @@
       Aucune balise ne pointe vers l'extérieur : pas de CDN, pas de police
       distante, pas d'image distante. La `content_security_policy` du manifeste
       l'interdit de toute façon (`default-src 'none'`, `connect-src 'none'`), et
-      c'est elle qui fait foi — ce commentaire ne fait que dire l'intention.
+      c'est elle qui fait foi : ce commentaire ne fait que dire l'intention.
 
       Ni style ni script en ligne : la politique n'autorise pas `unsafe-inline`,
-      donc la feuille de style et le script sont deux fichiers voisins.
+      donc la feuille de style et les scripts sont des fichiers voisins.
     -->
     <title>SidVault</title>
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
-    <header class="barre">
-      <img class="ecusson" src="../../icones/sidvault-48.png" alt="" width="22" height="22" />
-      <span class="marque">SidVault</span>
-      <span class="etat" id="etat-coffre">…</span>
+    <header class="entete">
+      <div class="entete-ligne">
+        <img class="ecusson" src="../../icones/sidvault-48.png" alt="" width="26" height="26" />
+        <span class="marque">SidVault</span>
+        <span class="etat" id="etat-coffre"><span class="etat-point"></span><span id="etat-texte">…</span></span>
+      </div>
+      <div class="site">
+        <span class="avatar avatar-site" id="avatar-site" aria-hidden="true">?</span>
+        <div class="site-texte">
+          <div class="site-hote" id="site-hote">…</div>
+          <div class="site-origine" id="origine">…</div>
+        </div>
+      </div>
     </header>
 
     <p class="bandeau-maquette" id="bandeau-maquette" hidden>
@@ -26,55 +35,117 @@
       entrées affichées sont inventées.
     </p>
 
-    <p class="origine" id="origine">…</p>
+    <nav class="onglets" role="tablist" aria-label="Sections">
+      <button type="button" role="tab" class="onglet actif" id="onglet-comptes" aria-selected="true" aria-controls="page-comptes">Comptes</button>
+      <button type="button" role="tab" class="onglet" id="onglet-generateur" aria-selected="false" aria-controls="page-generateur">Générateur</button>
+      <span class="onglet-curseur" aria-hidden="true"></span>
+    </nav>
 
-    <p class="erreur" id="erreur" hidden></p>
+    <main class="pages">
+      <section class="page" id="page-comptes" role="tabpanel" aria-labelledby="onglet-comptes">
+        <p class="erreur" id="erreur" hidden></p>
 
-    <!--
-      Écran verrouillé. Il ne comporte aucun champ, et n'en comportera jamais :
-      ni mot de passe maître, ni fichier-clé, ni clé de récupération ne traversent
-      un navigateur (docs/design.md §7.1). Le bouton demande à l'agent d'ouvrir sa
-      propre fenêtre native, par une requête qui ne porte aucun secret.
-    -->
-    <section class="volet" id="volet-verrouille" hidden>
-      <p class="consigne" id="consigne-verrouille"></p>
-      <button type="button" class="primaire" id="bouton-deverrouiller">Déverrouiller…</button>
-      <p class="aide">
-        La saisie a lieu dans la fenêtre native de SidVault, dans le processus qui
-        détient déjà la clé. Cette extension n'a aucun champ pour un mot de passe
-        maître.
-      </p>
-    </section>
+        <!-- Chargement : des lignes fantômes plutôt qu'une fenêtre vide. -->
+        <div class="squelette" id="squelette" aria-hidden="true">
+          <div class="squelette-ligne"></div>
+          <div class="squelette-ligne"></div>
+          <div class="squelette-ligne"></div>
+        </div>
 
-    <section class="volet" id="volet-candidats" hidden>
-      <p class="compte" id="compte-candidats"></p>
-      <ul class="liste" id="liste-candidats"></ul>
-      <p class="vide" id="sans-candidat" hidden></p>
+        <!--
+          Écran verrouillé. Il ne comporte aucun champ, et n'en comportera jamais :
+          ni mot de passe maître, ni fichier-clé, ni clé de récupération ne traversent
+          un navigateur (docs/design.md §7.1). Le bouton demande à l'agent d'ouvrir sa
+          propre fenêtre native, par une requête qui ne porte aucun secret.
+        -->
+        <section class="volet volet-verrouille" id="volet-verrouille" hidden>
+          <div class="cadenas" aria-hidden="true"><span class="cadenas-anse"></span><span class="cadenas-corps"></span></div>
+          <p class="consigne" id="consigne-verrouille"></p>
+          <button type="button" class="primaire large" id="bouton-deverrouiller">Déverrouiller</button>
+          <p class="aide">
+            La saisie a lieu dans la fenêtre native de SidVault (mot de passe ou
+            Windows Hello). Cette extension n'a aucun champ pour un mot de passe
+            maître.
+          </p>
+        </section>
+
+        <section class="volet" id="volet-candidats" hidden>
+          <label class="recherche" id="recherche" hidden>
+            <span class="recherche-loupe" aria-hidden="true"></span>
+            <input type="search" id="champ-recherche" placeholder="Rechercher un compte" autocomplete="off" spellcheck="false" />
+          </label>
+          <p class="compte" id="compte-candidats"></p>
+          <ul class="liste" id="liste-candidats"></ul>
+          <div class="vide" id="sans-candidat" hidden>
+            <span class="vide-icone" aria-hidden="true"></span>
+            <span id="sans-candidat-texte"></span>
+          </div>
+
+          <!--
+            Entrées que l'agent a renvoyées pour cette origine sans qu'elles lui
+            correspondent exactement. Elles ne sont pas proposées au remplissage et ne
+            sont pas jetées en silence : voir le commentaire de `correspondExactement`
+            dans `src/commun/origine.js`.
+          -->
+          <details class="voisines" id="voisines" hidden>
+            <summary id="voisines-titre"></summary>
+            <ul class="liste sobre" id="liste-voisines"></ul>
+            <p class="aide">
+              Origine différente de celle de cette page. SidVault ne les propose pas
+              au remplissage.
+            </p>
+          </details>
+        </section>
+      </section>
 
       <!--
-        Entrées que l'agent a renvoyées pour cette origine sans qu'elles lui
-        correspondent exactement. Elles ne sont pas proposées au remplissage et ne
-        sont pas jetées en silence : voir le commentaire de `correspondExactement`
-        dans `src/commun/origine.js`.
+        Générateur. Entièrement local : le tirage vient de `crypto.getRandomValues`
+        (`../contenu/generateur-mdp.js`, le même que la suggestion dans les pages),
+        rien n'est envoyé à l'agent ni enregistré dans le coffre.
       -->
-      <details class="voisines" id="voisines" hidden>
-        <summary id="voisines-titre"></summary>
-        <ul class="liste sobre" id="liste-voisines"></ul>
+      <section class="page" id="page-generateur" role="tabpanel" aria-labelledby="onglet-generateur" hidden>
+        <div class="mdp-carte">
+          <output class="mdp" id="mdp-genere" aria-live="polite"></output>
+          <div class="force">
+            <div class="force-barre"><span class="force-remplissage" id="force-remplissage"></span></div>
+            <span class="force-texte" id="force-texte"></span>
+          </div>
+        </div>
+
+        <div class="reglage">
+          <label for="longueur">Longueur</label>
+          <span class="reglage-valeur" id="longueur-valeur">20</span>
+        </div>
+        <input type="range" id="longueur" min="8" max="64" value="20" />
+
+        <div class="bascules">
+          <label class="bascule"><input type="checkbox" id="opt-majuscules" checked /><span>A-Z</span></label>
+          <label class="bascule"><input type="checkbox" id="opt-minuscules" checked /><span>a-z</span></label>
+          <label class="bascule"><input type="checkbox" id="opt-chiffres" checked /><span>0-9</span></label>
+          <label class="bascule"><input type="checkbox" id="opt-symboles" checked /><span>!@#</span></label>
+        </div>
+        <label class="case"><input type="checkbox" id="opt-ambigus" /><span>Exclure les caractères ambigus (0 O l 1 I)</span></label>
+
+        <div class="generateur-actions">
+          <button type="button" class="secondaire" id="bouton-regenerer">Régénérer</button>
+          <button type="button" class="primaire" id="bouton-copier-mdp">Copier</button>
+        </div>
         <p class="aide">
-          Origine différente de celle de cette page. SidVault ne les propose pas
-          au remplissage.
+          Rien n'est enregistré. Pour l'enregistrer, utilise-le sur le site :
+          SidVault propose de l'ajouter au coffre après la connexion.
         </p>
-      </details>
-    </section>
+      </section>
+    </main>
 
     <footer class="pied">
-      <button type="button" class="discret" id="bouton-bureau">Fenêtre SidVault…</button>
-      <button type="button" class="discret" id="bouton-recharger">Actualiser</button>
-      <button type="button" class="discret espace" id="bouton-maquette">Démonstration</button>
+      <button type="button" class="pied-bouton" id="bouton-bureau" title="Ouvrir la fenêtre SidVault">Ouvrir SidVault</button>
+      <button type="button" class="pied-bouton" id="bouton-recharger" title="Actualiser">Actualiser</button>
+      <button type="button" class="pied-bouton espace" id="bouton-maquette">Démonstration</button>
     </footer>
 
-    <div class="messages" id="messages"></div>
+    <div class="messages" id="messages" aria-live="polite"></div>
 
+    <script src="../contenu/generateur-mdp.js"></script>
     <script type="module" src="popup.js"></script>
   </body>
 </html>
