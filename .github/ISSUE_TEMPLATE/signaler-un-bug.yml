@@ -1,0 +1,54 @@
+name: Signaler un bogue
+description: Quelque chose ne marche pas comme prévu.
+labels: ["bogue"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Une faille de sécurité ne se signale pas ici** : utilisez le lien « Signaler une faille de sécurité ».
+        N'écrivez jamais un mot de passe, une clé de récupération ou le contenu de votre coffre dans une issue.
+  - type: dropdown
+    id: composant
+    attributes:
+      label: Composant
+      options:
+        - Fenêtre de bureau (sidvault-ui)
+        - Extension navigateur
+        - Agent (sidvault-agent)
+        - Ligne de commande (sidvault)
+        - Relais (sidvault-proxy)
+        - Installation
+        - Je ne sais pas
+    validations:
+      required: true
+  - type: textarea
+    id: constat
+    attributes:
+      label: Ce qui se passe
+      description: Ce que vous voyez, avec le message d'erreur exact s'il y en a un.
+    validations:
+      required: true
+  - type: textarea
+    id: attendu
+    attributes:
+      label: Ce que vous attendiez
+    validations:
+      required: true
+  - type: textarea
+    id: etapes
+    attributes:
+      label: Pour reproduire
+      placeholder: |
+        1. Ouvrir…
+        2. Cliquer sur…
+        3. …
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "`sidvault --version`, ou le hachage du commit si vous avez compilé vous-même."
+  - type: input
+    id: environnement
+    attributes:
+      label: Windows et navigateur
+      placeholder: Windows 11 24H2, Opera 120

@@ -1,13 +1,58 @@
 <p align="center">
-  <img src="logo.png" alt="SidVault" width="220">
+  <img src="logo.png" alt="SidVault" width="200">
 </p>
 
-# SidVault
+<h1 align="center">SidVault</h1>
+
+<p align="center">
+  <strong>Gestionnaire de mots de passe local pour Windows.</strong><br>
+  Un coffre chiffré sur votre disque, sans serveur, sans compte, sans nuage.
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="Licence GPL-3.0" src="https://img.shields.io/badge/licence-GPL--3.0-0d7a5f"></a>
+  <img alt="Windows 10 et 11" src="https://img.shields.io/badge/plateforme-Windows%2010%20%7C%2011-2f6f8f">
+  <img alt="Rust 1.97" src="https://img.shields.io/badge/Rust-1.97-a85a2e">
+  <img alt="En développement" src="https://img.shields.io/badge/%C3%A9tat-en%20d%C3%A9veloppement-a24f6a">
+  <a href="https://zubulmuk92.github.io/SidVault/"><img alt="Site" src="https://img.shields.io/badge/site-zubulmuk92.github.io-4f5fb0"></a>
+</p>
+
+<p align="center">
+  <img src="docs/captures/application.png" alt="La fenêtre de bureau de SidVault : liste des comptes, fiche avec code à usage unique" width="640">
+  &nbsp;
+  <img src="docs/captures/extension.png" alt="L'extension navigateur : comptes du site ouvert et code à usage unique" width="200">
+</p>
 
 Gestionnaire de mots de passe local pour Windows. Le coffre est un fichier
 unique sur votre disque, chiffré de bout en bout. Aucun serveur, aucun compte,
 et aucun code de ce projet n'ouvre de connexion réseau — avec une réserve sur
 la fenêtre graphique, énoncée plus bas.
+
+**En bref**
+
+- **Chiffrement sérieux** : XChaCha20-Poly1305, clé dérivée par Argon2id,
+  mot de passe maître et fichier-clé, format documenté et relisible sans ce
+  logiciel.
+- **Tout reste sur la machine** : un fichier, des sauvegardes horodatées, une
+  restauration en deux clics depuis l'application.
+- **Windows Hello** : déverrouillage par empreinte, visage ou PIN, le mot de
+  passe restant toujours accepté.
+- **Extension pour Chrome, Edge et Opera** : remplissage sur geste explicite
+  uniquement, origine vérifiée à l'exact, codes à usage unique, générateur,
+  connexions en deux étapes.
+- **Aucun secret dans un moteur de rendu web** : le mot de passe maître se
+  tape dans une fenêtre native de l'agent, jamais dans la page.
+- **Libre** : GPL-3.0, sans télémétrie, sans compte.
+
+**Sommaire** :
+[Pourquoi](#pourquoi) ·
+[Ce qui fonctionne](#ce-qui-fonctionne-aujourdhui) ·
+[Conception cryptographique](#conception-cryptographique) ·
+[Modèle de menace](#ce-contre-quoi-sidvault-protège--et-ce-quil-ne-peut-pas-faire) ·
+[Installer](#installer) ·
+[Utiliser](#utiliser) ·
+[Contribuer](#contribuer) ·
+[Licence](#licence)
 
 > ### État : en développement, pas encore audité
 >
@@ -82,8 +127,21 @@ destruction.
 Et une **fenêtre de bureau**, `sidvault-ui` : liste filtrable, révélation d'un
 mot de passe sur clic explicite, code TOTP en direct avec son décompte,
 création, édition et suppression, génération de mots de passe et de phrases de
-passe, verrouillage immédiat. Elle revient d'elle-même à l'écran verrouillé
-quand l'agent se verrouille, en effaçant ce qui était affiché.
+passe, verrouillage immédiat, restauration d'une sauvegarde du coffre. Elle
+revient d'elle-même à l'écran verrouillé quand l'agent se verrouille, en
+effaçant ce qui était affiché.
+
+La restauration est accessible depuis les Paramètres **et** depuis l'écran
+d'accueil, puisqu'un coffre qui ne s'ouvre plus est justement le cas où on en a
+besoin. Elle se confirme dans une boîte de dialogue Windows native, que la page
+ne peut pas valider à votre place, verrouille l'agent avant d'écrire, et met le
+coffre remplacé de côté : une restauration se défait par une autre.
+
+Le déverrouillage par **Windows Hello** (empreinte, visage ou PIN) s'active
+depuis les Paramètres. Le mot de passe maître reste toujours accepté, et
+redevient obligatoire sept jours après le dernier déverrouillage par mot de
+passe. Quiconque connaît votre PIN Windows peut alors ouvrir le coffre sur cette
+machine : c'est le prix de la commodité, et la fenêtre le dit.
 
 Elle ne comporte **aucun champ de mot de passe maître**, par construction :
 elle s'appuie sur WebView2, et rien qui lie un moteur de rendu web n'a le droit
@@ -125,7 +183,11 @@ l'Explorateur, qui emporte sinon toutes les icônes de la zone de notification.
 Et une **extension pour Chrome, Edge et Opera**, avec son relais `sidvault-proxy` :
 liste des entrées correspondant à l'onglet, remplissage sur geste explicite
 seulement, et proposition d'enregistrer un identifiant à la soumission d'un
-formulaire.
+formulaire. Sa fenêtre affiche aussi le **code à usage unique** d'un compte avec
+son compte à rebours, propose un **générateur** de mots de passe local et une
+**recherche**. Dans les pages, une icône ancrée au champ suit les **connexions
+en deux étapes** (Google, Microsoft) et retient le compte choisi à la première
+étape.
 
 Elle ne demande que **deux** permissions au sens du manifeste —
 `nativeMessaging` et `activeTab` — mais déclare aussi un script de contenu
@@ -145,7 +207,6 @@ site que vous voyez.
 
 ## Ce qui n'est pas encore livré
 
-- **Windows Hello / TPM** pour déverrouiller sans retaper le mot de passe
 - **Le changement de mot de passe et le renouvellement du kit depuis la fenêtre
   ou l'extension** : les deux existent, mais en ligne de commande seulement.
   Changer le mot de passe maître exige de le détenir, ce qu'aucune surface
@@ -256,9 +317,9 @@ précisément celui où ces copies peuvent être la seule version intacte.
 
 ### Depuis une release
 
-[Dernière release](https://github.com/zubulmuk92/SidVault/releases/latest) —
-téléchargez `SidVault-<version>-installeur.exe` et lancez-le. Aucune
-compilation requise.
+**Aucune release n'est publiée pour l'instant** : installez depuis les sources,
+ci-dessous. Quand une release existera, elle portera un
+`SidVault-<version>-installeur.exe` à lancer, sans compilation.
 
 Windows affichera **« Éditeur inconnu »** : l'installeur n'est pas signé, et
 ne le sera pas — la confiance repose sur le fait qu'il est construit
@@ -409,6 +470,16 @@ sidvault import --format bitwarden export.json
 
 Le fichier d'export contient tous vos mots de passe en clair. Supprimez-le
 une fois l'import vérifié.
+
+## Contribuer
+
+Les contributions sont bienvenues : correctifs, tests, relecture de sécurité,
+documentation. Le guide est dans [`CONTRIBUTING.md`](CONTRIBUTING.md) :
+conventions du code, vérification avant de pousser, et les règles de sécurité
+qu'aucune contribution ne doit affaiblir.
+
+Une faille de sécurité ne se signale **pas** par une issue publique : voir
+[`SECURITY.md`](SECURITY.md).
 
 ## Licence
 
