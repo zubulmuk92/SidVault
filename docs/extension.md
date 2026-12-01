@@ -1009,6 +1009,34 @@ mot de passe saisi à celui du coffre, donc de lire celui du coffre, donc
 reconnaître une mise à jour sans effet. Aujourd'hui la question ne se pose pas :
 l'extension n'écrit jamais sur une entrée existante.
 
+**Ce silence n'est pas implémenté, et c'est un choix de sécurité, pas un
+oubli.** Trois façons de l'obtenir ont été examinées et écartées :
+
+- **Lire le mot de passe par `FillCredential` et comparer dans le service
+  worker** (essayé, puis écarté). Le résultat se voit depuis la page : l'hôte de
+  l'invite vit dans `document.body`, et sa présence dit « mot de passe
+  différent », son absence « mot de passe juste ». Un script hostile sur la
+  même origine (une XSS) soumet un formulaire avec l'identifiant de
+  l'utilisateur et une supposition, puis regarde : l'extension devient un
+  oracle sur le mot de passe enregistré, sans aucun geste de l'utilisateur. Le
+  mot de passe serait en outre servi sans clic (§6.3), et le journal de
+  l'agent noterait « servi » pour des remplissages qui n'ont pas eu lieu ;
+- **Comparer dans l'agent** par une requête dédiée. Elle déplacerait l'oracle
+  sans le fermer : tout client de classe `Browser` pourrait interroger « ce mot
+  de passe est-il le bon ? », et la page verrait toujours la différence si le
+  verdict pilote l'invite ;
+- **Se taire pour toute entrée connue**, quel que soit le mot de passe. La page
+  verrait alors une invite pour un identifiant inconnu et rien pour un
+  identifiant connu : un oracle sur les comptes présents dans le coffre.
+
+Le comportement retenu affiche la même invite informative que le mot de passe
+saisi soit identique ou non : ce que la page observe ne dépend jamais du
+coffre. Le seul coût est une invite superflue quand l'utilisateur retape à la
+main un mot de passe déjà enregistré ; un remplissage par SidVault, lui, n'en
+produit pas. Une version acceptable devra garder le verdict **hors de la
+page** (pastille de l'icône, fenêtre de l'extension) et le faire rendre par
+l'agent avec un journal et une limite d'essais qui lui soient propres.
+
 La décision création / entrée connue est **reprise au moment de l'écriture**, sur
 les entrées telles qu'elles sont alors. S'en tenir à la décision calculée au
 moment de l'invite laisserait une fenêtre pendant laquelle un enregistrement fait
