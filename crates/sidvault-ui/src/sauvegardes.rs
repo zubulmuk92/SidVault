@@ -111,6 +111,80 @@ pub fn restaurer(nom: &str) -> Result<(), UiError> {
     }
 }
 
+/// Un fichier de conflit, tel que `sidvault lister-conflits --json` le
+/// décrit : des changements que l'agent n'a pas pu écrire parce qu'un autre
+/// programme avait modifié le coffre entre-temps
+/// (`crates/sidvault-cli/src/commands/conflicts.rs`). Aucun secret.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct Conflit {
+    /// Nom exact du fichier, à côté du coffre.
+    pub nom_fichier: String,
+    /// `AAAAMMJJThhmmssZ`, moment où l'agent a refusé d'écraser.
+    pub horodatage: String,
+    /// Génération inscrite dans le fichier, `None` s'il ne se lit pas.
+    pub generation: Option<u32>,
+    /// Taille du fichier en octets.
+    pub taille_octets: u64,
+}
+
+/// Un nom de fichier de conflit plausible. Le CLI revalide le motif exact.
+pub fn nom_de_conflit_plausible(nom: &str) -> bool {
+    nom.starts_with("vault.svault.conflict-")
+        && nom.len() == "vault.svault.conflict-".len() + 16
+        && nom
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+}
+
+/// Les fichiers de conflit, du plus récent au plus ancien.
+pub fn lister_conflits() -> Result<Vec<Conflit>, UiError> {
+    let sortie = std::process::Command::new(sidvault_exe()?)
+        .args(["lister-conflits", "--json"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| UiError::Sauvegarde(format!("sidvault.exe n'a pas pu être lancé : {e}")))?;
+    if !sortie.status.success() {
+        return Err(UiError::Sauvegarde(
+            "sidvault.exe n'a pas pu lister les conflits".to_owned(),
+        ));
+    }
+    serde_json::from_slice(&sortie.stdout).map_err(|_| {
+        UiError::Sauvegarde(
+            "la liste des conflits rendue par sidvault.exe est illisible".to_owned(),
+        )
+    })
+}
+
+/// Applique (`appliquer = true`) ou écarte un fichier de conflit. L'appelant
+/// a déjà obtenu la confirmation et, pour une application, verrouillé l'agent.
+pub fn resoudre_conflit(nom: &str, appliquer: bool) -> Result<(), UiError> {
+    if !nom_de_conflit_plausible(nom) {
+        return Err(UiError::Sauvegarde(
+            "nom de fichier de conflit invalide".to_owned(),
+        ));
+    }
+    let commande = if appliquer {
+        "appliquer-conflit"
+    } else {
+        "ecarter-conflit"
+    };
+    let statut = std::process::Command::new(sidvault_exe()?)
+        .args([commande, nom, "--oui"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map_err(|e| UiError::Sauvegarde(format!("sidvault.exe n'a pas pu être lancé : {e}")))?;
+    if statut.success() {
+        Ok(())
+    } else {
+        Err(UiError::Sauvegarde(if appliquer {
+            "le conflit n'a pas pu être appliqué : le coffre courant n'a pas été remplacé"
+                .to_owned()
+        } else {
+            "le fichier de conflit n'a pas pu être rangé".to_owned()
+        }))
+    }
+}
+
 /// « 20261201T101500Z » → « 01/12/2026 à 10:15 UTC », pour la boîte de
 /// confirmation. Rend le texte brut s'il n'a pas la forme attendue.
 pub fn date_lisible(horodatage: &str) -> String {
@@ -170,6 +244,22 @@ mod tests {
             "vault-1.keyfile",
         ] {
             assert!(!nom_plausible(mauvais), "{mauvais}");
+        }
+    }
+
+    #[test]
+    fn reconnait_un_nom_de_conflit_et_refuse_le_reste() {
+        assert!(nom_de_conflit_plausible(
+            "vault.svault.conflict-20261201T080000Z"
+        ));
+        for mauvais in [
+            "vault.svault.conflict-",
+            "vault.svault.conflict-20261201T080000Z.bak",
+            "..\\vault.svault.conflict-20261201T08000Z",
+            "vault.svault.conflict-2026120/T080000Z",
+            "vault-20261201T080000Z-g3.svault",
+        ] {
+            assert!(!nom_de_conflit_plausible(mauvais), "{mauvais}");
         }
     }
 

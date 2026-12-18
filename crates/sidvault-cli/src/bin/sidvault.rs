@@ -253,6 +253,35 @@ enum Commande {
         #[arg(long = "remplacer")]
         remplacer: bool,
     },
+    /// Liste les fichiers de conflit du coffre : des changements que l'agent
+    /// n'a pas pu écrire parce qu'un autre programme avait modifié le coffre
+    /// entre-temps. Jamais un secret.
+    #[command(name = "lister-conflits")]
+    ListerConflits {
+        /// Sortie JSON, pour la fenêtre `sidvault-ui`.
+        #[arg(long = "json")]
+        json: bool,
+    },
+    /// Fait d'un fichier de conflit le coffre courant, après avoir sauvegardé
+    /// le coffre actuel. Ne demande aucun facteur de déverrouillage.
+    #[command(name = "appliquer-conflit")]
+    AppliquerConflit {
+        /// Nom exact du fichier, tel que rendu par « lister-conflits ».
+        nom: String,
+        /// Ne pas demander confirmation.
+        #[arg(long = "oui")]
+        oui: bool,
+    },
+    /// Garde le coffre actuel et range le fichier de conflit dans les
+    /// sauvegardes, sans le supprimer.
+    #[command(name = "ecarter-conflit")]
+    EcarterConflit {
+        /// Nom exact du fichier, tel que rendu par « lister-conflits ».
+        nom: String,
+        /// Ne pas demander confirmation.
+        #[arg(long = "oui")]
+        oui: bool,
+    },
     /// Restaure une sauvegarde comme coffre courant, après avoir sauvegardé
     /// le fichier courant. Ne demande aucun facteur de déverrouillage : elle
     /// remplace un fichier chiffré par un autre, jamais moins inexploitable
@@ -534,6 +563,9 @@ fn run(cli: Cli) -> Result<(), CliError> {
         Commande::RenouvelerCleDeRecuperation => run_renouveler_cle_de_recuperation(&contexte),
         Commande::ReinitialiserMotDePasse => run_reinitialiser_mot_de_passe(&contexte),
         Commande::ListerSauvegardes { json } => run_lister_sauvegardes(&contexte, json),
+        Commande::ListerConflits { json } => run_lister_conflits(&contexte, json),
+        Commande::AppliquerConflit { nom, oui } => run_appliquer_conflit(&contexte, &nom, oui),
+        Commande::EcarterConflit { nom, oui } => run_ecarter_conflit(&contexte, &nom, oui),
         Commande::RestaurerSauvegarde { nom, oui } => {
             run_restaurer_sauvegarde(&contexte, &nom, oui)
         }
@@ -1303,6 +1335,80 @@ fn run_lister_sauvegardes(contexte: &Contexte, json: bool) -> Result<(), CliErro
     }
     println!();
     println!("Pour en restaurer une : sidvault restaurer-sauvegarde <nom>");
+    Ok(())
+}
+
+/// `sidvault lister-conflits` — les fichiers de conflit du coffre, du plus
+/// récent au plus ancien. **Toujours en mode direct**, comme les sauvegardes :
+/// des fichiers, jamais un secret (`sidvault_cli::commands::conflicts`).
+fn run_lister_conflits(contexte: &Contexte, json: bool) -> Result<(), CliError> {
+    let liste = commands::conflicts::lister_conflits(&contexte.paths)?;
+    if json {
+        let texte = serde_json::to_string(&liste).map_err(|e| CliError::Io(e.to_string()))?;
+        println!("{texte}");
+        return Ok(());
+    }
+    if liste.is_empty() {
+        println!("Aucun fichier de conflit : tous les changements ont été écrits.");
+        return Ok(());
+    }
+    println!(
+        "{} fichier(s) de conflit, du plus récent au plus ancien :",
+        liste.len()
+    );
+    println!();
+    for info in &liste {
+        let generation = info
+            .generation
+            .map_or_else(|| "illisible".to_owned(), |g| format!("génération {g}"));
+        println!("  {}  {}", info.nom_fichier, generation);
+    }
+    println!();
+    println!("Pour l'appliquer : sidvault appliquer-conflit <nom>");
+    println!("Pour garder le coffre actuel : sidvault ecarter-conflit <nom>");
+    Ok(())
+}
+
+/// `sidvault appliquer-conflit` — voir `sidvault_cli::commands::conflicts`.
+fn run_appliquer_conflit(contexte: &Contexte, nom: &str, oui: bool) -> Result<(), CliError> {
+    println!("Application de {nom} comme coffre courant.");
+    println!(
+        "Le coffre actuel sera d'abord sauvegardé dans {}.",
+        contexte.paths.backups_dir().display()
+    );
+    let confirme = oui
+        || terminal::read_yes_no(
+            "Continuer ? Les changements faits dans le coffre actuel depuis ce conflit ne seront plus dans le coffre.",
+            false,
+        )?;
+    if !confirme {
+        println!("Rien n'a été écrit.");
+        return Ok(());
+    }
+    let rapport = commands::conflicts::appliquer_conflit(&contexte.paths, nom)?;
+    println!();
+    println!("Coffre remplacé par {nom}.");
+    annoncer_la_sauvegarde(&rapport, &contexte.paths);
+    println!(
+        "Si un agent SidVault tourne, verrouillez-le : il relira le fichier au prochain \
+         déverrouillage."
+    );
+    Ok(())
+}
+
+/// `sidvault ecarter-conflit` — voir `sidvault_cli::commands::conflicts`.
+fn run_ecarter_conflit(contexte: &Contexte, nom: &str, oui: bool) -> Result<(), CliError> {
+    let confirme = oui
+        || terminal::read_yes_no(
+            "Garder le coffre actuel et ranger ce fichier de conflit dans les sauvegardes ?",
+            false,
+        )?;
+    if !confirme {
+        println!("Rien n'a été déplacé.");
+        return Ok(());
+    }
+    let destination = commands::conflicts::ecarter_conflit(&contexte.paths, nom)?;
+    println!("Fichier de conflit rangé : {}", destination.display());
     Ok(())
 }
 

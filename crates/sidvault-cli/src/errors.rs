@@ -104,6 +104,9 @@ pub enum CliError {
     /// d'une sauvegarde — y compris toute forme qui tenterait de sortir de ce
     /// répertoire.
     BackupNotFound(String),
+    /// Le nom donné à `appliquer-conflit` ou `ecarter-conflit` ne désigne
+    /// aucun fichier de conflit de ce coffre, ou ne suit pas le motif exact.
+    ConflitIntrouvable(String),
     /// L'argument de « declarer-extension » n'est pas un identifiant
     /// d'extension Chromium.
     IdentifiantExtensionInvalide,
@@ -267,6 +270,11 @@ impl fmt::Display for CliError {
                  opération."
             ),
             Self::AgentBusiness(message) => write!(f, "l'agent SidVault a refusé : {message}"),
+            Self::ConflitIntrouvable(nom) => write!(
+                f,
+                "« {nom} » ne correspond à aucun fichier de conflit de ce coffre. Utilisez « \
+                 sidvault lister-conflits » pour voir les noms exacts."
+            ),
             Self::BackupNotFound(nom) => write!(
                 f,
                 "« {nom} » ne correspond à aucune sauvegarde de ce coffre. Utilisez « sidvault \
@@ -341,7 +349,7 @@ impl CliError {
             | Self::RecoveryKitUnbuildable
             | Self::AgentBusiness(_)
             | Self::ManifesteHoteNatif { .. } => 1,
-            Self::BackupNotFound(_) => 11,
+            Self::BackupNotFound(_) | Self::ConflitIntrouvable(_) => 11,
             // Ne rejoint aucun groupe existant : contrairement aux erreurs
             // ci-dessus, ce n'est ni une saisie invalide, ni un fichier
             // illisible — c'est un préalable manquant, que l'utilisateur lève

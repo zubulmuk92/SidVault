@@ -649,6 +649,99 @@ pub fn restaurer_sauvegarde(
     })
 }
 
+/// Fichiers de conflit du coffre. Comme les sauvegardes, ne parle pas à
+/// l'agent : voir `crate::sauvegardes`.
+#[tauri::command(async)]
+pub fn lister_conflits() -> Result<Vec<crate::sauvegardes::Conflit>, UiError> {
+    crate::sauvegardes::lister_conflits()
+}
+
+/// Applique ou écarte un fichier de conflit, avec les protections de
+/// [`restaurer_sauvegarde`] : confirmation native que la page ne peut pas
+/// valider, et, pour une application, verrouillage de l'agent avant
+/// l'écriture.
+#[tauri::command(async)]
+pub fn resoudre_conflit(
+    app: tauri::AppHandle,
+    etat: State<'_, Etat>,
+    nom: String,
+    appliquer: bool,
+) -> Result<IssueRestauration, UiError> {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+    if !crate::sauvegardes::nom_de_conflit_plausible(&nom) {
+        return Err(UiError::Sauvegarde(
+            "nom de fichier de conflit invalide".to_owned(),
+        ));
+    }
+    let date = crate::sauvegardes::lister_conflits()?
+        .into_iter()
+        .find(|c| c.nom_fichier == nom)
+        .map(|c| crate::sauvegardes::date_lisible(&c.horodatage))
+        .ok_or_else(|| UiError::Sauvegarde("ce fichier de conflit n'existe plus".to_owned()))?;
+
+    let (titre, texte, bouton) = if appliquer {
+        (
+            "Appliquer les changements en attente",
+            format!(
+                "Remplacer le coffre actuel par la version restée en attente le {date} ?\n\n\
+                 Les changements faits dans le coffre actuel depuis ne seront plus dans le \
+                 coffre. Le coffre actuel est d'abord mis de côté dans les sauvegardes.\n\n\
+                 Le coffre sera verrouillé."
+            ),
+            "Appliquer",
+        )
+    } else {
+        (
+            "Garder le coffre actuel",
+            format!(
+                "Garder le coffre actuel et ranger la version restée en attente le {date} dans \
+                 les sauvegardes ?\n\nRien n'est supprimé : le fichier reste dans le dossier des \
+                 sauvegardes."
+            ),
+            "Garder le coffre actuel",
+        )
+    };
+    let confirme = app
+        .dialog()
+        .message(texte)
+        .title(titre)
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            bouton.to_owned(),
+            "Annuler".to_owned(),
+        ))
+        .blocking_show();
+    if !confirme {
+        return Ok(IssueRestauration {
+            restauree: false,
+            message: "Rien n'a été modifié.".to_owned(),
+        });
+    }
+
+    if appliquer {
+        match etat.liaison().lock() {
+            Ok(())
+            | Err(UiError::AgentAbsent)
+            | Err(UiError::Coffre(sidvault_proto::response::ErrorKind::VaultLocked))
+            | Err(UiError::Coffre(sidvault_proto::response::ErrorKind::NoVault)) => {}
+            Err(autre) => return Err(autre),
+        }
+        etat.clipboard.flush_now();
+    }
+
+    crate::sauvegardes::resoudre_conflit(&nom, appliquer)?;
+    Ok(IssueRestauration {
+        restauree: appliquer,
+        message: if appliquer {
+            "Changements appliqués. Déverrouillez le coffre pour les retrouver.".to_owned()
+        } else {
+            "Coffre actuel conservé. La version en attente est rangée dans les sauvegardes."
+                .to_owned()
+        },
+    })
+}
+
 /// Portefeuilles crypto du coffre. **Jamais la phrase mnémonique** : voir
 /// `crate::vue::WalletRow`.
 #[tauri::command(async)]

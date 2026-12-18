@@ -859,8 +859,82 @@ function dateDeSauvegarde(horodatage) {
   return date.toLocaleString("fr-FR", { dateStyle: "long", timeStyle: "short" });
 }
 
+/** Une ligne de la liste des conflits, avec ses deux issues. */
+function ligneConflit(conflit) {
+  const item = document.createElement("li");
+  item.className = "sauvegarde conflit";
+  item.append(icone("dossier", 18));
+
+  const texte = document.createElement("div");
+  texte.className = "sauvegarde-texte";
+  const date = document.createElement("div");
+  date.className = "sauvegarde-date";
+  date.textContent = `En attente depuis le ${dateDeSauvegarde(conflit.horodatage)}`;
+  const detail = document.createElement("div");
+  detail.className = "sauvegarde-detail";
+  detail.textContent =
+    conflit.generation === null
+      ? "Fichier illisible : il ne peut pas être appliqué"
+      : `Génération ${conflit.generation}`;
+  texte.append(date, detail);
+
+  const garder = document.createElement("button");
+  garder.type = "button";
+  garder.className = "discret";
+  habiller(garder, "verifie", "Garder l'actuel");
+  garder.addEventListener("click", () => resoudreConflit(conflit.nom_fichier, false, garder));
+
+  item.append(texte, garder);
+  if (conflit.generation !== null) {
+    const appliquer = document.createElement("button");
+    appliquer.type = "button";
+    appliquer.className = "secondaire";
+    habiller(appliquer, "actualiser", "Appliquer…");
+    appliquer.addEventListener("click", () => resoudreConflit(conflit.nom_fichier, true, appliquer));
+    item.append(appliquer);
+  }
+  return item;
+}
+
+async function resoudreConflit(nom, appliquer, bouton) {
+  bouton.disabled = true;
+  const issue = await appeler("resoudre_conflit", { nom, appliquer });
+  bouton.disabled = false;
+  if (issue === undefined) return;
+  annoncer(issue.message, issue.restauree || !appliquer ? "succes" : "", 9000);
+  if (issue.restauree) {
+    $("voile-sauvegardes").hidden = true;
+    oublierLesSecrets();
+    fermerParametres();
+    await rafraichirEtat();
+    return;
+  }
+  await ouvrirSauvegardes();
+}
+
+/** Prévient une fois par ouverture de la fenêtre qu'un conflit attend. */
+async function signalerLesConflits() {
+  if (signalerLesConflits.fait) return;
+  signalerLesConflits.fait = true;
+  const conflits = await appeler("lister_conflits");
+  if (conflits && conflits.length > 0) {
+    annoncer(
+      "Des changements n'ont pas pu être écrits dans le coffre et attendent une décision : " +
+        "Paramètres, puis « Restaurer une sauvegarde… ».",
+      "",
+      15000,
+    );
+  }
+}
+
 async function ouvrirSauvegardes() {
   $("voile-sauvegardes").hidden = false;
+  const conflits = await appeler("lister_conflits");
+  const listeConflits = $("liste-conflits");
+  listeConflits.replaceChildren();
+  $("bloc-conflits").hidden = !conflits || conflits.length === 0;
+  for (const conflit of conflits ?? []) listeConflits.append(ligneConflit(conflit));
+
   $("sauvegardes-attente").hidden = false;
   $("sauvegardes-vide").hidden = true;
   const liste = $("liste-sauvegardes");
@@ -1374,3 +1448,4 @@ habillerLesBoutonsFixes();
 cabler();
 ecouterLAgent();
 rafraichirEtat();
+signalerLesConflits();

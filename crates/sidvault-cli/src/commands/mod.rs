@@ -7,6 +7,7 @@
 
 pub mod add;
 pub mod backup_restore;
+pub mod conflicts;
 pub mod edit;
 pub mod export_totp;
 pub mod extension;

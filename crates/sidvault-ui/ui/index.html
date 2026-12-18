@@ -379,6 +379,16 @@
           il s'ouvre ensuite avec le mot de passe maître valable à la date de la
           sauvegarde.
         </p>
+        <div id="bloc-conflits" class="bloc-conflits" hidden>
+          <h3>Changements en attente</h3>
+          <p class="aide">
+            Un autre programme a modifié le coffre pendant que SidVault écrivait :
+            ces changements n'ont pas été appliqués, mais ils n'ont pas été
+            perdus. Appliquez la version en attente, ou gardez le coffre actuel.
+          </p>
+          <ul id="liste-conflits" class="liste liste-sauvegardes"></ul>
+          <h3>Sauvegardes</h3>
+        </div>
         <p class="aide" id="sauvegardes-attente">Lecture des sauvegardes…</p>
         <p class="aide" id="sauvegardes-vide" hidden>
           Aucune sauvegarde pour l'instant : la première est écrite à la
