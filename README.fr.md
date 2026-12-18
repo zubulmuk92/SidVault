@@ -319,9 +319,16 @@ précisément celui où ces copies peuvent être la seule version intacte.
 
 ### Depuis une release
 
-**Aucune release n'est publiée pour l'instant** : installez depuis les sources,
-ci-dessous. Quand une release existera, elle portera un
-`SidVault-<version>-installeur.exe` à lancer, sans compilation.
+Téléchargez `SidVault-<version>-installeur.exe` depuis la
+[dernière release](https://github.com/zubulmuk92/SidVault/releases) et lancez-le,
+sans compilation. La version actuelle, **0.1.0, est une pré-version** : non
+auditée, lisez d'abord l'avertissement en tête de cette page.
+
+Windows affichera **« Éditeur inconnu »** : l'installeur n'est pas signé, et ne
+le sera pas. La confiance repose sur le fait que vous pouvez vérifier ce que vous
+exécutez : chaque release publie l'empreinte SHA-256 de chaque fichier, et les
+binaires sont reproductibles depuis le tag de la release. Le détail :
+[`docs/installation.md`](docs/installation.md).
 
 Windows affichera **« Éditeur inconnu »** : l'installeur n'est pas signé, et
 ne le sera pas — la confiance repose sur le fait qu'il est construit

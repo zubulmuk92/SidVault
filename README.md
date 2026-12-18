@@ -199,9 +199,17 @@ is what closes that window.
 
 ## Install
 
-**No release has been published yet**: install from source. When a release
-exists, it will ship a `SidVault-<version>-installeur.exe` to run, no build
-required.
+### From a release
+
+Download `SidVault-<version>-installeur.exe` from the
+[latest release](https://github.com/zubulmuk92/SidVault/releases) and run it,
+no build required. The current one, **0.1.0, is a pre-release**: not audited,
+read the warning at the top of this page first.
+
+Windows will show **"Unknown publisher"**: the installer is not signed, and
+will not be. Trust rests on being able to check what you run: each release
+publishes the SHA-256 of every file, and the binaries are reproducible from
+the release tag. Details (in French): [`docs/installation.md`](docs/installation.md).
 
 ### From source
 
