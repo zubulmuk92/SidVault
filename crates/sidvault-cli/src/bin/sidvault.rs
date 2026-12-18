@@ -1338,7 +1338,7 @@ fn run_lister_sauvegardes(contexte: &Contexte, json: bool) -> Result<(), CliErro
     Ok(())
 }
 
-/// `sidvault lister-conflits` — les fichiers de conflit du coffre, du plus
+/// `sidvault lister-conflits` : les fichiers de conflit du coffre, du plus
 /// récent au plus ancien. **Toujours en mode direct**, comme les sauvegardes :
 /// des fichiers, jamais un secret (`sidvault_cli::commands::conflicts`).
 fn run_lister_conflits(contexte: &Contexte, json: bool) -> Result<(), CliError> {
@@ -1369,7 +1369,7 @@ fn run_lister_conflits(contexte: &Contexte, json: bool) -> Result<(), CliError> 
     Ok(())
 }
 
-/// `sidvault appliquer-conflit` — voir `sidvault_cli::commands::conflicts`.
+/// `sidvault appliquer-conflit`, voir `sidvault_cli::commands::conflicts`.
 fn run_appliquer_conflit(contexte: &Contexte, nom: &str, oui: bool) -> Result<(), CliError> {
     println!("Application de {nom} comme coffre courant.");
     println!(
@@ -1396,7 +1396,7 @@ fn run_appliquer_conflit(contexte: &Contexte, nom: &str, oui: bool) -> Result<()
     Ok(())
 }
 
-/// `sidvault ecarter-conflit` — voir `sidvault_cli::commands::conflicts`.
+/// `sidvault ecarter-conflit`, voir `sidvault_cli::commands::conflicts`.
 fn run_ecarter_conflit(contexte: &Contexte, nom: &str, oui: bool) -> Result<(), CliError> {
     let confirme = oui
         || terminal::read_yes_no(
