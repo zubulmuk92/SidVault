@@ -742,6 +742,42 @@ pub fn resoudre_conflit(
     })
 }
 
+/// Change le mot de passe maître (`facteur = "mot-de-passe"`) ou renouvelle
+/// la clé de récupération (`facteur = "cle-de-recuperation"`), dans les
+/// fenêtres natives de `sidvault.exe` : cette fenêtre-ci ne voit jamais ni
+/// mot de passe maître ni clé de récupération (`docs/design.md` §7.1).
+///
+/// L'agent est verrouillé **avant** : ouvert, il garderait en mémoire le
+/// coffre d'avant et le réécrirait par-dessus le nouveau à la prochaine
+/// modification. `sidvault.exe` est pris à côté de cet exécutable, jamais
+/// dans le `PATH`. Rend `true` si le changement a abouti.
+#[tauri::command(async)]
+pub fn changer_facteur(etat: State<'_, Etat>, facteur: String) -> Result<bool, UiError> {
+    let commande = match facteur.as_str() {
+        "mot-de-passe" => "change-mot-de-passe",
+        "cle-de-recuperation" => "renouveler-cle-de-recuperation",
+        _ => return Err(UiError::SaisieInvalide("facteur inconnu")),
+    };
+    match etat.liaison().lock() {
+        Ok(())
+        | Err(UiError::AgentAbsent)
+        | Err(UiError::Coffre(sidvault_proto::response::ErrorKind::VaultLocked))
+        | Err(UiError::Coffre(sidvault_proto::response::ErrorKind::NoVault)) => {}
+        Err(autre) => return Err(autre),
+    }
+    etat.clipboard.flush_now();
+    let executable = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("sidvault.exe")))
+        .ok_or_else(|| UiError::Reparation("chemin d'installation introuvable".to_owned()))?;
+    let statut = std::process::Command::new(executable)
+        .args([commande, "--fenetre"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map_err(|e| UiError::Transport(e.to_string()))?;
+    Ok(statut.success())
+}
+
 /// Portefeuilles crypto du coffre. **Jamais la phrase mnémonique** : voir
 /// `crate::vue::WalletRow`.
 #[tauri::command(async)]

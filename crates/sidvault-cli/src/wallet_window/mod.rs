@@ -35,6 +35,8 @@
 //!   pas.
 
 pub mod ajout;
+pub mod confirmation;
+pub mod nouveau_mot_de_passe;
 pub mod ouverture;
 pub mod revelation;
 pub mod verification;

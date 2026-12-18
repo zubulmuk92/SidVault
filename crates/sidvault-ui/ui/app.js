@@ -999,6 +999,19 @@ function fermerSauvegardes() {
   $("liste-sauvegardes").replaceChildren();
 }
 
+/**
+ * Lance un changement de facteur dans les fenêtres natives de sidvault.exe.
+ * La page n'en voit rien d'autre que l'issue : aboutie ou non.
+ */
+async function changerFacteur(facteur, succes) {
+  const fait = await appeler("changer_facteur", { facteur });
+  if (fait === undefined) return;
+  annoncer(fait ? succes : "Rien n'a été modifié.", fait ? "succes" : "", 9000);
+  oublierLesSecrets();
+  fermerParametres();
+  await rafraichirEtat();
+}
+
 async function ouvrirParametres() {
   $("voile-parametres").hidden = false;
   await rafraichirHello();
@@ -1285,6 +1298,8 @@ function habillerLesBoutonsFixes() {
     "bouton-reparer-hote-natif": "actualiser",
     "bouton-declarer-extension": "navigateur",
     "bouton-sauvegardes": "horloge",
+    "bouton-changer-mot-de-passe": "cle",
+    "bouton-renouveler-kit": "bouclier",
     "bouton-sauvegardes-accueil": "horloge",
   };
   for (const [id, nom] of Object.entries(icones)) {
@@ -1335,6 +1350,12 @@ function cabler() {
   $("bouton-parametres").addEventListener("click", ouvrirParametres);
   $("bouton-fermer-parametres").addEventListener("click", fermerParametres);
   $("bouton-sauvegardes").addEventListener("click", ouvrirSauvegardes);
+  $("bouton-changer-mot-de-passe").addEventListener("click", () =>
+    changerFacteur("mot-de-passe", "Mot de passe maître changé."),
+  );
+  $("bouton-renouveler-kit").addEventListener("click", () =>
+    changerFacteur("cle-de-recuperation", "Clé de récupération remplacée. Détruisez l'ancienne feuille."),
+  );
   $("bouton-sauvegardes-accueil").addEventListener("click", ouvrirSauvegardes);
   $("bouton-fermer-sauvegardes").addEventListener("click", fermerSauvegardes);
   $("bouton-exporter-coffre").addEventListener("click", exporterLeCoffre);

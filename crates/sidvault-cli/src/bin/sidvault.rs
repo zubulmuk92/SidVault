@@ -212,13 +212,24 @@ enum Commande {
     /// keyslot mot de passe est réécrit, et ses paramètres Argon2id sont
     /// recalibrés sur cette machine au passage. Toujours en mode direct.
     #[command(name = "change-mot-de-passe")]
-    ChangeMotDePasse,
+    ChangeMotDePasse {
+        /// Tout faire dans des fenêtres natives, sans terminal : c'est ainsi
+        /// que la fenêtre de bureau (`sidvault-ui`) lance ce changement, puisqu'elle
+        /// n'a pas le droit de voir un mot de passe maître.
+        #[arg(long = "fenetre")]
+        fenetre: bool,
+    },
     /// Tire une nouvelle clé de récupération et remplace le kit perdu. Le
     /// nouveau kit est présenté avant toute écriture, et l'ancienne clé cesse
     /// de fonctionner dès que le coffre réécrit est en place. Toujours en mode
     /// direct.
     #[command(name = "renouveler-cle-de-recuperation")]
-    RenouvelerCleDeRecuperation,
+    RenouvelerCleDeRecuperation {
+        /// Tout faire dans des fenêtres natives, sans terminal (voir
+        /// `change-mot-de-passe --fenetre`).
+        #[arg(long = "fenetre")]
+        fenetre: bool,
+    },
     /// Remplace le mot de passe maître **perdu**, avec la clé de récupération
     /// du kit papier. Le fichier-clé doit être présent sur cette machine : la
     /// clé de récupération ouvre le coffre, mais le nouveau keyslot mot de
@@ -559,8 +570,14 @@ fn run(cli: Cli) -> Result<(), CliError> {
 
     match commande {
         Commande::Init => run_init(&contexte),
-        Commande::ChangeMotDePasse => run_change_mot_de_passe(&contexte),
-        Commande::RenouvelerCleDeRecuperation => run_renouveler_cle_de_recuperation(&contexte),
+        Commande::ChangeMotDePasse { fenetre: false } => run_change_mot_de_passe(&contexte),
+        Commande::ChangeMotDePasse { fenetre: true } => run_change_mot_de_passe_fenetre(&contexte),
+        Commande::RenouvelerCleDeRecuperation { fenetre: false } => {
+            run_renouveler_cle_de_recuperation(&contexte)
+        }
+        Commande::RenouvelerCleDeRecuperation { fenetre: true } => {
+            run_renouveler_cle_de_recuperation_fenetre(&contexte)
+        }
         Commande::ReinitialiserMotDePasse => run_reinitialiser_mot_de_passe(&contexte),
         Commande::ListerSauvegardes { json } => run_lister_sauvegardes(&contexte, json),
         Commande::ListerConflits { json } => run_lister_conflits(&contexte, json),
@@ -1205,6 +1222,156 @@ fn run_change_mot_de_passe(contexte: &Contexte) -> Result<(), CliError> {
          passe : redémarrez-le pour qu'il relise le fichier."
     );
     Ok(())
+}
+
+/// `sidvault change-mot-de-passe --fenetre` : le même changement, entièrement
+/// dans des fenêtres natives.
+///
+/// L'écran d'ouverture fait la preuve d'accès (mot de passe courant et
+/// fichier-clé) ; l'écran suivant demande le nouveau mot de passe deux fois ;
+/// la réécriture est celle du terminal, recalibration comprise
+/// (`commands::rotation`). L'issue se dit dans une boîte de message native,
+/// en phrases constantes : rien de saisi n'y est recopié. Une fermeture de
+/// fenêtre rend [`CliError::FenetrePortefeuilleAnnulee`], sans rien écrire.
+fn run_change_mot_de_passe_fenetre(contexte: &Contexte) -> Result<(), CliError> {
+    use sidvault_cli::wallet_window::{nouveau_mot_de_passe, ouverture};
+
+    let paths = &contexte.paths;
+    let Some((coffre, cle)) = ouverture::afficher_avec_cle(paths)? else {
+        return Err(CliError::FenetrePortefeuilleAnnulee);
+    };
+    let prepare = commands::rotation::ChangementPrepare::depuis_coffre_ouvert(coffre, cle);
+    let Some(nouveau) = nouveau_mot_de_passe::afficher()? else {
+        return Err(CliError::FenetrePortefeuilleAnnulee);
+    };
+
+    let argon2 = argon2_calib::calibrate_for_this_machine();
+    let mut rng = OsRng;
+    let issue = commands::rotation::appliquer_changement(
+        paths,
+        prepare,
+        nouveau.as_bytes(),
+        argon2,
+        &mut rng,
+    );
+    drop(nouveau);
+
+    match issue {
+        Ok(_) => {
+            boite_de_message(
+                "SidVault : mot de passe maître changé",
+                "Le mot de passe maître est changé : l'ancien n'ouvre plus ce coffre.\n\n\
+                 Le fichier-clé et la clé de récupération sont inchangés. L'ancien coffre est \
+                 sauvegardé, et ces sauvegardes s'ouvrent encore avec l'ancien mot de passe \
+                 jusqu'à leur rotation.",
+                false,
+            );
+            Ok(())
+        }
+        Err(erreur) => {
+            boite_de_message(
+                "SidVault : changement impossible",
+                "Le mot de passe maître n'a pas été changé : le coffre est resté tel quel.",
+                true,
+            );
+            Err(erreur)
+        }
+    }
+}
+
+/// `sidvault renouveler-cle-de-recuperation --fenetre` : le même
+/// renouvellement, entièrement dans des fenêtres natives.
+///
+/// Écran d'ouverture (preuve d'accès), puis le nouveau kit dans sa fenêtre
+/// habituelle, et en même temps la confirmation tapée, la même phrase que
+/// le terminal. **Rien n'est écrit sans elle** : une annulation laisse
+/// l'ancienne clé en place.
+fn run_renouveler_cle_de_recuperation_fenetre(contexte: &Contexte) -> Result<(), CliError> {
+    use sidvault_cli::wallet_window::{confirmation, ouverture};
+
+    let paths = &contexte.paths;
+    let Some((coffre, cle)) = ouverture::afficher_avec_cle(paths)? else {
+        return Err(CliError::FenetrePortefeuilleAnnulee);
+    };
+    let mut rng = OsRng;
+    let prepare =
+        commands::rotation::RenouvellementPrepare::depuis_coffre_ouvert(coffre, cle, &mut rng)?;
+
+    let kit = recovery_kit::Kit::etablir(
+        prepare.recovery_key(),
+        prepare.keyfile_bytes(),
+        prepare.vault_id().as_bytes(),
+        time_fmt::now_unix_ms(),
+    )?;
+    let mut poignee = recovery_kit::afficher(kit, pilote_du_kit(contexte));
+    if !poignee.attendre_l_apparition(std::time::Duration::from_secs(10)) {
+        // Sans fenêtre de kit, la nouvelle clé ne serait montrée nulle part :
+        // rien n'est écrit, l'ancienne clé reste la bonne.
+        boite_de_message(
+            "SidVault : renouvellement impossible",
+            "La fenêtre du nouveau kit n'a pas pu s'ouvrir. Rien n'a été modifié : votre clé de \
+             récupération actuelle reste valable.",
+            true,
+        );
+        return Err(CliError::RenewalNotConfirmed);
+    }
+
+    let confirme = confirmation::afficher()?;
+    poignee.demander_fermeture();
+    let _ = poignee.attendre_au_plus(std::time::Duration::from_secs(60));
+    if !confirme {
+        return Err(CliError::RenewalNotConfirmed);
+    }
+
+    match commands::rotation::valider_renouvellement(paths, prepare, &mut rng) {
+        Ok(_) => {
+            boite_de_message(
+                "SidVault : clé de récupération remplacée",
+                "La nouvelle clé de récupération est en place : l'ancienne n'ouvre plus ce \
+                 coffre. Détruisez l'ancienne feuille.\n\nLe mot de passe maître et le \
+                 fichier-clé sont inchangés.",
+                false,
+            );
+            Ok(())
+        }
+        Err(erreur) => {
+            boite_de_message(
+                "SidVault : renouvellement impossible",
+                "La clé de récupération n'a pas été remplacée : votre clé actuelle reste valable.",
+                true,
+            );
+            Err(erreur)
+        }
+    }
+}
+
+/// Boîte de message native, pour dire l'issue d'un flux `--fenetre` sans
+/// terminal. Le texte est toujours une constante du programme.
+fn boite_de_message(titre: &str, texte: &str, erreur: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND,
+    };
+    let large = |s: &str| {
+        s.encode_utf16()
+            .chain(std::iter::once(0))
+            .collect::<Vec<u16>>()
+    };
+    let (titre, texte) = (large(titre), large(texte));
+    let icone = if erreur {
+        MB_ICONERROR
+    } else {
+        MB_ICONINFORMATION
+    };
+    // SAFETY: deux chaînes larges terminées par zéro, vivantes pendant l'appel ;
+    // aucune fenêtre parente.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            texte.as_ptr(),
+            titre.as_ptr(),
+            MB_OK | icone | MB_SETFOREGROUND,
+        );
+    }
 }
 
 /// `sidvault reinitialiser-mot-de-passe` — remplace un mot de passe maître

@@ -147,6 +147,7 @@ pub fn run() {
             commands::restaurer_sauvegarde,
             commands::lister_conflits,
             commands::resoudre_conflit,
+            commands::changer_facteur,
         ])
         .setup(move |app| {
             // Le fil de surveillance apprend les verrouillages venus d'ailleurs

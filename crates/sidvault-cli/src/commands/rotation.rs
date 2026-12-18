@@ -91,6 +91,20 @@ pub struct ChangementPrepare {
 }
 
 impl ChangementPrepare {
+    /// Prépare un changement à partir d'un coffre **déjà ouvert** avec le mot
+    /// de passe courant et ce fichier-clé : c'est le cas de la fenêtre native
+    /// (`crate::wallet_window::ouverture::afficher_avec_cle`), qui a fait la
+    /// preuve d'accès elle-même. Même autorisation que [`preparer_changement`],
+    /// sans redemander le mot de passe.
+    pub fn depuis_coffre_ouvert(vault: UnlockedVault, keyfile_bytes: Zeroizing<Vec<u8>>) -> Self {
+        let argon2_avant = argon2_du_slot_mot_de_passe(&vault);
+        Self {
+            vault,
+            keyfile_bytes,
+            argon2_avant,
+        }
+    }
+
     /// Paramètres Argon2id actuellement inscrits dans le keyslot mot de passe,
     /// pour les comparer à ceux que la machine sait payer aujourd'hui.
     pub fn argon2_actuel(&self) -> Option<Argon2Params> {
@@ -236,6 +250,23 @@ pub struct RenouvellementPrepare {
 }
 
 impl RenouvellementPrepare {
+    /// Prépare un renouvellement à partir d'un coffre **déjà ouvert** avec le
+    /// mot de passe courant et ce fichier-clé, comme
+    /// [`ChangementPrepare::depuis_coffre_ouvert`]. Tire la nouvelle clé de
+    /// récupération ; rien n'est écrit avant [`valider_renouvellement`].
+    pub fn depuis_coffre_ouvert(
+        mut vault: UnlockedVault,
+        keyfile_bytes: Zeroizing<Vec<u8>>,
+        rng: &mut impl Rng,
+    ) -> Result<Self, CliError> {
+        let recovery_key = vault.renew_recovery_key(rng)?;
+        Ok(Self {
+            vault,
+            recovery_key,
+            keyfile_bytes,
+        })
+    }
+
     /// La nouvelle clé de récupération, à présenter avant toute écriture.
     pub fn recovery_key(&self) -> &RecoveryKey {
         &self.recovery_key

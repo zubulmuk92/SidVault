@@ -154,10 +154,14 @@ struct Etat {
     /// brut dans `GWLP_USERDATA`, et une durée de vie ne survit pas à ce
     /// voyage. Ce ne sont que deux chemins de fichier, jamais un secret.
     paths: VaultPaths,
-    /// Coffre ouvert, une fois la fenêtre validée. `None` tant que rien n'a
-    /// abouti — c'est-à-dire aussi l'issue d'une annulation.
-    issue: Option<UnlockedVault>,
+    /// Coffre ouvert et octets du fichier-clé qui l'ont ouvert, une fois la
+    /// fenêtre validée. `None` tant que rien n'a abouti, c'est-à-dire aussi
+    /// l'issue d'une annulation.
+    issue: Option<CoffreEtCle>,
 }
+
+/// Un coffre ouvert, et les octets du fichier-clé qui l'ont ouvert.
+pub type CoffreEtCle = (UnlockedVault, Zeroizing<Vec<u8>>);
 
 fn register_class() -> bool {
     static ENREGISTREE: OnceLock<bool> = OnceLock::new();
@@ -174,6 +178,14 @@ fn register_class() -> bool {
 ///   enregistrable, station de fenêtre inutilisable. Jamais un mot de passe
 ///   refusé, qui reste dans la fenêtre pour un nouvel essai.
 pub fn afficher(paths: &VaultPaths) -> Result<Option<UnlockedVault>, CliError> {
+    Ok(afficher_avec_cle(paths)?.map(|(coffre, _)| coffre))
+}
+
+/// Comme [`afficher`], mais rend aussi les octets du fichier-clé qui ont
+/// ouvert le coffre : un changement de mot de passe maître en a besoin pour
+/// réemballer la clé (`crate::commands::rotation`), et relire le chemin par
+/// défaut ignorerait celui que l'utilisateur a pu taper dans la fenêtre.
+pub fn afficher_avec_cle(paths: &VaultPaths) -> Result<Option<CoffreEtCle>, CliError> {
     if !register_class() {
         return Err(CliError::Io(
             "impossible d'enregistrer la classe de la fenêtre d'ouverture".to_owned(),
@@ -524,7 +536,6 @@ unsafe fn tenter_ouverture(fenetre: HWND, etat: *mut Etat) {
 
     let issue = vault_ops::open_with_keyfile(&paths, mot_de_passe.as_bytes(), &octets_cle);
     drop(mot_de_passe);
-    drop(octets_cle);
 
     // Le champ est vidé dans tous les cas, succès comme échec : rien ne reste
     // à l'écran ni dans le contrôle après la tentative.
@@ -535,7 +546,7 @@ unsafe fn tenter_ouverture(fenetre: HWND, etat: *mut Etat) {
 
     match issue {
         Ok(coffre) => {
-            (*etat).issue = Some(coffre);
+            (*etat).issue = Some((coffre, octets_cle));
             DestroyWindow(fenetre);
         }
         Err(erreur) => {
