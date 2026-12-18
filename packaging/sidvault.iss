@@ -403,7 +403,7 @@ end;
   installation silencieuse — qui a autant besoin de son agent qu'une autre.
 
   Un échec ici n'est pas fatal, et ne doit pas l'être : le raccourci de
-  {commonstartup} démarre l'agent à l'ouverture de session suivante de toute
+  le dossier de démarrage commun démarre l'agent à l'ouverture de session suivante de toute
   façon. Le signaler suit donc le même principe que l'échec de lecture du
   PATH plus haut — un message plutôt qu'un arrêt de l'installation. }
 procedure DemarrerLAgent();
