@@ -1132,7 +1132,26 @@ async function rafraichirPortefeuilles() {
         );
       }
     });
-    item.append(libelle, boutonReveler, boutonVerifier);
+    const boutonRemplacer = document.createElement("button");
+    boutonRemplacer.type = "button";
+    boutonRemplacer.className = "discret";
+    habiller(boutonRemplacer, "crayon", "Remplacer la phrase…");
+    boutonRemplacer.addEventListener("click", async () => {
+      const abouti = await appeler("ouvrir_remplacement_portefeuille", {
+        id: portefeuille.id,
+      });
+      // `undefined` : l'appel a échoué et `traiterErreur` l'a déjà dit.
+      if (abouti === undefined) return;
+      // Comme pour la révélation, `false` ne dit pas pourquoi : annulation,
+      // historique plein ou échec d'écriture. Dans tous les cas, l'ancienne
+      // phrase n'a pas été touchée.
+      if (abouti) {
+        annoncer("Phrase remplacée. L'ancienne est gardée dans l'historique du portefeuille.", "succes");
+      } else {
+        annoncer("Le remplacement n'a pas abouti : la phrase enregistrée n'a pas changé.", "echec");
+      }
+    });
+    item.append(libelle, boutonReveler, boutonVerifier, boutonRemplacer);
     liste.append(item);
   }
 }

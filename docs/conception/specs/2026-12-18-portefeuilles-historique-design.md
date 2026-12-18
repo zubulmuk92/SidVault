@@ -1,6 +1,7 @@
 # Remplacer la phrase d'un portefeuille sans jamais perdre l'ancienne
 
-**Statut** : proposée, à valider avant tout code.
+**Statut** : validée le 2026-12-18, implémentée (voir
+`docs/conception/rapports/2026-12-18-portefeuilles-historique.md`).
 **Périmètre** : `sidvault-core` (fichier des phrases, fonctionnalité `wallet-seed`),
 `sidvault-cli` (nouvelle commande et fenêtre native), `sidvault-ui` (un bouton).
 **Hors périmètre** : les métadonnées d'un portefeuille (réseau, chemin de

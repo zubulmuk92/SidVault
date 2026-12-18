@@ -156,6 +156,12 @@ const ETIQUETTE_PHRASE: &str = "Phrase mnémonique, un mot par ligne, dans l'ord
 const ETIQUETTE_ABSENTE: &str =
     "Aucune phrase mnémonique n'est enregistrée pour cette entrée. Vous pouvez en saisir une \
      maintenant, ou fermer cette fenêtre.";
+const ETIQUETTE_REMPLACEMENT: &str =
+    "Saisissez la nouvelle phrase. L'actuelle est gardée dans l'historique de ce portefeuille, \
+     jamais supprimée.";
+const ETIQUETTE_ANCIENNE: &str =
+    "Ancienne phrase, remplacée depuis : un mot par ligne, dans l'ordre. Elle ne protège peut-être \
+     plus aucun fonds.";
 const AVERTISSEMENT_FINAL: &str =
     "Cette phrase donne un accès complet aux fonds du portefeuille. Ne la partagez jamais.";
 
@@ -226,6 +232,25 @@ struct Etat {
     /// Vrai échec d'écriture, rendu tel quel à l'appelant. Jamais un refus de
     /// saisie ni un presse-papiers occupé, qui laissent la fenêtre ouverte.
     erreur: Option<CliError>,
+    /// La saisie remplace une phrase existante : elle passe par
+    /// `WalletSeedStore::remplacer`, qui garde l'ancienne dans l'historique,
+    /// jamais par `set`, qui l'écraserait.
+    remplacer: bool,
+    /// Vrai une fois la phrase saisie effectivement écrite sur disque.
+    ecrite: bool,
+}
+
+/// Ce que montre l'écran (`docs/conception/specs/2026-12-18-portefeuilles-historique-design.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// La phrase courante, ou la saisie d'une première phrase s'il n'y en a pas.
+    Normal,
+    /// La saisie d'une nouvelle phrase ; l'actuelle est gardée dans
+    /// l'historique du portefeuille.
+    Remplacer,
+    /// Une ancienne phrase, par son rang dans l'historique : 1 pour la plus
+    /// récemment remplacée.
+    Ancienne(usize),
 }
 
 fn register_class() -> bool {
@@ -353,11 +378,40 @@ pub fn afficher(
     id: EntryId,
     sans_controle: bool,
 ) -> Result<bool, CliError> {
+    afficher_en_mode(vault, paths, id, sans_controle, Mode::Normal)
+}
+
+/// Comme [`afficher`], dans le [`Mode`] demandé.
+///
+/// Seule différence de contrat : en [`Mode::Remplacer`], `Ok(false)` signifie
+/// que la fenêtre s'est refermée sans rien écrire, et la phrase enregistrée
+/// n'a pas changé.
+pub fn afficher_en_mode(
+    vault: &UnlockedVault,
+    paths: &VaultPaths,
+    id: EntryId,
+    sans_controle: bool,
+    mode: Mode,
+) -> Result<bool, CliError> {
     // Lu **avant** toute fenêtre : un magasin illisible est un vrai échec, que
     // l'appelant doit voir sur la sortie d'erreur du terminal avec son message
     // complet — pas dans une étiquette d'une fenêtre visible de loin.
     let magasin = vault_ops::load_wallet_seeds(paths, vault)?;
-    let (etape, phrase, lignes) = match magasin.get(&id) {
+    let montree = match mode {
+        Mode::Normal => magasin.get(&id),
+        // Ouvre directement la saisie, même quand une phrase existe.
+        Mode::Remplacer => None,
+        Mode::Ancienne(rang) => {
+            let anciennes = magasin.anciennes(&id);
+            let position = anciennes
+                .len()
+                .checked_sub(rang)
+                .filter(|_| rang >= 1)
+                .ok_or(CliError::AncienneGraineIntrouvable)?;
+            anciennes.get(position).map(|ancienne| ancienne.graine())
+        }
+    };
+    let (etape, phrase, lignes) = match montree {
         Some(graine) => (
             Etape::Phrase,
             // Même valeur, exactement, que celle que le chemin terminal met
@@ -439,7 +493,11 @@ pub fn afficher(
     let etiquette_intro = creer_etiquette(fenetre, INTRO, 14, 32);
 
     // État 1 — la phrase existante.
-    let etiquette_phrase = creer_etiquette(fenetre, ETIQUETTE_PHRASE, 54, 18);
+    let texte_phrase = match mode {
+        Mode::Ancienne(_) => ETIQUETTE_ANCIENNE,
+        _ => ETIQUETTE_PHRASE,
+    };
+    let etiquette_phrase = creer_etiquette(fenetre, texte_phrase, 54, 18);
     let zone_phrase = creer_zone_phrase(fenetre, 76, 208);
     if !zone_phrase.is_null() {
         // SAFETY: `zone_phrase` vient d'être créé, c'est une fenêtre valide de
@@ -458,7 +516,11 @@ pub fn afficher(
     }
 
     // État 2 — la saisie d'une phrase absente.
-    let etiquette_absente = creer_etiquette(fenetre, ETIQUETTE_ABSENTE, 54, 34);
+    let texte_saisie = match mode {
+        Mode::Remplacer => ETIQUETTE_REMPLACEMENT,
+        _ => ETIQUETTE_ABSENTE,
+    };
+    let etiquette_absente = creer_etiquette(fenetre, texte_saisie, 54, 34);
     let etiquette_graine = creer_etiquette(fenetre, ETIQUETTE_GRAINE, 96, 18);
     let champ_graine = creer_champ_graine(fenetre, 116);
     let case_sans_controle = creer_case_a_cocher(
@@ -554,6 +616,8 @@ pub fn afficher(
         etape,
         phrase,
         erreur: None,
+        remplacer: mode == Mode::Remplacer,
+        ecrite: false,
     });
     let etat_ptr: *mut Etat = &mut *etat;
     // SAFETY: `fenetre` est valide, et `etat` vit jusqu'à la fin de cette
@@ -583,9 +647,14 @@ pub fn afficher(
     if let Some(erreur) = etat.erreur.take() {
         return Err(erreur);
     }
-    // Voir la documentation ci-dessus : cette fonction ne rend jamais
-    // `Ok(false)`. La fenêtre s'est affichée, elle s'est refermée, c'est tout
-    // ce que l'appelant a à savoir.
+    // En remplacement, fermer sans enregistrer n'est pas un succès : la
+    // phrase n'a pas changé, et l'appelant doit pouvoir le dire.
+    if mode == Mode::Remplacer {
+        return Ok(etat.ecrite);
+    }
+    // Voir la documentation ci-dessus : hors remplacement, cette fonction ne
+    // rend jamais `Ok(false)`. La fenêtre s'est affichée, elle s'est
+    // refermée, c'est tout ce que l'appelant a à savoir.
     Ok(true)
 }
 
@@ -892,9 +961,14 @@ unsafe fn tenter_enregistrement(fenetre: HWND, etat: *mut Etat) {
     EnableWindow(case_sans_controle, 0);
     UpdateWindow(fenetre);
 
+    let remplacer = (*etat).remplacer;
     let mut rng = OsRng;
     let issue = vault_ops::load_wallet_seeds(&paths, &*coffre).and_then(|mut magasin| {
-        magasin.set(id, graine);
+        if remplacer && magasin.get(&id).is_some() {
+            magasin.remplacer(id, graine, crate::time_fmt::now_unix_ms().max(0) as u64)?;
+        } else {
+            magasin.set(id, graine);
+        }
         vault_ops::save_wallet_seeds(&paths, &*coffre, &magasin, &mut rng)
     });
 
@@ -903,11 +977,14 @@ unsafe fn tenter_enregistrement(fenetre: HWND, etat: *mut Etat) {
     EnableWindow(bouton_ok, 1);
     EnableWindow(bouton_fermer, 1);
 
-    if let Err(erreur) = issue {
-        // Fichier de graines illisible ou disque en échec : un vrai échec,
-        // rendu à l'appelant avec son message complet — sur la sortie d'erreur
-        // du terminal, jamais dans un contrôle visible de loin.
-        (*etat).erreur = Some(erreur);
+    match issue {
+        Ok(()) => (*etat).ecrite = true,
+        Err(erreur) => {
+            // Fichier de graines illisible ou disque en échec : un vrai échec,
+            // rendu à l'appelant avec son message complet, sur la sortie d'erreur
+            // du terminal, jamais dans un contrôle visible de loin.
+            (*etat).erreur = Some(erreur);
+        }
     }
     // Succès comme échec, la fenêtre se referme : `fermer` vide le champ au
     // passage. Un second essai après un échec de disque n'aboutirait pas
@@ -1035,6 +1112,8 @@ mod tests {
             INTRO,
             ETIQUETTE_PHRASE,
             ETIQUETTE_ABSENTE,
+            ETIQUETTE_REMPLACEMENT,
+            ETIQUETTE_ANCIENNE,
             AVERTISSEMENT_FINAL,
             TITRE,
         ] {

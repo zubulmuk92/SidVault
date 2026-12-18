@@ -268,6 +268,104 @@ fn aad_pour(vault_id: &VaultId, id: &EntryId) -> Vec<u8> {
 /// Longueur du préfixe d'un enregistrement : identifiant, nonce, longueur.
 const RECORD_PREFIX_LEN: usize = 16 + NONCE_LEN + 4;
 
+/// Nombre maximal d'anciennes phrases gardées par portefeuille.
+pub const MAX_ANCIENNES: usize = 10;
+
+/// Une phrase remplacée, gardée dans l'historique de son portefeuille.
+///
+/// Remplacer une phrase la détruirait pour toujours : le fichier des graines
+/// est exclu des sauvegardes. L'ancienne phrase est donc gardée, scellée avec
+/// la courante, et jamais supprimée
+/// (`docs/conception/specs/2026-12-18-portefeuilles-historique-design.md`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct AncienneGraine {
+    graine: WalletSeed,
+    remplacee_le: u64,
+}
+
+impl AncienneGraine {
+    /// La phrase telle qu'elle était enregistrée.
+    pub fn graine(&self) -> &WalletSeed {
+        &self.graine
+    }
+
+    /// Moment du remplacement, en millisecondes Unix.
+    pub fn remplacee_le(&self) -> u64 {
+        self.remplacee_le
+    }
+}
+
+impl core::fmt::Debug for AncienneGraine {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("AncienneGraine")
+            .field("graine", &self.graine)
+            .field("remplacee_le", &self.remplacee_le)
+            .finish()
+    }
+}
+
+/// Clair d'un enregistrement **avec historique**. Sans historique, le clair
+/// reste la liste CBOR de mots d'origine : un enregistrement jamais remplacé
+/// s'écrit donc exactement comme avant, lisible de toutes les versions.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ClairV2 {
+    v: u8,
+    courante: Vec<String>,
+    anciennes: Vec<AncienClair>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct AncienClair {
+    mots: Vec<String>,
+    remplacee_le: u64,
+}
+
+impl Drop for ClairV2 {
+    /// Les mots transitent par cette structure le temps d'un encodage ou
+    /// d'un décodage : ils sont effacés à sa destruction.
+    fn drop(&mut self) {
+        self.courante.zeroize();
+        for ancien in &mut self.anciennes {
+            ancien.mots.zeroize();
+        }
+    }
+}
+
+/// Version du clair avec historique.
+const VERSION_CLAIR: u8 = 2;
+
+/// Décode le clair d'un enregistrement, sous l'une ou l'autre forme.
+///
+/// Le type majeur du premier octet CBOR tranche sans double analyse : un
+/// tableau (4) est l'ancienne forme, une table (5) la forme versionnée. Une
+/// version inconnue est refusée, jamais lue au mieux.
+fn decoder_clair(clair: &[u8]) -> Result<(WalletSeed, Vec<AncienneGraine>)> {
+    match clair.first().map(|octet| octet >> 5) {
+        Some(4) => {
+            let mots: Vec<String> =
+                ciborium::from_reader(clair).map_err(|_| Error::Serialization)?;
+            Ok((WalletSeed::depuis_contenu_dechiffre(mots), Vec::new()))
+        }
+        Some(5) => {
+            let mut v2: ClairV2 = ciborium::from_reader(clair).map_err(|_| Error::Serialization)?;
+            if v2.v != VERSION_CLAIR {
+                return Err(Error::WalletSeedFileMalformed);
+            }
+            let courante = WalletSeed::depuis_contenu_dechiffre(core::mem::take(&mut v2.courante));
+            let anciennes = v2
+                .anciennes
+                .iter_mut()
+                .map(|ancien| AncienneGraine {
+                    graine: WalletSeed::depuis_contenu_dechiffre(core::mem::take(&mut ancien.mots)),
+                    remplacee_le: ancien.remplacee_le,
+                })
+                .collect();
+            Ok((courante, anciennes))
+        }
+        _ => Err(Error::Serialization),
+    }
+}
+
 /// Enregistrement scellé d'une graine, lié à l'entrée qui la porte.
 struct WalletSeedRecord {
     id: EntryId,
@@ -279,6 +377,7 @@ impl WalletSeedRecord {
     fn seal(
         id: EntryId,
         seed: &WalletSeed,
+        anciennes: &[AncienneGraine],
         key: &Key,
         vault_id: &VaultId,
         rng: &mut impl Rng,
@@ -287,7 +386,23 @@ impl WalletSeedRecord {
         let aad = aad_pour(vault_id, &id);
 
         let mut clair = Vec::new();
-        let resultat = ciborium::into_writer(&seed.words, &mut clair)
+        let encodage = if anciennes.is_empty() {
+            ciborium::into_writer(&seed.words, &mut clair)
+        } else {
+            let v2 = ClairV2 {
+                v: VERSION_CLAIR,
+                courante: seed.words.clone(),
+                anciennes: anciennes
+                    .iter()
+                    .map(|ancienne| AncienClair {
+                        mots: ancienne.graine.words.clone(),
+                        remplacee_le: ancienne.remplacee_le,
+                    })
+                    .collect(),
+            };
+            ciborium::into_writer(&v2, &mut clair)
+        };
+        let resultat = encodage
             .map_err(|_| Error::Serialization)
             .and_then(|()| seal(key, &nonce, &aad, &clair));
         clair.zeroize();
@@ -299,13 +414,12 @@ impl WalletSeedRecord {
         })
     }
 
-    fn open(&self, key: &Key, vault_id: &VaultId) -> Result<WalletSeed> {
+    fn open(&self, key: &Key, vault_id: &VaultId) -> Result<(WalletSeed, Vec<AncienneGraine>)> {
         let aad = aad_pour(vault_id, &self.id);
         let mut clair = open(key, &self.nonce, &aad, &self.ciphertext)?;
-        let mots: Vec<String> =
-            ciborium::from_reader(&clair[..]).map_err(|_| Error::Serialization)?;
+        let resultat = decoder_clair(&clair);
         clair.zeroize();
-        Ok(WalletSeed::depuis_contenu_dechiffre(mots))
+        resultat
     }
 
     fn encode(&self) -> Vec<u8> {
@@ -385,6 +499,9 @@ const FILE_PREFIX_LEN: usize = 8 + 4;
 pub struct WalletSeedStore {
     vault_id: VaultId,
     entries: Vec<(EntryId, WalletSeed)>,
+    /// Anciennes phrases, par entrée, de la plus ancienne à la plus récente.
+    /// Une entrée sans historique n'y figure pas.
+    historiques: Vec<(EntryId, Vec<AncienneGraine>)>,
 }
 
 impl core::fmt::Debug for WalletSeedStore {
@@ -404,6 +521,7 @@ impl WalletSeedStore {
         Self {
             vault_id,
             entries: Vec::new(),
+            historiques: Vec::new(),
         }
     }
 
@@ -420,11 +538,19 @@ impl WalletSeedStore {
         let records = WalletSeedRecord::decode_all(&bytes[FILE_PREFIX_LEN..], count)?;
 
         let mut entries = Vec::with_capacity(records.len());
+        let mut historiques = Vec::new();
         for record in &records {
-            let seed = record.open(key, &vault_id)?;
+            let (seed, anciennes) = record.open(key, &vault_id)?;
             entries.push((record.id, seed));
+            if !anciennes.is_empty() {
+                historiques.push((record.id, anciennes));
+            }
         }
-        Ok(Self { vault_id, entries })
+        Ok(Self {
+            vault_id,
+            entries,
+            historiques,
+        })
     }
 
     /// Graine enregistrée pour cette entrée, s'il y en a une.
@@ -432,7 +558,52 @@ impl WalletSeedStore {
         self.entries.iter().find(|(i, _)| i == id).map(|(_, s)| s)
     }
 
-    /// Enregistre ou remplace la graine d'une entrée.
+    /// Anciennes phrases de cette entrée, de la plus ancienne à la plus
+    /// récente. Vide si la phrase n'a jamais été remplacée.
+    pub fn anciennes(&self, id: &EntryId) -> &[AncienneGraine] {
+        self.historiques
+            .iter()
+            .find(|(i, _)| i == id)
+            .map_or(&[], |(_, anciennes)| anciennes.as_slice())
+    }
+
+    /// Remplace la phrase d'une entrée en **gardant l'ancienne** dans son
+    /// historique, horodatée `maintenant_ms`.
+    ///
+    /// Refusé, sans rien modifier, quand aucune phrase n'est enregistrée
+    /// (rien à remplacer : c'est [`WalletSeedStore::set`] qui l'attache) ou
+    /// quand l'historique compte déjà [`MAX_ANCIENNES`] phrases. Le refus ne
+    /// supprime jamais la plus ancienne pour faire de la place.
+    pub fn remplacer(
+        &mut self,
+        id: EntryId,
+        nouvelle: WalletSeed,
+        maintenant_ms: u64,
+    ) -> Result<()> {
+        let Some(position) = self.entries.iter().position(|(i, _)| *i == id) else {
+            return Err(Error::WalletSeedNotFound);
+        };
+        if self.anciennes(&id).len() >= MAX_ANCIENNES {
+            return Err(Error::HistoriqueGrainePlein);
+        }
+        let ancienne = core::mem::replace(&mut self.entries[position].1, nouvelle);
+        let entree = AncienneGraine {
+            graine: ancienne,
+            remplacee_le: maintenant_ms,
+        };
+        match self.historiques.iter_mut().find(|(i, _)| *i == id) {
+            Some((_, anciennes)) => anciennes.push(entree),
+            None => self.historiques.push((id, vec![entree])),
+        }
+        Ok(())
+    }
+
+    /// Enregistre la graine d'une entrée qui n'en a pas encore.
+    ///
+    /// Pour remplacer une graine existante, passer par
+    /// [`WalletSeedStore::remplacer`], qui garde l'ancienne : `set` sur une
+    /// entrée qui en porte déjà une l'écrase sans historique, et n'est gardé
+    /// que pour les appelants qui viennent de vérifier qu'elle était absente.
     pub fn set(&mut self, id: EntryId, seed: WalletSeed) {
         match self.entries.iter_mut().find(|(i, _)| *i == id) {
             Some((_, existante)) => *existante = seed,
@@ -515,6 +686,7 @@ impl WalletSeedStore {
     /// module ne connaît pas le cycle de vie des entrées.
     pub fn remove(&mut self, id: &EntryId) {
         self.entries.retain(|(i, _)| i != id);
+        self.historiques.retain(|(i, _)| i != id);
     }
 
     /// Nombre de graines actuellement enregistrées.
@@ -531,7 +703,14 @@ impl WalletSeedStore {
     pub fn save(&self, key: &Key, rng: &mut impl Rng) -> Result<Vec<u8>> {
         let mut records = Vec::with_capacity(self.entries.len());
         for (id, seed) in &self.entries {
-            records.push(WalletSeedRecord::seal(*id, seed, key, &self.vault_id, rng)?);
+            records.push(WalletSeedRecord::seal(
+                *id,
+                seed,
+                self.anciennes(id),
+                key,
+                &self.vault_id,
+                rng,
+            )?);
         }
 
         let mut out = Vec::with_capacity(FILE_PREFIX_LEN);
@@ -686,6 +865,133 @@ mod tests {
         // pareillement par `load`, mais l'un existe réellement sur disque.
         let relu = WalletSeedStore::load(&octets, &key, vault_id).unwrap();
         assert!(relu.is_empty());
+    }
+
+    /// Un magasin d'une seule entrée, avec sa clé et ses identifiants.
+    fn magasin_avec(
+        graine: WalletSeed,
+        n: u8,
+    ) -> (WalletSeedStore, Key, VaultId, EntryId, TestRng) {
+        let mut rng = TestRng::new(n);
+        let key = random_key(&mut rng);
+        let vault_id = VaultId::generate(&mut rng);
+        let id = EntryId::generate(&mut rng);
+        let mut magasin = WalletSeedStore::empty(vault_id);
+        magasin.set(id, graine);
+        (magasin, key, vault_id, id, rng)
+    }
+
+    #[test]
+    fn remplacer_garde_l_ancienne_phrase_et_survit_au_disque() {
+        let premiere = WalletSeed::parse(mots_valides_12()).unwrap();
+        let seconde = WalletSeed::parse(mots_valides_12_variés()).unwrap();
+        let troisieme = WalletSeed::parse(mots_valides_24()).unwrap();
+        let (mut magasin, key, vault_id, id, mut rng) = magasin_avec(premiere.clone(), 40);
+
+        magasin.remplacer(id, seconde.clone(), 1_000).unwrap();
+        magasin.remplacer(id, troisieme.clone(), 2_000).unwrap();
+        let octets = magasin.save(&key, &mut rng).unwrap();
+        let relu = WalletSeedStore::load(&octets, &key, vault_id).unwrap();
+
+        assert_eq!(relu.get(&id), Some(&troisieme));
+        let anciennes = relu.anciennes(&id);
+        assert_eq!(anciennes.len(), 2);
+        // De la plus ancienne à la plus récente.
+        assert_eq!(anciennes[0].graine(), &premiere);
+        assert_eq!(anciennes[0].remplacee_le(), 1_000);
+        assert_eq!(anciennes[1].graine(), &seconde);
+        assert_eq!(anciennes[1].remplacee_le(), 2_000);
+    }
+
+    #[test]
+    fn remplacer_est_refuse_quand_l_historique_est_plein_sans_rien_supprimer() {
+        let premiere = WalletSeed::parse(mots_valides_12()).unwrap();
+        let (mut magasin, _, _, id, _) = magasin_avec(premiere, 41);
+        for n in 0..MAX_ANCIENNES {
+            magasin
+                .remplacer(
+                    id,
+                    WalletSeed::parse(mots_valides_12_variés()).unwrap(),
+                    n as u64,
+                )
+                .unwrap();
+        }
+        let courante = magasin.get(&id).cloned();
+        let avant = magasin.anciennes(&id).to_vec();
+        assert!(matches!(
+            magasin.remplacer(id, WalletSeed::parse(mots_valides_24()).unwrap(), 99),
+            Err(Error::HistoriqueGrainePlein)
+        ));
+        assert_eq!(magasin.get(&id).cloned(), courante);
+        assert_eq!(magasin.anciennes(&id), avant.as_slice());
+    }
+
+    #[test]
+    fn remplacer_sans_phrase_enregistree_est_refuse() {
+        let mut rng = TestRng::new(42);
+        let vault_id = VaultId::generate(&mut rng);
+        let mut magasin = WalletSeedStore::empty(vault_id);
+        let id = EntryId::generate(&mut rng);
+        assert!(matches!(
+            magasin.remplacer(id, WalletSeed::parse(mots_valides_12()).unwrap(), 1),
+            Err(Error::WalletSeedNotFound)
+        ));
+        assert!(magasin.is_empty());
+    }
+
+    #[test]
+    fn une_phrase_jamais_remplacee_garde_l_ancienne_forme_lisible_de_tous() {
+        let graine = WalletSeed::parse(mots_valides_12()).unwrap();
+        let (magasin, key, vault_id, id, mut rng) = magasin_avec(graine.clone(), 43);
+        let octets = magasin.save(&key, &mut rng).unwrap();
+        // Le clair d'un enregistrement sans historique est la liste CBOR de
+        // mots d'origine : c'est ce que décode une version antérieure.
+        let records = WalletSeedRecord::decode_all(&octets[FILE_PREFIX_LEN..], 1).unwrap();
+        let clair = open(
+            &key,
+            &records[0].nonce,
+            &aad_pour(&vault_id, &id),
+            &records[0].ciphertext,
+        )
+        .unwrap();
+        let mots: Vec<String> = ciborium::from_reader(&clair[..]).unwrap();
+        assert_eq!(WalletSeed::depuis_contenu_dechiffre(mots), graine);
+    }
+
+    #[test]
+    fn une_version_de_clair_inconnue_est_refusee() {
+        let mut clair = Vec::new();
+        let v3 = ClairV2 {
+            v: 3,
+            courante: mots_valides_12(),
+            anciennes: Vec::new(),
+        };
+        ciborium::into_writer(&v3, &mut clair).unwrap();
+        assert!(matches!(
+            decoder_clair(&clair),
+            Err(Error::WalletSeedFileMalformed)
+        ));
+    }
+
+    #[test]
+    fn verifier_ne_compare_qu_a_la_phrase_courante() {
+        let ancienne = WalletSeed::parse(mots_valides_12()).unwrap();
+        let courante = WalletSeed::parse(mots_valides_24()).unwrap();
+        let (mut magasin, _, _, id, _) = magasin_avec(ancienne.clone(), 44);
+        magasin.remplacer(id, courante.clone(), 5).unwrap();
+        assert_eq!(magasin.verifie(&id, &courante), Some(true));
+        assert_eq!(magasin.verifie(&id, &ancienne), Some(false));
+    }
+
+    #[test]
+    fn retirer_une_entree_retire_aussi_son_historique() {
+        let (mut magasin, _, _, id, _) =
+            magasin_avec(WalletSeed::parse(mots_valides_12()).unwrap(), 45);
+        magasin
+            .remplacer(id, WalletSeed::parse(mots_valides_24()).unwrap(), 1)
+            .unwrap();
+        magasin.remove(&id);
+        assert!(magasin.anciennes(&id).is_empty());
     }
 
     #[test]

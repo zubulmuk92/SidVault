@@ -362,6 +362,26 @@ enum Commande {
         /// notamment.
         #[arg(long = "sans-controle")]
         sans_controle: bool,
+        /// Montre une ancienne phrase au lieu de l'actuelle : 1 pour la plus
+        /// récemment remplacée. Les dates des anciennes phrases s'affichent
+        /// au terminal après la révélation de la phrase actuelle.
+        #[arg(long = "ancienne")]
+        ancienne: Option<usize>,
+    },
+    /// Remplace la phrase mnémonique d'un portefeuille en **gardant
+    /// l'ancienne** dans son historique (au plus 10). Toujours en mode
+    /// direct, pour la même raison que `add-wallet`.
+    #[command(name = "remplacer-graine")]
+    RemplacerGraine {
+        /// Préfixe d'identifiant ou sous-chaîne de titre, insensible à la casse.
+        selecteur: String,
+        /// Ouvre une fenêtre native au lieu des invites du terminal.
+        #[arg(long = "fenetre")]
+        fenetre: bool,
+        /// Enregistre la nouvelle phrase même si sa somme de contrôle BIP-39
+        /// échoue (Electrum, notamment).
+        #[arg(long = "sans-controle")]
+        sans_controle: bool,
     },
     /// Vérifie qu'une phrase correspond à celle enregistrée pour un
     /// portefeuille, **sans jamais l'afficher**.
@@ -601,7 +621,20 @@ fn run(cli: Cli) -> Result<(), CliError> {
             afficher,
             fenetre,
             sans_controle,
-        } => run_reveal_wallet_seed(&contexte, &selecteur, afficher, fenetre, sans_controle),
+            ancienne,
+        } => run_reveal_wallet_seed(
+            &contexte,
+            &selecteur,
+            afficher,
+            fenetre,
+            sans_controle,
+            ancienne,
+        ),
+        Commande::RemplacerGraine {
+            selecteur,
+            fenetre,
+            sans_controle,
+        } => run_remplacer_graine(&contexte, &selecteur, fenetre, sans_controle),
         Commande::VerifyWalletSeed { selecteur, fenetre } => {
             run_verify_wallet_seed(&contexte, &selecteur, fenetre)
         }
@@ -2169,7 +2202,9 @@ fn run_reveal_wallet_seed(
     afficher: bool,
     fenetre: bool,
     sans_controle: bool,
+    ancienne: Option<usize>,
 ) -> Result<(), CliError> {
+    use wallet_window::revelation::Mode;
     if fenetre {
         let vault = match wallet_window::ouverture::afficher(&contexte.paths)? {
             Some(vault) => vault,
@@ -2181,11 +2216,13 @@ fn run_reveal_wallet_seed(
         // rien est donc rapporté sur le terminal, une fois la fenêtre
         // refermée — pas dans une fenêtre qui ne saurait qu'en faire.
         let id = selector::resolve(vault.list(), selecteur)?.id;
-        return match wallet_window::revelation::afficher(
+        let mode = ancienne.map_or(Mode::Normal, Mode::Ancienne);
+        return match wallet_window::revelation::afficher_en_mode(
             &vault,
             &contexte.paths,
             id,
             sans_controle,
+            mode,
         )? {
             true => Ok(()),
             false => Err(CliError::FenetrePortefeuilleAnnulee),
@@ -2197,7 +2234,20 @@ fn run_reveal_wallet_seed(
     let titre = entree.title.clone();
 
     let magasin = vault_ops::load_wallet_seeds(&contexte.paths, &vault)?;
-    let Some(graine) = magasin.get(&id) else {
+    let anciennes = magasin.anciennes(&id);
+    let montree = match ancienne {
+        None => magasin.get(&id),
+        Some(rang) => Some(
+            anciennes
+                .len()
+                .checked_sub(rang)
+                .filter(|_| rang >= 1)
+                .and_then(|position| anciennes.get(position))
+                .ok_or(CliError::AncienneGraineIntrouvable)?
+                .graine(),
+        ),
+    };
+    let Some(graine) = montree else {
         // Pas d'erreur sèche : une entrée sans graine (déclinée à la
         // création, ou dont l'enregistrement a échoué — mot mal saisi, par
         // exemple) est un état normal, pas une anomalie. Proposer de
@@ -2244,7 +2294,148 @@ fn run_reveal_wallet_seed(
         "Cette phrase donne un accès complet aux fonds du portefeuille. Ne la partagez jamais, \
          ne la saisissez que sur un appareil de confiance."
     );
+    if ancienne.is_none() && !anciennes.is_empty() {
+        println!("Anciennes phrases gardées (« --ancienne <rang> » pour en voir une) :");
+        for (rang, ancienne) in anciennes.iter().rev().enumerate() {
+            println!(
+                "  {}. remplacée le {}",
+                rang + 1,
+                time_fmt::format_compact_utc(ancienne.remplacee_le() as i64)
+            );
+        }
+    }
     Ok(())
+}
+
+/// `sidvault remplacer-graine` : la phrase actuelle passe dans l'historique
+/// du portefeuille, jamais supprimée
+/// (`docs/conception/specs/2026-12-18-portefeuilles-historique-design.md`).
+fn run_remplacer_graine(
+    contexte: &Contexte,
+    selecteur: &str,
+    fenetre: bool,
+    sans_controle: bool,
+) -> Result<(), CliError> {
+    use sidvault_core::wallet_seed::MAX_ANCIENNES;
+    if fenetre {
+        let vault = match wallet_window::ouverture::afficher(&contexte.paths)? {
+            Some(vault) => vault,
+            None => return Err(CliError::FenetrePortefeuilleAnnulee),
+        };
+        let id = selector::resolve(vault.list(), selecteur)?.id;
+        let magasin = vault_ops::load_wallet_seeds(&contexte.paths, &vault)?;
+        let existe = magasin.get(&id).is_some();
+        let plein = magasin.anciennes(&id).len() >= MAX_ANCIENNES;
+        drop(magasin);
+        if !existe {
+            boite_de_message(
+                TITRE_REMPLACEMENT,
+                "Ce portefeuille n'a pas encore de phrase : utilisez « Révéler la phrase » pour en \
+                 enregistrer une.",
+                true,
+            );
+            return Err(CliError::FenetrePortefeuilleAnnulee);
+        }
+        if plein {
+            boite_de_message(
+                TITRE_REMPLACEMENT,
+                "Ce portefeuille garde déjà 10 anciennes phrases : le remplacement est refusé, \
+                 rien n'a été supprimé.",
+                true,
+            );
+            return Err(CliError::Core(sidvault_core::Error::HistoriqueGrainePlein));
+        }
+        if !confirmer_en_fenetre(
+            TITRE_REMPLACEMENT,
+            "La phrase actuelle de ce portefeuille sera gardée dans son historique, jamais \
+             supprimée. Vous pourrez la revoir avec « Révéler la phrase ».\n\nSaisir la \
+             nouvelle phrase ?",
+        ) {
+            return Err(CliError::FenetrePortefeuilleAnnulee);
+        }
+        return match wallet_window::revelation::afficher_en_mode(
+            &vault,
+            &contexte.paths,
+            id,
+            sans_controle,
+            wallet_window::revelation::Mode::Remplacer,
+        )? {
+            true => Ok(()),
+            false => Err(CliError::FenetrePortefeuilleAnnulee),
+        };
+    }
+
+    let vault = ouvrir_en_direct(contexte)?;
+    let entree = selector::resolve(vault.list(), selecteur)?;
+    let id = entree.id;
+    let titre = entree.title.clone();
+    let mut magasin = vault_ops::load_wallet_seeds(&contexte.paths, &vault)?;
+    if magasin.get(&id).is_none() {
+        println!(
+            "Aucune phrase n'est enregistrée pour « {titre} » : utilisez « sidvault \
+             reveal-wallet-seed » pour en enregistrer une."
+        );
+        return Ok(());
+    }
+    if magasin.anciennes(&id).len() >= MAX_ANCIENNES {
+        return Err(CliError::Core(sidvault_core::Error::HistoriqueGrainePlein));
+    }
+    println!(
+        "La phrase actuelle de « {titre} » sera gardée dans son historique, jamais supprimée."
+    );
+    if !terminal::read_yes_no("Saisir la nouvelle phrase ?", true)? {
+        return Ok(());
+    }
+    #[cfg(feature = "devtest")]
+    let ligne = match &contexte.graine_de_test {
+        Some(valeur) => Zeroizing::new(valeur.clone()),
+        None => terminal::read_masked(INVITE_NOUVELLE_PHRASE)?,
+    };
+    #[cfg(not(feature = "devtest"))]
+    let ligne = terminal::read_masked(INVITE_NOUVELLE_PHRASE)?;
+    let mots: Vec<String> = ligne.split_whitespace().map(|m| m.to_lowercase()).collect();
+    drop(ligne);
+    let graine = if sans_controle {
+        sidvault_core::wallet_seed::WalletSeed::parse_sans_controle(mots)?
+    } else {
+        sidvault_core::wallet_seed::WalletSeed::parse(mots)?
+    };
+    magasin.remplacer(id, graine, time_fmt::now_unix_ms().max(0) as u64)?;
+    let mut rng = OsRng;
+    vault_ops::save_wallet_seeds(&contexte.paths, &vault, &magasin, &mut rng)?;
+    println!("Phrase remplacée. L'ancienne est gardée dans l'historique du portefeuille.");
+    Ok(())
+}
+
+/// Invite de saisie de la nouvelle phrase, au terminal.
+const INVITE_NOUVELLE_PHRASE: &str =
+    "Nouvelle phrase mnémonique (12, 15, 18, 21 ou 24 mots séparés par des espaces) : ";
+
+/// Titre des boîtes natives du remplacement de phrase.
+const TITRE_REMPLACEMENT: &str = "SidVault : remplacer la phrase";
+
+/// Boîte native Oui/Non, « Non » par défaut. Vrai seulement sur « Oui ».
+fn confirmer_en_fenetre(titre: &str, texte: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_SETFOREGROUND, MB_YESNO,
+    };
+    let large = |s: &str| {
+        s.encode_utf16()
+            .chain(std::iter::once(0))
+            .collect::<Vec<u16>>()
+    };
+    let (titre, texte) = (large(titre), large(texte));
+    // SAFETY: deux chaînes larges terminées par zéro, vivantes pendant l'appel ;
+    // aucune fenêtre parente.
+    let reponse = unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            texte.as_ptr(),
+            titre.as_ptr(),
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND,
+        )
+    };
+    reponse == IDYES
 }
 
 /// Vérifie une phrase contre celle enregistrée, sans jamais l'afficher.

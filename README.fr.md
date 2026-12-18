@@ -98,6 +98,7 @@ Un exécutable en ligne de commande, `sidvault` :
 | `generate` | Mot de passe aléatoire ou phrase de passe (liste EFF) |
 | `totp` | Code TOTP courant d'une entrée et ses secondes restantes |
 | `verify-wallet-seed` | Vérifie qu'une phrase correspond à celle enregistrée, sans jamais l'afficher |
+| `remplacer-graine` | Remplace la phrase d'un portefeuille en gardant l'ancienne dans son historique (`reveal-wallet-seed --ancienne 1` la retrouve) |
 | `import` | Reprise depuis Bitwarden, 1Password, KeePass, Chrome/Edge, ou un CSV quelconque |
 
 Et un **agent résident**, `sidvault-agent`, qui garde la clé du coffre en

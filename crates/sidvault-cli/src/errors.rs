@@ -107,6 +107,9 @@ pub enum CliError {
     /// Le nom donné à `appliquer-conflit` ou `ecarter-conflit` ne désigne
     /// aucun fichier de conflit de ce coffre, ou ne suit pas le motif exact.
     ConflitIntrouvable(String),
+    /// Le rang demandé à `reveal-wallet-seed --ancienne` ne désigne aucune
+    /// ancienne phrase de ce portefeuille.
+    AncienneGraineIntrouvable,
     /// L'argument de « declarer-extension » n'est pas un identifiant
     /// d'extension Chromium.
     IdentifiantExtensionInvalide,
@@ -270,6 +273,11 @@ impl fmt::Display for CliError {
                  opération."
             ),
             Self::AgentBusiness(message) => write!(f, "l'agent SidVault a refusé : {message}"),
+            Self::AncienneGraineIntrouvable => write!(
+                f,
+                "ce portefeuille n'a pas d'ancienne phrase à ce rang. Le rang 1 désigne la plus \
+                 récemment remplacée."
+            ),
             Self::ConflitIntrouvable(nom) => write!(
                 f,
                 "« {nom} » ne correspond à aucun fichier de conflit de ce coffre. Utilisez « \
@@ -349,7 +357,9 @@ impl CliError {
             | Self::RecoveryKitUnbuildable
             | Self::AgentBusiness(_)
             | Self::ManifesteHoteNatif { .. } => 1,
-            Self::BackupNotFound(_) | Self::ConflitIntrouvable(_) => 11,
+            Self::BackupNotFound(_)
+            | Self::ConflitIntrouvable(_)
+            | Self::AncienneGraineIntrouvable => 11,
             // Ne rejoint aucun groupe existant : contrairement aux erreurs
             // ci-dessus, ce n'est ni une saisie invalide, ni un fichier
             // illisible — c'est un préalable manquant, que l'utilisateur lève

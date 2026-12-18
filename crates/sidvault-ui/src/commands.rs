@@ -562,6 +562,15 @@ pub fn ouvrir_verification_portefeuille(id: String) -> Result<bool, UiError> {
     lancer("sidvault", &["verify-wallet-seed", &id, "--fenetre"])
 }
 
+/// Lance `sidvault remplacer-graine <id> --fenetre` en sous-processus et
+/// attend sa fermeture. Même contrat que [`ouvrir_revelation_portefeuille`] :
+/// la nouvelle phrase se saisit dans la fenêtre native, l'ancienne est gardée
+/// dans l'historique du portefeuille, et cette page n'apprend que l'issue.
+#[tauri::command(async)]
+pub fn ouvrir_remplacement_portefeuille(id: String) -> Result<bool, UiError> {
+    lancer("sidvault", &["remplacer-graine", &id, "--fenetre"])
+}
+
 /// Sauvegardes du coffre, de la plus récente à la plus ancienne. Ne parle
 /// pas à l'agent : sert aussi quand il est absent ou que le coffre ne
 /// s'ouvre plus, c'est-à-dire quand on en a le plus besoin.

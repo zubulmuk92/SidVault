@@ -138,6 +138,16 @@ pub enum Error {
     #[cfg(feature = "wallet-seed")]
     #[error("aucune graine de portefeuille n'est enregistrée pour cette entrée")]
     WalletSeedNotFound,
+
+    /// L'historique des phrases remplacées de ce portefeuille est plein.
+    /// Le remplacement est refusé plutôt que de supprimer la plus ancienne :
+    /// une phrase remplacée protège peut-être encore des fonds.
+    #[cfg(feature = "wallet-seed")]
+    #[error(
+        "ce portefeuille garde déjà le nombre maximal d'anciennes phrases : le remplacement est \
+         refusé, rien n'a été supprimé"
+    )]
+    HistoriqueGrainePlein,
 }
 
 /// Alias de résultat de la crate.
