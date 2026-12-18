@@ -527,6 +527,58 @@ $("bouton-copier-mdp").addEventListener("click", async () => {
 });
 
 /* ------------------------------------------------------------------ *
+ * Proposition d'enregistrement
+ *
+ * La même que l'invite dans la page, reprise ici parce que celle-ci meurt
+ * avec la page. La fenêtre ne reçoit que l'origine, l'identifiant et la
+ * décision : jamais le mot de passe, que le service worker écrit lui-même.
+ * ------------------------------------------------------------------ */
+
+async function chargerProposition() {
+  const bloc = $("proposition");
+  const proposition = await demander("propositionFenetre", { tabId: onglet.id });
+  if (!proposition?.ok) {
+    bloc.hidden = true;
+    return;
+  }
+  const connue = proposition.action === "mise-a-jour";
+  $("proposition-titre").textContent = connue ? "Compte déjà enregistré" : "Enregistrer ce compte ?";
+  $("proposition-origine").textContent = proposition.origine;
+  const texte = $("proposition-texte");
+  texte.hidden = !connue && !proposition.verrouille;
+  texte.textContent = connue
+    ? "Une entrée existe déjà avec cet identifiant. SidVault ne la modifie pas depuis le navigateur : changez ce mot de passe dans la fenêtre SidVault."
+    : "Le coffre est verrouillé : SidVault demandera de le déverrouiller avant d'enregistrer.";
+  $("proposition-champ").hidden = connue;
+  $("proposition-identifiant").value = proposition.identifiant ?? "";
+  $("proposition-enregistrer").hidden = connue;
+  $("proposition-ignorer").textContent = connue ? "Fermer" : "Ignorer";
+  bloc.hidden = false;
+}
+
+$("proposition-enregistrer").addEventListener("click", async () => {
+  const bouton = $("proposition-enregistrer");
+  bouton.disabled = true;
+  const reponse = await demander("enregistrerPropositionFenetre", {
+    tabId: onglet.id,
+    identifiant: $("proposition-identifiant").value,
+  });
+  bouton.disabled = false;
+  if (reponse?.ok) {
+    $("proposition").hidden = true;
+    annoncer("Compte enregistré dans SidVault.");
+    await rafraichir();
+    return;
+  }
+  annoncer(reponse?.texte ?? "Le service de l'extension n'a pas répondu.", "echec", 6000);
+});
+
+$("proposition-ignorer").addEventListener("click", async () => {
+  await demander("abandonnerPropositionFenetre", { tabId: onglet.id });
+  $("proposition").hidden = true;
+});
+
+/* ------------------------------------------------------------------ *
  * Actions du pied
  * ------------------------------------------------------------------ */
 
@@ -539,6 +591,7 @@ async function rafraichir() {
     return;
   }
   afficherEtat(etat);
+  await chargerProposition();
 }
 
 $("bouton-deverrouiller").addEventListener("click", async () => {

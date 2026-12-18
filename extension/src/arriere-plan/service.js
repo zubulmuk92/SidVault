@@ -958,10 +958,11 @@ async function presenterLaProposition(tabId) {
  * doit pouvoir constater que SidVault tient encore quelque chose, et la voir
  * disparaître quand ce n'est plus le cas.
  *
- * Ce n'est **qu'un signal** : la pastille ne se clique pas pour retrouver
- * l'invite. Ce qui ramène l'invite est le chargement de page suivant, aussi
- * souvent qu'il en faut dans la durée de vie de la proposition — ce qui couvre le
- * cas d'une connexion qui rebondit sur trois pages avant d'arriver.
+ * Elle mène à la proposition : un clic sur l'icône ouvre la fenêtre, qui la
+ * présente avec de quoi l'enregistrer ou l'ignorer
+ * (`lireLaPropositionPourLaFenetre`). L'invite dans la page, elle, revient au
+ * chargement de page suivant, aussi souvent qu'il en faut dans la durée de vie
+ * de la proposition, ce qui couvre une connexion qui rebondit sur trois pages.
  *
  * **Elle doit être reposée après chaque navigation, et cela a été trouvé en
  * pilotant.** Chrome remet à zéro l'état par onglet de l'action — pastille, titre,
@@ -1065,9 +1066,50 @@ function apresChangement(tabId) {
  * fait ailleurs produirait le doublon que docs/design.md §6.5 interdit.
  */
 async function enregistrer(message, expediteur) {
-  const tabId = expediteur?.tab?.id;
   if (expediteur?.frameId !== 0) return { ok: false, texte: texteEchec(ECHECS.messageInconnu) };
+  return await ecrireLaProposition(expediteur?.tab?.id, message.identifiant);
+}
 
+/*
+ * La proposition, depuis la fenêtre de l'extension.
+ *
+ * L'invite dans la page meurt avec elle : une connexion qui navigue vite, ou une
+ * page d'arrivée sans script de contenu, et l'utilisateur ne la voit jamais. La
+ * pastille de l'icône signalait qu'une proposition attendait sans offrir de quoi
+ * y répondre. Ces trois sujets le permettent depuis la fenêtre.
+ *
+ * Ils ne sont acceptés que de la fenêtre (`router` refuse tout sujet hors
+ * `SUJETS_DE_PAGE` venu d'une page), et l'onglet visé est celui que la fenêtre
+ * lit dans `chrome.tabs` à l'ouverture. La fenêtre reçoit exactement ce que
+ * reçoit l'invite dans la page, `servirLaProposition` : origine, identifiant,
+ * force, décision. **Jamais le mot de passe**, qui ne quitte le service worker
+ * que vers l'agent.
+ */
+async function lireLaPropositionPourLaFenetre(demande) {
+  const apercu = propositions.apercu(demande.tabId);
+  if (apercu === null) return { ok: false };
+  const decision = await decisionPourLOrigine(apercu.origine, apercu.identifiant);
+  if (decision === null) return { ok: false };
+  return {
+    ok: true,
+    origine: apercu.origine,
+    identifiant: apercu.identifiant,
+    forceMotDePasse: apercu.forceMotDePasse,
+    ...decision,
+  };
+}
+
+function abandonnerLaPropositionDeLaFenetre(demande) {
+  const oublie = propositions.oublier(demande.tabId);
+  apresChangement(demande.tabId);
+  return { ok: oublie };
+}
+
+/**
+ * L'écriture elle-même, commune à l'invite de la page et à la fenêtre : les
+ * contrôles d'origine, de coffre et de doublon ne doivent exister qu'une fois.
+ */
+async function ecrireLaProposition(tabId, identifiantSaisi) {
   const attente = propositions.pourEcriture(tabId);
   if (attente === null) {
     return {
@@ -1109,7 +1151,7 @@ async function enregistrer(message, expediteur) {
   // une connexion en deux étapes laisse souvent le nom sur la page précédente. À
   // défaut, celui qui a été relevé au moment de la saisie.
   const identifiant = (
-    typeof message.identifiant === "string" ? message.identifiant : attente.identifiant
+    typeof identifiantSaisi === "string" ? identifiantSaisi : attente.identifiant
   ).trim();
 
   const { exactes } = classerEntrees(examen.origine, entrees.trame.entries ?? []);
@@ -1270,6 +1312,15 @@ async function router(message, expediteur) {
 
     case "lireCodeTotp":
       return lireLeCodeTotp(message);
+
+    case "propositionFenetre":
+      return lireLaPropositionPourLaFenetre(message);
+
+    case "enregistrerPropositionFenetre":
+      return ecrireLaProposition(message.tabId, message.identifiant);
+
+    case "abandonnerPropositionFenetre":
+      return abandonnerLaPropositionDeLaFenetre(message);
 
     case "demanderDeverrouillage": {
       const reponse = await demander(REQUETES.fenetreDeverrouillage, {});

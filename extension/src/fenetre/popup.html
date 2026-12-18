@@ -45,6 +45,26 @@
       <section class="page" id="page-comptes" role="tabpanel" aria-labelledby="onglet-comptes">
         <p class="erreur" id="erreur" hidden></p>
 
+        <!--
+          Proposition d'enregistrement en attente pour cet onglet : la même que
+          l'invite dans la page, reprise ici parce que celle-ci meurt avec la page.
+          Le mot de passe n'arrive jamais jusqu'ici : le service worker l'écrit
+          depuis sa propre copie.
+        -->
+        <section class="proposition" id="proposition" hidden>
+          <div class="proposition-titre" id="proposition-titre">Enregistrer ce compte ?</div>
+          <div class="proposition-origine" id="proposition-origine"></div>
+          <p class="proposition-texte" id="proposition-texte" hidden></p>
+          <label class="proposition-champ" id="proposition-champ">
+            <span>Identifiant</span>
+            <input type="text" id="proposition-identifiant" autocomplete="off" spellcheck="false" />
+          </label>
+          <div class="proposition-actions">
+            <button type="button" class="discret" id="proposition-ignorer">Ignorer</button>
+            <button type="button" class="primaire" id="proposition-enregistrer">Enregistrer</button>
+          </div>
+        </section>
+
         <!-- Chargement : des lignes fantômes plutôt qu'une fenêtre vide. -->
         <div class="squelette" id="squelette" aria-hidden="true">
           <div class="squelette-ligne"></div>

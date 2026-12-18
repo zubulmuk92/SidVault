@@ -976,3 +976,62 @@ input[type="range"] {
     transition-duration: 0ms !important;
   }
 }
+
+/* ---------- Proposition d'enregistrement ---------- */
+
+.proposition {
+  animation: entree 220ms ease-out;
+  background: var(--accent-fond);
+  border: 1px solid var(--accent);
+  border-radius: 12px;
+  margin-bottom: 12px;
+  padding: 12px;
+}
+
+.proposition-titre {
+  font-weight: 700;
+}
+
+.proposition-origine {
+  color: var(--texte-doux);
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 11.5px;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+
+.proposition-texte {
+  color: var(--texte-doux);
+  font-size: 12px;
+  margin: 8px 0 0;
+}
+
+.proposition-champ {
+  display: block;
+  margin-top: 10px;
+}
+
+.proposition-champ span {
+  color: var(--texte-doux);
+  display: block;
+  font-size: 11.5px;
+  margin-bottom: 4px;
+}
+
+.proposition-champ input {
+  background: var(--fond-volet);
+  border: 1px solid var(--trait);
+  border-radius: 8px;
+  color: var(--texte);
+  font: inherit;
+  padding: 6px 9px;
+  user-select: text;
+  width: 100%;
+}
+
+.proposition-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 10px;
+}

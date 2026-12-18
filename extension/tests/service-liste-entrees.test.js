@@ -71,7 +71,9 @@ describe("service.js déclare l'origine sur ListEntries", () => {
     for (const fonction of [
       "etatComplet",
       "decisionPourLOrigine",
-      "enregistrer",
+      // L'écriture d'une proposition, commune à l'invite de la page
+      // (`enregistrer`) et à la fenêtre de l'extension.
+      "ecrireLaProposition",
       "candidatsRemplissageRapide",
     ]) {
       const debut = source.indexOf(`async function ${fonction}(`);

@@ -698,3 +698,69 @@ describe("le registre des propositions", () => {
     }
   });
 });
+
+describe("la proposition, depuis la fenêtre de l'extension", () => {
+  /*
+   * L'invite dans la page meurt avec elle. La fenêtre de l'extension doit pouvoir
+   * la reprendre, sans jamais recevoir le mot de passe et sans qu'une page puisse
+   * se servir de ces sujets.
+   */
+  async function propositionEnAttente() {
+    const navigateur = await prepare();
+    const connexion = await seConnecter(navigateur);
+    connexion.document.declencher("submit", null);
+    // Une page d'arrivée sans script de contenu : l'invite n'y paraîtra jamais.
+    await navigateur.naviguer({ tabId: 1, origine: null });
+    await navigateur.reposer();
+    return navigateur;
+  }
+
+  it("présente la proposition à la fenêtre, sans le mot de passe", async () => {
+    const navigateur = await propositionEnAttente();
+    const proposition = await navigateur.fenetre({ sujet: "propositionFenetre", tabId: 1 });
+    assert.equal(proposition.ok, true);
+    assert.equal(proposition.origine, SAISIE);
+    assert.equal(proposition.identifiant, NOM);
+    assert.equal(proposition.action, "creation");
+    assert.equal(JSON.stringify(proposition).includes(MOT_DE_PASSE), false);
+  });
+
+  it("enregistre depuis la fenêtre, pour l'origine de la saisie, puis oublie la proposition", async () => {
+    const navigateur = await propositionEnAttente();
+    const reponse = await navigateur.fenetre({
+      sujet: "enregistrerPropositionFenetre",
+      tabId: 1,
+      identifiant: `${NOM}.corrige`,
+    });
+    assert.equal(reponse.ok, true);
+
+    const entrees = await entreesDe(navigateur, SAISIE);
+    assert.equal(entrees.length, 1);
+    assert.equal(entrees[0].username, `${NOM}.corrige`);
+    assert.equal(navigateur.pastille(1), "");
+    assert.equal((await navigateur.fenetre({ sujet: "propositionFenetre", tabId: 1 })).ok, false);
+    riensSecretVersLesCadres(navigateur);
+  });
+
+  it("ignore depuis la fenêtre : rien n'est écrit et la pastille disparaît", async () => {
+    const navigateur = await propositionEnAttente();
+    assert.equal(navigateur.pastille(1), "1");
+    const reponse = await navigateur.fenetre({ sujet: "abandonnerPropositionFenetre", tabId: 1 });
+    assert.equal(reponse.ok, true);
+    assert.deepEqual(await entreesDe(navigateur, SAISIE), []);
+    assert.equal(navigateur.pastille(1), "");
+  });
+
+  it("refuse ces sujets à une page", async () => {
+    const navigateur = await prepare();
+    const connexion = await seConnecter(navigateur);
+    connexion.document.declencher("submit", null);
+    const arrivee = await navigateur.naviguer({ tabId: 1, origine: ARRIVEE });
+    for (const sujet of ["propositionFenetre", "enregistrerPropositionFenetre", "abandonnerPropositionFenetre"]) {
+      const reponse = await navigateur.depuisLeCadre(arrivee, { sujet, tabId: 1 });
+      assert.equal(reponse.ok, false, sujet);
+      assert.equal("origine" in reponse, false, sujet);
+    }
+    assert.deepEqual(await entreesDe(navigateur, SAISIE), []);
+  });
+});
